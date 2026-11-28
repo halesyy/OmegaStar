@@ -59,6 +59,24 @@ pub struct AppSettings {
     pub transcript_days: Option<u32>,
     /// Absent from settings saved before notifications could be batched.
     pub notifications: NotificationSettings,
+    /// The office's time zone as an IANA name, e.g. `Australia/Sydney`: schedules, checks, business hours and the
+    /// times employees read all follow it, wherever the computer is. `None` until a launch could read the computer's
+    /// zone (`detect_zone`); after that it changes only when you change it.
+    pub time_zone: Option<String>,
+}
+
+impl AppSettings {
+    /// The office's time zone (`time_zone`), or UTC while it is unset or names a zone this build does not know.
+    pub fn zone(&self) -> chrono_tz::Tz {
+        self.time_zone.as_deref().and_then(|z| z.parse().ok()).unwrap_or(chrono_tz::UTC)
+    }
+}
+
+/// The computer's time zone as an IANA name on macOS, Windows and Linux, or `None` when it cannot be read or names
+/// a zone this build does not know.
+pub fn detect_zone() -> Option<String> {
+    let name = iana_time_zone::get_timezone().ok()?;
+    name.parse::<chrono_tz::Tz>().ok().map(|z| z.name().to_string())
 }
 
 impl Default for AppSettings {
@@ -73,6 +91,7 @@ impl Default for AppSettings {
             proxy: ProxySettings::default(),
             transcript_days: None,
             notifications: NotificationSettings::default(),
+            time_zone: None,
         }
     }
 }
@@ -353,6 +372,16 @@ pub struct AccountIssue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_office_with_no_or_an_unknown_time_zone_keeps_to_utc() {
+        let with = |zone: Option<&str>| AppSettings { time_zone: zone.map(String::from), ..AppSettings::default() };
+        assert_eq!(with(None).zone(), chrono_tz::UTC);
+        assert_eq!(with(Some("Atlantis/Lost")).zone(), chrono_tz::UTC);
+        assert_eq!(with(Some("Australia/Sydney")).zone(), chrono_tz::Australia::Sydney);
+        let old: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.time_zone, None, "settings saved before the zone load");
+    }
 
     #[test]
     fn backups_keep_going_to_a_folder_an_older_release_made() {
