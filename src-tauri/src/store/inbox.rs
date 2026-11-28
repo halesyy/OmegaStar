@@ -279,4 +279,13 @@ impl Store {
             [run_id],
         )?)
     }
+
+    /// The news `run_id` sent an employee, read or not, oldest first.
+    pub fn news_sent_in(&self, employee_id: &str, run_id: &str) -> Result<Vec<News>> {
+        let mut st = self.conn.prepare(
+            "SELECT data FROM news WHERE employee_id = ?1 AND json_valid(data) AND json_extract(data, '$.sentIn') = ?2 ORDER BY created_at, rowid",
+        )?;
+        let v = readable("news", st.query_map(params![employee_id, run_id], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
 }

@@ -203,15 +203,22 @@ impl Office {
             if done || tokio::time::Instant::now() >= deadline {
                 self.mark_delivered(runs.iter().filter(|r| r.state.is_finished()).map(|r| r.id.as_str()))?;
                 let names: HashMap<String, String> = self.db().employees()?.into_iter().map(|e| (e.id, e.name)).collect();
-                let reports: Vec<Value> = runs
+                let db = self.db();
+                let reports = runs
                     .iter()
                     .map(|r| {
-                        json!({
+                        let mut report = json!({
                             "runId": r.id, "employee": names.get(&r.employee_id), "state": r.state,
                             "summary": r.summary, "error": r.error,
-                        })
+                        });
+                        let back = r.state.is_finished() && r.state != RunState::Cancelled;
+                        let sent = if back { sent_news(&db, r, &caller.id, now())? } else { vec![] };
+                        if !sent.is_empty() {
+                            report["news"] = json!(sent);
+                        }
+                        Ok(report)
                     })
-                    .collect();
+                    .collect::<Result<Vec<Value>>>()?;
                 let note = if done {
                     "All reports are in."
                 } else {
@@ -399,7 +406,7 @@ pub(super) fn catch_up(db: &Store, employees: &[Employee], run: &Run, o: &mut cl
         if let Some(batch) = batch.filter(|_| own_work(&run.kind)) {
             for id in &batch.reports {
                 let Some(mut h) = db.run(id)?.map(|r| r.run) else { continue };
-                o.held.push((name(&h.employee_id), h.prompt.clone(), report_of(&h)));
+                o.held.push((name(&h.employee_id), h.prompt.clone(), report_to(db, &h, &run.employee_id, o.now)?));
                 h.noted_in = Some(run.id.clone());
                 db.save_run(&h)?;
             }
@@ -449,7 +456,7 @@ pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>>
                 let from = colleague_name(db, &root.employee_id)?;
                 let answer = root.cards.iter().rev().find_map(|c| c.answer.as_ref()).map(|a| format!(" ({})", a.text)).unwrap_or_default();
                 let note = format!("{ceo} answered {from}'s card{answer} and {from} carried on.");
-                if let Some(d) = answered_run(db, &ceo, &root, &parent, &report_of(ended), Some(&note))? {
+                if let Some(d) = answered_run(db, &ceo, &root, &parent, &report_to(db, ended, &parent.run.employee_id, at)?, Some(&note))? {
                     due.push(d);
                 }
             }
@@ -472,7 +479,7 @@ pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>>
         }
         if held(db, &c, &parent)? {
             hold(db, &ceo, &c, &parent, at)?;
-        } else if let Some(d) = answered_run(db, &ceo, &c, &parent, &report_of(&c), None)? {
+        } else if let Some(d) = answered_run(db, &ceo, &c, &parent, &report_to(db, &c, &parent.run.employee_id, at)?, None)? {
             due.push(d);
         }
     }
@@ -538,7 +545,7 @@ fn held_prompt(db: &Store, ceo: &str, reports: &[String], session: &str) -> Resu
         let Some(h) = db.run(id)?.map(|r| r.run) else { continue };
         let Some(parent) = h.parent_run_id().map(|p| db.run(p)).transpose()?.flatten() else { continue };
         let quote = !(resumes && parent.session == session) && quoted.insert(parent.run.id.clone());
-        parts.push(answer_text(ceo, &colleague_name(db, &h.employee_id)?, &h, &parent.run, quote, &report_of(&h), None));
+        parts.push(answer_text(ceo, &colleague_name(db, &h.employee_id)?, &h, &parent.run, quote, &report_to(db, &h, &parent.run.employee_id, now())?, None));
     }
     Ok(match parts.len() {
         1 => parts.remove(0),
@@ -570,6 +577,32 @@ fn report_of(r: &Run) -> String {
         (RunState::Succeeded, None) => "(no report)".to_string(),
         (state, _) => format!("They did not finish ({}): {}", state.as_str(), r.error.as_deref().unwrap_or("no details")),
     }
+}
+
+/// What a finished run reports back to `to`: its report (`report_of`), then the news it sent them while it ran
+/// (`sent_news`), marked as such.
+fn report_to(db: &Store, handed: &Run, to: &str, at: Ts) -> Result<String> {
+    let sent = sent_news(db, handed, to, at)?;
+    let report = report_of(handed);
+    Ok(if sent.is_empty() { report } else { format!("{report}\n\nWhile they worked on it, they also sent you:\n\n{}", sent.join("\n\n")) })
+}
+
+/// The news `handed` sent `to` while it ran, oldest first, which comes inside its report so it never comes apart as
+/// well: what `to` had not read yet is read now, in `handed` (`News::read_in`). What an earlier run of theirs showed
+/// them stays out.
+fn sent_news(db: &Store, handed: &Run, to: &str, at: Ts) -> Result<Vec<String>> {
+    let mut sent = vec![];
+    for mut n in db.news_sent_in(to, &handed.id)? {
+        if n.read_at.is_none() {
+            n.read_at = Some(at);
+            n.read_in = Some(handed.id.clone());
+            db.save_news(&n)?;
+        }
+        if n.read_in.as_deref() == Some(handed.id.as_str()) {
+            sent.push(n.text);
+        }
+    }
+    Ok(sent)
 }
 
 /// Whether a hand-off was a task (delegated, or asked as one) rather than a question.
@@ -1400,6 +1433,147 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(due_answers(&o.db, &failed).unwrap().is_empty());
         assert_eq!(queued(&o.db).into_iter().map(|r| r.reports).collect::<Vec<_>>(), vec![vec![shelf.id.clone(), till.id.clone()]]);
         assert_eq!(saved(&o.db, &shelf.id).noted_in, None);
+    }
+
+    /// Saves `r` as ended in `state`, reporting `report`: its summary when it succeeded, else its error.
+    fn finish(db: &Store, r: &Run, state: RunState, report: &str) -> Run {
+        let mut r = saved(db, &r.id);
+        (r.state, r.ended_at) = (state, Some(now()));
+        if state == RunState::Succeeded {
+            r.summary = Some(report.into());
+        } else {
+            r.error = Some(report.into());
+        }
+        db.save_run(&r).unwrap();
+        r
+    }
+
+    #[tokio::test]
+    async fn news_a_reports_run_sent_comes_inside_its_report_and_starts_no_run() {
+        let o = office();
+        let ben = employee(&o.db, "Ben", None);
+        let ada = employee(&o.db, "Ada", Some(&ben.id));
+        let morning = saved_run(&o.db, &ben, standup("s1"), "Stand-up.", RunState::Succeeded, 60, None);
+        let office = held_office(&o).await;
+        let r = saved_run(&o.db, &ada, delegated(&morning), "Count the shelf.", RunState::Running, 20, None);
+        office.ask_colleague(&r.id, &ada, "Ben", "The shelf count is late.", "info").unwrap();
+        drop(office);
+        assert!(o.db.active_runs_of(&ben.id).unwrap().is_empty(), "the message starts no run");
+
+        let r = finish(&o.db, &r, RunState::Succeeded, "The shelf holds 40 tins.");
+        assert!(due_answers(&o.db, &r).unwrap().is_empty(), "held for Ben's next run");
+        let queued = o.db.active_runs_of(&ben.id).unwrap();
+        assert_eq!(queued.iter().map(|q| q.reports.clone()).collect::<Vec<_>>(), vec![vec![r.id.clone()]], "one run, the one any held report gets");
+        assert!(queued[0].prompt.ends_with("they also sent you:\n\nThe shelf count is late."), "if it starts by itself: {}", queued[0].prompt);
+
+        let next = saved_run(&o.db, &ben, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let opening = caught_up(&o.db, &[ada.clone(), ben.clone()], &next);
+        assert!(opening.news.is_empty(), "{:?}", opening.news);
+        let report = "The shelf holds 40 tins.\n\nWhile they worked on it, they also sent you:\n\nThe shelf count is late.";
+        assert_eq!(opening.held, vec![("Ada".to_string(), "Count the shelf.".to_string(), report.to_string())]);
+        let left: Vec<String> = o.db.active_runs_of(&ben.id).unwrap().into_iter().map(|q| q.id).collect();
+        assert_eq!(left, vec![next.id.clone()], "no run of Ben's is left for the message");
+    }
+
+    #[tokio::test]
+    async fn news_folds_into_the_report_on_every_way_it_comes_back() {
+        let o = office();
+        let ben = employee(&o.db, "Ben", None);
+        let ada = employee(&o.db, "Ada", None);
+        let asking = saved_run(&o.db, &ben, RunKind::Manual, "Plan the launch.", RunState::Succeeded, 60, None);
+        o.db.mark_inited(&asking.id).unwrap();
+        let talking = saved_run(&o.db, &ben, task("The stock"), "Get Ada to count the shelf.", RunState::Succeeded, 60, None);
+        let office = held_office(&o).await;
+        let waiting = saved_run(&o.db, &ben, RunKind::Manual, "Price the stock.", RunState::Running, 30, None);
+        let sent = |parent: &Run, text: &str| {
+            let r = saved_run(&o.db, &ada, asked(parent, true), "Count the shelf.", RunState::Running, 20, None);
+            office.ask_colleague(&r.id, &ada, "Ben", text, "info").unwrap();
+            finish(&o.db, &r, RunState::Succeeded, "The shelf holds 40 tins.")
+        };
+
+        // A run of Ben's own that brings it.
+        let r = sent(&asking, "The shelf count is late.");
+        let (a, _) = due_answers(&o.db, &r).unwrap().remove(0);
+        let tail = "Their report:\n\nThe shelf holds 40 tins.\n\nWhile they worked on it, they also sent you:\n\nThe shelf count is late.";
+        assert!(a.prompt.ends_with(tail), "{}", a.prompt);
+        // What came of Pat's answer on Ada's card after that, from the run that carried on.
+        let on = RunKind::Reply { to_run_id: r.id.clone(), label: "Asked".into(), task: false, card: true };
+        let carried = saved_run(&o.db, &ada, on, "Your card: \"Order more tins?\"\nChose: Go.", RunState::Running, 5, Some(&r.id));
+        office.ask_colleague(&carried.id, &ada, "Ben", "The tins are ordered.", "info").unwrap();
+        let carried = finish(&o.db, &carried, RunState::Succeeded, "Ordered 20 tins.");
+        let (a, _) = due_answers(&o.db, &carried).unwrap().remove(0);
+        assert!(a.prompt.ends_with("Their report:\n\nOrdered 20 tins.\n\nWhile they worked on it, they also sent you:\n\nThe tins are ordered."), "{}", a.prompt);
+        // The next turn of the conversation Ben handed it over in.
+        let (a, _) = due_answers(&o.db, &sent(&talking, "The till is short.")).unwrap().remove(0);
+        assert!(matches!(&a.kind, RunKind::Answered { thread: Some(t), .. } if *t == talking.id), "{:?}", a.kind);
+        assert!(a.prompt.ends_with("they also sent you:\n\nThe till is short."), "{}", a.prompt);
+        // Collected while Ben's run still waits on it.
+        let r = sent(&waiting, "The door sticks.");
+        let got = office.await_reports(&ben, std::slice::from_ref(&r.id)).await.unwrap();
+        assert_eq!(got["reports"][0]["news"], json!(["The door sticks."]), "{got}");
+        drop(office);
+        assert!(o.db.unread_news(&ben.id).unwrap().is_empty(), "none of it comes again as news");
+    }
+
+    #[tokio::test]
+    async fn only_unread_news_the_reporting_run_sent_its_asker_folds_in() {
+        let o = office();
+        let ben = employee(&o.db, "Ben", None);
+        let ada = employee(&o.db, "Ada", Some(&ben.id));
+        let cy = employee(&o.db, "Cy", None);
+        let everyone = vec![ada.clone(), ben.clone(), cy.clone()];
+        let morning = saved_run(&o.db, &ben, standup("s1"), "Stand-up.", RunState::Succeeded, 60, None);
+        let office = held_office(&o).await;
+        let r = saved_run(&o.db, &ada, delegated(&morning), "Count the shelf.", RunState::Running, 20, None);
+        let other = saved_run(&o.db, &ada, RunKind::Manual, "Sweep the inbox.", RunState::Running, 20, None);
+        let tell = |run: &Run, to: &str, text: &str| {
+            office.ask_colleague(&run.id, &ada, to, text, "info").unwrap();
+        };
+        tell(&r, "Ben", "The shelf count is late.");
+        // A run of Ben's in between already showed him that one.
+        let between = saved_run(&o.db, &ben, RunKind::Manual, "Go.", RunState::Running, 10, None);
+        assert_eq!(caught_up(&o.db, &everyone, &between).news.len(), 1);
+        tell(&r, "Ben", "The first shelf holds 30.");
+        tell(&r, "Cy", "The shelf is free from noon.");
+        tell(&other, "Ben", "The inbox is clear.");
+        tell(&r, "Ben", "The second shelf holds 10.");
+        drop(office);
+
+        let r = finish(&o.db, &r, RunState::Succeeded, "The shelf holds 40 tins.");
+        assert!(due_answers(&o.db, &r).unwrap().is_empty());
+        let next = saved_run(&o.db, &ben, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let opening = caught_up(&o.db, &everyone, &next);
+        let report = "The shelf holds 40 tins.\n\nWhile they worked on it, they also sent you:\n\nThe first shelf holds 30.\n\nThe second shelf holds 10.";
+        assert_eq!(opening.held.iter().map(|(_, _, said)| said.as_str()).collect::<Vec<_>>(), vec![report], "both, in order, and not the one he read");
+        let news: Vec<String> = opening.news.into_iter().map(|(_, _, text)| text).collect();
+        assert_eq!(news, vec!["The inbox is clear.".to_string()], "another run's news still comes as news");
+        let cys: Vec<String> = o.db.unread_news(&cy.id).unwrap().into_iter().map(|n| n.text).collect();
+        assert_eq!(cys, vec!["The shelf is free from noon.".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn news_from_a_stopped_run_still_comes_as_news_and_a_failed_run_brings_it_in_its_report() {
+        let o = office();
+        let ben = employee(&o.db, "Ben", None);
+        let ada = employee(&o.db, "Ada", Some(&ben.id));
+        let morning = saved_run(&o.db, &ben, standup("s1"), "Stand-up.", RunState::Succeeded, 60, None);
+        let office = held_office(&o).await;
+        let stopped = saved_run(&o.db, &ada, delegated(&morning), "Count the shelf.", RunState::Running, 20, None);
+        office.ask_colleague(&stopped.id, &ada, "Ben", "The shelf count is late.", "info").unwrap();
+        let failed = saved_run(&o.db, &ada, delegated(&morning), "Count the till.", RunState::Running, 20, None);
+        office.ask_colleague(&failed.id, &ada, "Ben", "The till is short.", "info").unwrap();
+        drop(office);
+
+        let stopped = finish(&o.db, &stopped, RunState::Cancelled, "Stopped.");
+        assert!(due_answers(&o.db, &stopped).unwrap().is_empty(), "no report comes back");
+        let failed = finish(&o.db, &failed, RunState::Failed, "The tool crashed.");
+        assert!(due_answers(&o.db, &failed).unwrap().is_empty(), "held for Ben's next run");
+        let next = saved_run(&o.db, &ben, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let opening = caught_up(&o.db, &[ada.clone(), ben.clone()], &next);
+        let news: Vec<String> = opening.news.into_iter().map(|(_, _, text)| text).collect();
+        assert_eq!(news, vec!["The shelf count is late.".to_string()], "as news, as before");
+        let report = "They did not finish (failed): The tool crashed.\n\nWhile they worked on it, they also sent you:\n\nThe till is short.";
+        assert_eq!(opening.held.iter().map(|(_, _, said)| said.as_str()).collect::<Vec<_>>(), vec![report]);
     }
 
     #[test]
