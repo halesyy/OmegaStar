@@ -6,6 +6,7 @@ mod commands;
 mod error;
 #[cfg(test)]
 mod fixtures;
+mod gh;
 mod health;
 mod log;
 mod mcp;
