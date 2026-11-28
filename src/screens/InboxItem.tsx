@@ -22,6 +22,7 @@ import { CardLink, webUrl } from "../components/conversation/CardLink";
 import { CardFile, CardList, CardProposal, CardText, CardView } from "../components/conversation/CardView";
 import { lines } from "../components/conversation/RowHistory";
 import { ThreadView, useRetry } from "../components/conversation/ThreadView";
+import { WhatIChanged } from "../components/conversation/WhatIChanged";
 import type { Item } from "../components/conversation/useStatuses";
 
 // ---------------------------------------------------------------- the model: what each row is and needs
@@ -349,13 +350,14 @@ function unshown(card: Card): Card {
   return { ...card, images: shows.has("images") ? [] : card.images, file: shows.has("file") ? null : card.file, link: shows.has("link") ? null : card.link };
 }
 
-/** The report a decision came from, in full: the evidence for it. */
-function Report({ who, text }: { who: string; text: string | null }) {
+/** The report a decision came from, in full: the evidence for it, and under it the skills its run changed. */
+function Report({ who, text, run }: { who: string; text: string | null; run: Run }) {
   if (!text?.trim()) return null;
   return (
     <section className="d-sec d-report" aria-label={`${who}'s report`}>
       <h3 className="d-sec-h">From {who}'s report</h3>
       <div className="d-report-body"><Markdown text={text} /></div>
+      <WhatIChanged run={run} />
     </section>
   );
 }
@@ -498,7 +500,7 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
       {why && !memo ? <p className="d-why">{why}</p> : null}
       {body}
       <Asked runs={asked} who={who} />
-      <Report who={who} text={report} />
+      <Report who={who} text={report} run={d.run} />
       {foot ? actions(foot) : null}
     </>
   );
@@ -739,7 +741,7 @@ function ParkedBody({ run, ctx, slot }: { run: Run; ctx: DetailContext; slot: HT
           ? <CardView card={unshown(one.card)} runId={run.id} index={one.index} e={e} working={working} onAnswer={(reply) => answer(one.index, reply)} actionsSlot={slot} />
           : <CardList runId={run.id} cards={cards} e={e} working={working} onAnswer={answer} />}
       </div>
-      <Report who={who} text={memo ? null : run.summary} />
+      <Report who={who} text={memo ? null : run.summary} run={run} />
     </>
   );
 }
