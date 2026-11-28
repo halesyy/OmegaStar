@@ -31,6 +31,9 @@ pub struct Card {
     /// employee's folder or one of their workspaces.
     #[serde(default)]
     pub file: Option<String>,
+    /// Two to four labelled files to compare, e.g. a Before and an After, kept as `file` is. Empty on most cards.
+    #[serde(default)]
+    pub files: Vec<LabelledFile>,
     /// A web page it is about, e.g. the pull request: http or https only.
     #[serde(default)]
     pub link: Option<String>,
@@ -56,6 +59,14 @@ pub struct Card {
     /// run's report. Empty on cards without one.
     #[serde(default)]
     pub brief: Vec<BriefRow>,
+}
+
+/// One of a card's files to compare: a short label shown above it, and its full path.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelledFile {
+    pub label: String,
+    pub path: String,
 }
 
 /// A row of a card's brief: a short label, its text (simple markdown), and the attachment it shows under the text.
@@ -88,6 +99,7 @@ impl Card {
             why,
             key,
             file: None,
+            files: vec![],
             link: None,
             images: vec![],
             ask,
@@ -119,6 +131,21 @@ impl Card {
     /// `close_ask` withdraws it, and any answer settles it.
     pub fn waiting(&self) -> bool {
         self.pending() || self.put_off()
+    }
+
+    /// The path of the file at `slot`: `file` for its one file, `files/<n>` for one it compares, or `item/<n>` for a
+    /// list item's. None when the card has no file there.
+    pub fn file_at(&self, slot: &str) -> Option<&str> {
+        let nth = |s: &str| s.parse::<usize>().ok();
+        match slot.split_once('/') {
+            None if slot == "file" => self.file.as_deref(),
+            Some(("files", n)) => nth(n).and_then(|n| self.files.get(n)).map(|f| f.path.as_str()),
+            Some(("item", n)) => match (&self.ask, nth(n)) {
+                (CardAsk::Items { items, .. }, Some(n)) => items.get(n).and_then(|i| i.file.as_deref()),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// What the card is about: its key, or for a chore asked before keys `chore:<subject>`.
@@ -180,6 +207,10 @@ pub struct CardItem {
     pub about: Option<String>,
     #[serde(default)]
     pub recommended: bool,
+    /// The file it is about, e.g. the clip that would go out, shown inside the item: a full path, kept as a card's
+    /// `file` is.
+    #[serde(default)]
+    pub file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -277,7 +308,7 @@ mod tests {
         assert_eq!(
             v,
             json!({
-                "message": "Boost it?", "why": null, "key": null, "file": null, "link": null, "images": [],
+                "message": "Boost it?", "why": null, "key": null, "file": null, "files": [], "link": null, "images": [],
                 "ask": { "type": "choices", "choices": ["Not now", "Try it"], "recommended": 0 }, "answer": null,
                 "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": []
             })
@@ -311,8 +342,25 @@ mod tests {
         // A card an older build saved loads with none of what came later.
         let old: Card = serde_json::from_value(json!({ "message": "Boost it?", "ask": { "type": "choices", "choices": ["Go"], "recommended": 0 }, "answer": null })).unwrap();
         assert_eq!((old.link, old.images.len(), old.back_at, old.times_back, old.parked, old.proposal, old.brief.len()), (None, 0, None, 0, false, None, 0));
+        assert!(old.files.is_empty());
+        let item: CardItem = serde_json::from_value(json!({ "id": "d1", "text": "Post it." })).unwrap();
+        assert_eq!(item.file, None, "an item saved before item files");
         let row: BriefRow = serde_json::from_value(json!({ "label": "The fix", "text": "Upgrade it.", "shows": "link" })).unwrap();
         assert_eq!(row, BriefRow { label: "The fix".into(), text: "Upgrade it.".into(), shows: Some(Shows::Link) });
+    }
+
+    #[test]
+    fn a_card_finds_each_of_its_files_by_slot() {
+        let item = |id: &str, file: Option<&str>| CardItem { id: id.into(), text: "Post it.".into(), about: None, recommended: false, file: file.map(String::from) };
+        let mut card = Card::new("Post these?", None, Some("ask:clips".into()), CardAsk::Items { verb: "Post".into(), items: vec![item("a", Some("/w/a.mp4")), item("b", None)] });
+        card.file = Some("/w/draft.md".into());
+        card.files = vec![LabelledFile { label: "Before".into(), path: "/w/before.mp4".into() }, LabelledFile { label: "After".into(), path: "/w/after.mp4".into() }];
+        assert_eq!(card.file_at("file"), Some("/w/draft.md"));
+        assert_eq!(card.file_at("files/1"), Some("/w/after.mp4"));
+        assert_eq!(card.file_at("item/0"), Some("/w/a.mp4"));
+        for none in ["item/1", "item/2", "files/2", "files/x", "files", "file/0", "images/0", "", "/w/a.mp4"] {
+            assert_eq!(card.file_at(none), None, "{none}");
+        }
     }
 
     #[test]

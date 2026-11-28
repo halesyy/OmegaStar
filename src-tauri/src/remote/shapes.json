@@ -248,6 +248,7 @@
                 }
               ],
               "file": "string",
+              "files": [],
               "images": [
                 "string"
               ],
@@ -554,6 +555,7 @@
             }
           ],
           "file": "string",
+          "files": [],
           "images": [
             "string"
           ],

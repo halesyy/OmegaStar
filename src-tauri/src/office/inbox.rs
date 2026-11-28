@@ -350,8 +350,19 @@ impl Office {
 
     /// The text of the file card `index` of a run shows, as it is now, so you read what would go out.
     pub fn card_file(&self, run_id: &str, index: usize) -> Result<String> {
+        self.card_file_at(run_id, index, "file")
+    }
+
+    /// The text of the file at `slot` of card `index` of a run (`Card::file_at`), as it is now. A video or recording
+    /// has no text: the card plays it (`card_media`).
+    pub fn card_file_at(&self, run_id: &str, index: usize, slot: &str) -> Result<String> {
         let run = self.db().run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
-        let path = run.cards.get(index).and_then(|c| c.file.clone()).ok_or_else(|| AppError::invalid("That card shows no file."))?;
+        let path = run.cards.get(index).and_then(|c| c.file_at(slot)).map(String::from).ok_or_else(|| AppError::invalid("That card shows no file."))?;
+        match cards::file_kind(&path) {
+            Some(cards::FileKind::Video) => return Err(AppError::invalid("It is a video, so it plays on the computer.")),
+            Some(cards::FileKind::Audio) => return Err(AppError::invalid("It is a recording, so it plays on the computer.")),
+            _ => {}
+        }
         // Still the file the card was given, not a link put in its place since.
         if fs::canonicalize(&path).ok().as_deref() != Some(Path::new(&path)) {
             return Err(AppError::not_found(format!("Nothing is at {path} any more.")));

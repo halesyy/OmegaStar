@@ -32,10 +32,17 @@ const DEFAULT_VERB: &str = "Approve";
 /// A task's steps, in full.
 const STEPS_CHARS: usize = 1000;
 const LINK_CHARS: usize = 2000;
-/// Kinds of file a card shows: markdown and plain text.
+/// Kinds of file a card shows as text, and kinds it plays.
 const FILE_KINDS: &[&str] = &["md", "markdown", "txt"];
-/// Largest file a card shows.
+const VIDEO_KINDS: &[&str] = &["mp4", "mov", "m4v", "webm"];
+const AUDIO_KINDS: &[&str] = &["mp3", "m4a", "wav", "ogg"];
+/// What a file of none of those kinds is told.
+const KINDS_SAID: &str = "a markdown or text file (.md or .txt), a video (.mp4, .mov, .m4v or .webm) or a recording (.mp3, .m4a, .wav or .ogg)";
+/// Largest text file a card shows. A video or recording plays from the file, so any size does.
 pub const FILE_BYTES: u64 = 200 * 1024;
+/// How many files a card compares, and their labels.
+const COMPARED: std::ops::RangeInclusive<usize> = 2..=4;
+const FILE_LABEL_CHARS: usize = 24;
 /// Most images a card shows, and the kinds it shows.
 const MAX_IMAGES: usize = 3;
 const IMAGE_KINDS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
@@ -48,6 +55,19 @@ const BRIEF_LABEL_CHARS: usize = 24;
 const BRIEF_TEXT_CHARS: usize = 400;
 /// The question a line for the company page is put to you with.
 pub const ADD_LINE: &str = "Add to the company page?";
+
+/// What a card's file is, by its extension: text it shows as it is, or a video or recording it plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    Text,
+    Video,
+    Audio,
+}
+
+/// The kind of file `path` is, whatever its case; None for a kind a card does not show.
+pub fn file_kind(path: &str) -> Option<FileKind> {
+    [(FILE_KINDS, FileKind::Text), (VIDEO_KINDS, FileKind::Video), (AUDIO_KINDS, FileKind::Audio)].into_iter().find(|(kinds, _)| of_kind(path, kinds)).map(|(_, k)| k)
+}
 
 /// A notes file the app lays out to read beside a conversation: a .md or .txt file, in any letter case.
 pub fn is_text_file(path: &Path) -> bool {
@@ -90,8 +110,9 @@ pub fn key_label(key: &str) -> &str {
 
 /// The card `notify`'s arguments ask for: exactly one of choices, items, chore, task, question and news, a short
 /// question, an optional line on why, and for anything but a chore a key naming what it is about. Any card may carry a
-/// link and up to three images, and any but a chore the markdown or text file it is about; files and images are as
-/// given (the caller checks where they are). An empty list or text, or false, counts as left out.
+/// link and up to three images, and any but a chore the file it is about (text, a video or a recording) or two to four
+/// labelled files to compare; files and images are as given (the caller checks where they are). An empty list or text,
+/// or false, counts as left out.
 pub fn card(args: &Value) -> Result<Card> {
     let list = |k: &str| args.get(k).and_then(Value::as_array).filter(|a| !a.is_empty());
     let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
@@ -150,8 +171,15 @@ Put the reason in why, at most {WHY_CHARS}."
     if file.is_some() && chore {
         return Err(AppError::invalid("file goes with any card but a chore: the draft or page it is about."));
     }
-    if file.is_some_and(|f| !of_kind(f, FILE_KINDS)) {
-        return Err(AppError::invalid("file must be a markdown or text file (.md or .txt), so it shows on the card."));
+    if file.is_some_and(|f| file_kind(f).is_none()) {
+        return Err(AppError::invalid(format!("file must be {KINDS_SAID}, so it shows on the card.")));
+    }
+    let files = list("files").map(|f| labelled_files(f)).transpose()?.unwrap_or_default();
+    if !files.is_empty() && chore {
+        return Err(AppError::invalid("files go with any card but a chore: the drafts it compares."));
+    }
+    if !files.is_empty() && file.is_some() {
+        return Err(AppError::invalid("Give file for one file, or files to compare several, not both."));
     }
     let images: Vec<String> = list("images").map(|a| a.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default();
     if images.len() > MAX_IMAGES {
@@ -162,6 +190,7 @@ Put the reason in why, at most {WHY_CHARS}."
     }
     let mut card = Card::new(message, why, key, ask);
     card.file = file.map(String::from);
+    card.files = files;
     card.link = text("link").map(web_link).transpose()?;
     card.images = images;
     card.brief = match args.get("brief") {
@@ -203,7 +232,7 @@ fn brief(raw: &[Value], card: &Card) -> Result<Vec<BriefRow>> {
         let shows = match field("shows") {
             "" => None,
             "images" if !card.images.is_empty() => Some(Shows::Images),
-            "file" if card.file.is_some() => Some(Shows::File),
+            "file" if card.file.is_some() || !card.files.is_empty() => Some(Shows::File),
             "link" if card.link.is_some() => Some(Shows::Link),
             s @ ("images" | "file" | "link") => return Err(AppError::invalid(format!("Brief row '{label}' shows the card's {s}, but the card has none. Add it, or leave shows out."))),
             _ => return Err(AppError::invalid(format!("Brief row '{label}': shows is one of images, file or link."))),
@@ -214,6 +243,33 @@ fn brief(raw: &[Value], card: &Card) -> Result<Vec<BriefRow>> {
         rows.push(BriefRow { label, text: text.to_string(), shows });
     }
     Ok(rows)
+}
+
+/// The files a card compares: 2 to 4, each a short label of its own and a path of a kind a card shows.
+fn labelled_files(raw: &[Value]) -> Result<Vec<LabelledFile>> {
+    if !COMPARED.contains(&raw.len()) || raw.iter().any(|f| !f.is_object()) {
+        return Err(AppError::invalid(format!(
+            "files is {} to {} labelled files to compare, e.g. [{{\"label\": \"Before\", \"path\": \"workspace/clips/old.mp4\"}}, {{\"label\": \"After\", \"path\": \"workspace/clips/new.mp4\"}}]. Give one file as file.",
+            COMPARED.start(),
+            COMPARED.end()
+        )));
+    }
+    let mut files: Vec<LabelledFile> = vec![];
+    for f in raw {
+        let field = |k: &str| f.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
+        let (label, path) = (one_line(field("label")), field("path"));
+        if label.is_empty() || label.chars().count() > FILE_LABEL_CHARS || path.is_empty() {
+            return Err(AppError::invalid(format!("Each of files needs a label of 1 to {FILE_LABEL_CHARS} characters, e.g. 'Before', and a path.")));
+        }
+        if files.iter().any(|x| x.label.to_lowercase() == label.to_lowercase()) {
+            return Err(AppError::invalid(format!("Each of files needs its own label: '{label}' is there twice.")));
+        }
+        if file_kind(path).is_none() {
+            return Err(AppError::invalid(format!("files must be markdown or text files, videos or recordings: '{path}' is not. A file is {KINDS_SAID}.")));
+        }
+        files.push(LabelledFile { label, path: path.to_string() });
+    }
+    Ok(files)
 }
 
 /// Whether `path`'s extension is one of `kinds`, whatever its case.
@@ -305,7 +361,11 @@ fn items_ask(raw: &[Value], verb: Option<&str>) -> Result<CardAsk> {
             return Err(AppError::invalid(format!("Item '{id}': about is one line of at most {ABOUT_CHARS} characters (it has {n}).")));
         }
         let recommended = i.get("recommended").and_then(Value::as_bool).unwrap_or(false);
-        items.push(CardItem { id: id.to_string(), text: text.to_string(), about, recommended });
+        let file = Some(field("file")).filter(|f| !f.is_empty());
+        if file.is_some_and(|f| file_kind(f).is_none()) {
+            return Err(AppError::invalid(format!("Item '{id}': file must be {KINDS_SAID}, so it shows in the item.")));
+        }
+        items.push(CardItem { id: id.to_string(), text: text.to_string(), about, recommended, file: file.map(String::from) });
     }
     Ok(CardAsk::Items { verb: verb.to_string(), items })
 }
@@ -330,11 +390,16 @@ pub fn grow(lists: impl IntoIterator<Item = Vec<CardItem>>) -> Result<Vec<CardIt
     Ok(items)
 }
 
-/// A choices, items or task card with neither file nor link whose message or why names something written or online (a
-/// draft, a pull request, a post, an email, a page or a reply): it should carry what it is about.
+/// A choices, items or task card with no file, files, item file or link whose message or why names something written,
+/// online, filmed or to fill in (a draft, a pull request, a post, an email, a page, a reply, a video, a clip, a film, a
+/// recording or a form): it should carry what it is about.
 pub fn wants_attachment(card: &Card) -> bool {
-    const NAMES: [&str; 12] = ["draft", "drafts", "pr", "prs", "post", "posts", "email", "emails", "page", "pages", "reply", "replies"];
-    if card.file.is_some() || card.link.is_some() || !matches!(card.ask, CardAsk::Choices { .. } | CardAsk::Items { .. } | CardAsk::Task { .. }) {
+    const NAMES: [&str; 23] = [
+        "draft", "drafts", "pr", "prs", "post", "posts", "email", "emails", "page", "pages", "reply", "replies", "video", "videos", "clip", "clips",
+        "film", "films", "audio", "recording", "recordings", "form", "forms",
+    ];
+    let item_file = matches!(&card.ask, CardAsk::Items { items, .. } if items.iter().any(|i| i.file.is_some()));
+    if card.file.is_some() || !card.files.is_empty() || item_file || card.link.is_some() || !matches!(card.ask, CardAsk::Choices { .. } | CardAsk::Items { .. } | CardAsk::Task { .. }) {
         return false;
     }
     let text = format!("{} {}", card.message, card.why.as_deref().unwrap_or_default()).to_lowercase();
@@ -559,7 +624,7 @@ mod tests {
         let about = " 1 star, 3 May:\n\"Too slow.\" ";
         let CardAsk::Items { verb, items } = ask_of(json!({ "items": [{ "id": " d1 ", "text": "Reply to the launch post", "about": about, "recommended": true }, { "id": "d2", "text": long, "about": " " }], "itemVerb": " Post " })) else { panic!("items") };
         assert_eq!(verb, "Post");
-        assert_eq!(items[0], CardItem { id: "d1".into(), text: "Reply to the launch post".into(), about: Some("1 star, 3 May: \"Too slow.\"".into()), recommended: true });
+        assert_eq!(items[0], CardItem { id: "d1".into(), text: "Reply to the launch post".into(), about: Some("1 star, 3 May: \"Too slow.\"".into()), recommended: true, file: None });
         assert!(!items[1].recommended && items[1].text.chars().count() == 2000, "never clipped");
         assert_eq!(items[1].about, None, "a blank about counts as left out");
         assert!(err(json!({ "items": [{ "id": "d1", "text": "y".repeat(2001) }] })).starts_with("Item 'd1': text is at most 2000 characters (it has 2001)"));
@@ -638,6 +703,57 @@ mod tests {
     }
 
     #[test]
+    fn a_card_can_play_the_video_or_recording_it_is_about() {
+        let go = json!([{ "label": "Post", "recommended": true }]);
+        for ok in ["workspace/clips/Intro.MP4", "a.mov", "a.m4v", "a.webm", "voice.mp3", "voice.m4a", "voice.wav", "voice.ogg"] {
+            assert_eq!(card(&asked(json!({ "choices": go, "file": ok }))).unwrap().file.as_deref(), Some(ok));
+        }
+        assert_eq!(file_kind("a.MOV"), Some(FileKind::Video));
+        assert_eq!(file_kind("a.ogg"), Some(FileKind::Audio));
+        assert_eq!(file_kind("a.md"), Some(FileKind::Text));
+        assert_eq!(file_kind("a.pdf"), None);
+        assert!(err(json!({ "choices": go, "file": "clip.avi" })).contains("a video (.mp4, .mov, .m4v or .webm) or a recording (.mp3, .m4a, .wav or .ogg)"));
+    }
+
+    #[test]
+    fn a_card_compares_two_to_four_labelled_files() {
+        let go = json!([{ "label": "Use After", "recommended": true }]);
+        let pair = json!([{ "label": " Before ", "path": " clips/old.mp4 " }, { "label": "After", "path": "clips/new.mp4" }]);
+        let c = card(&asked(json!({ "choices": go, "files": pair }))).unwrap();
+        assert_eq!(c.files, vec![LabelledFile { label: "Before".into(), path: "clips/old.mp4".into() }, LabelledFile { label: "After".into(), path: "clips/new.mp4".into() }]);
+        assert_eq!(c.file, None);
+        assert!(card(&asked(json!({ "choices": go, "files": [] }))).unwrap().files.is_empty(), "an empty list counts as left out");
+        let f = |label: &str, path: &str| json!({ "label": label, "path": path });
+        let files_err = |files: Value| err(json!({ "choices": go, "files": files }));
+        assert!(files_err(json!([f("Only", "a.mp4")])).starts_with("files is 2 to 4 labelled files to compare"));
+        assert!(files_err(json!((0..5).map(|i| f(&format!("Take {i}"), "a.mp4")).collect::<Vec<_>>())).starts_with("files is 2 to 4 labelled files to compare"));
+        assert!(files_err(json!([f(" ", "a.mp4"), f("B", "b.mp4")])).starts_with("Each of files needs a label of 1 to 24 characters"));
+        assert!(files_err(json!([f(&"l".repeat(25), "a.mp4"), f("B", "b.mp4")])).starts_with("Each of files needs a label"));
+        assert!(files_err(json!([f("A", ""), f("B", "b.mp4")])).starts_with("Each of files needs a label"));
+        assert_eq!(files_err(json!([f("Take", "a.mp4"), f("take", "b.mp4")])), "Each of files needs its own label: 'take' is there twice.");
+        assert!(files_err(json!([f("A", "a.mp4"), f("B", "b.pdf")])).starts_with("files must be markdown or text files"));
+        assert!(files_err(json!(["a.mp4", "b.mp4"])).starts_with("files is 2 to 4 labelled files to compare"));
+        assert_eq!(err(json!({ "choices": go, "files": pair, "file": "draft.md" })), "Give file for one file, or files to compare several, not both.");
+        assert!(card(&json!({ "message": "Reconnect Chrome.", "chore": "chrome", "files": pair })).unwrap_err().message.starts_with("files go with any card but a chore"));
+        let shows = json!([{ "label": "Why", "text": "Shorter." }, { "label": "Takes", "text": "Two cuts.", "shows": "file" }]);
+        assert_eq!(card(&asked(json!({ "choices": go, "files": pair, "brief": shows }))).unwrap().brief[1].shows, Some(Shows::File), "a brief row shows the files as it shows a file");
+    }
+
+    #[test]
+    fn a_list_item_can_carry_its_own_file() {
+        let items = json!([
+            { "id": "c1", "text": "Post the morning clip.", "file": " clips/morning.mp4 " },
+            { "id": "c2", "text": "Post the caption.", "file": "" },
+        ]);
+        let CardAsk::Items { items, .. } = ask_of(json!({ "items": items })) else { panic!("a list") };
+        assert_eq!((items[0].file.as_deref(), items[1].file.as_deref()), (Some("clips/morning.mp4"), None));
+        assert_eq!(
+            err(json!({ "items": [{ "id": "c1", "text": "Post it.", "file": "clip.avi" }] })),
+            "Item 'c1': file must be a markdown or text file (.md or .txt), a video (.mp4, .mov, .m4v or .webm) or a recording (.mp3, .m4a, .wav or .ogg), so it shows in the item."
+        );
+    }
+
+    #[test]
     fn a_card_can_carry_a_link_and_up_to_three_images() {
         let go = json!([{ "label": "Merge", "recommended": true }]);
         let c = card(&asked(json!({ "choices": go, "link": " https://example.com/acme/site/pull/12 ", "images": [" shots/before.png", "shots/after.JPG", ""] }))).unwrap();
@@ -694,7 +810,7 @@ mod tests {
     }
 
     fn items() -> CardAsk {
-        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false };
+        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None };
         CardAsk::Items { verb: "Post".into(), items: vec![item("d1"), item("d2"), item("d3"), item("d4")] }
     }
 
@@ -813,7 +929,7 @@ mod tests {
 
     #[test]
     fn a_list_grows_by_id_and_the_newer_text_wins() {
-        let item = |id: &str, text: &str| CardItem { id: id.into(), text: text.into(), about: None, recommended: false };
+        let item = |id: &str, text: &str| CardItem { id: id.into(), text: text.into(), about: None, recommended: false, file: None };
         let grown = grow([vec![item("pr:1", "Old one"), item("pr:2", "Two")], vec![item("pr:1", "New one"), item("pr:3", "Three")]]).unwrap();
         assert_eq!(grown, vec![item("pr:1", "New one"), item("pr:2", "Two"), item("pr:3", "Three")]);
         let many: Vec<CardItem> = (0..8).map(|i| item(&format!("a{i}"), "x")).collect();
@@ -837,6 +953,15 @@ mod tests {
         linked.link = Some("https://example.com/pull/12".into());
         assert!(!wants_attachment(&linked));
         assert!(!wants_attachment(&card("Postpone the offsite?", go())), "a whole word");
+        for media in ["Approve the new video?", "Use the shorter clip?", "Approve the film?", "Send the audio?", "Keep this recording?", "Sign the form?"] {
+            assert!(wants_attachment(&card(media, go())), "{media}");
+        }
+        assert!(!wants_attachment(&card("Change the format?", go())), "a whole word");
+        let mut compared = card("Which video goes out?", go());
+        compared.files = vec![LabelledFile { label: "A".into(), path: "/w/a.mp4".into() }, LabelledFile { label: "B".into(), path: "/w/b.mp4".into() }];
+        assert!(!wants_attachment(&compared));
+        let clip = CardItem { id: "c1".into(), text: "Post it.".into(), about: None, recommended: false, file: Some("/w/c1.mp4".into()) };
+        assert!(!wants_attachment(&card("Post these clips?", CardAsk::Items { verb: "Post".into(), items: vec![clip] })), "each item carries its own");
     }
 
     #[test]
