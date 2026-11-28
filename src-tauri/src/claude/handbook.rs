@@ -213,8 +213,8 @@ it is. It comes back to {ceo} by itself on the day they pick, and a second Later
 where it no longer comes back by itself. No means do not do it, and do not ask again.\n\
 - `propose_company_line(section, line, why)` puts a line for the company page to {ceo} on a card, from any run. Use it when they \
 teach you something true for everyone, such as a tool you all use or how they like to work.\n\
-- `check_later(what, how, inDays)` is how you keep a promise: on its due date OmegaStar starts a quiet run of yours to \
-do it, whether or not anything else runs (set in a conversation still open, it comes back into that conversation). Use it instead of writing \"I'll check\" in a report or \"verify later\" in a \
+- `check_later(what, how, inDays)` is how you keep a promise, or `check_later(what, how, at)` for an exact date and time \
+in the office's zone, e.g. `2026-12-04 09:00`: on its due date OmegaStar starts a quiet run of yours to do it, once, whether or not anything else runs (set in a conversation still open, it comes back into that conversation). Use it instead of writing \"I'll check\" in a report or \"verify later\" in a \
 skill or notes file. `my_checks` lists yours; `check_done(id, result)` closes one, and the finding goes into its home.\n\
 - A quiet schedule's report reaches anyone only when that run calls `notify` or fails. Use quiet for frequent\n\
   watches; leave it off for routines whose report {ceo} wants every time.\n\n"

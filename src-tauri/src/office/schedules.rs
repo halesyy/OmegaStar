@@ -251,16 +251,32 @@ impl Office {
         if what.is_empty() || how.is_empty() {
             return Err(AppError::invalid("what and how are both required: what you will find out, and where or how you will look"));
         }
-        let days = args.get("inDays").and_then(|v| v.as_f64()).unwrap_or(7.0);
-        if !(0.0..=180.0).contains(&days) {
-            return Err(AppError::invalid("inDays must be between 0 and 180"));
-        }
-        let minutes = (days * 24.0 * 60.0) as i64;
-        let raised = minutes < MIN_CHECK_HOURS * 60;
+        let at = now();
+        let wanted = match (args.get("inDays").and_then(|v| v.as_f64()), text("at")) {
+            (Some(_), exact) if !exact.is_empty() => return Err(AppError::invalid("give inDays or at, not both")),
+            (days, exact) if days.is_none() && !exact.is_empty() => {
+                let due = exact_time(&exact, &self.settings()?.zone())?;
+                if due <= at {
+                    return Err(AppError::invalid(format!("{exact} has already passed in the office's time zone")));
+                }
+                if due > at + chrono::Duration::days(180) {
+                    return Err(AppError::invalid("at must be within 180 days"));
+                }
+                due
+            }
+            (days, _) => {
+                let days = days.unwrap_or(7.0);
+                if !(0.0..=180.0).contains(&days) {
+                    return Err(AppError::invalid("inDays must be between 0 and 180"));
+                }
+                at + chrono::Duration::minutes((days * 24.0 * 60.0) as i64)
+            }
+        };
+        let soonest = at + chrono::Duration::hours(MIN_CHECK_HOURS);
+        let raised = wanted < soonest;
         let (c, moved) = {
             let db = self.db();
-            let at = now();
-            let due_at = at + chrono::Duration::minutes(minutes.max(MIN_CHECK_HOURS * 60));
+            let due_at = wanted.max(soonest);
             let open = db.checks(&caller.id, Some(CheckState::Open))?;
             // The check this run is doing closes with check_done, so setting it again is a new check.
             let doing = db.run(run_id)?.and_then(|r| r.run.check_id().map(String::from));
@@ -372,6 +388,26 @@ fn into_turn(run: Run, t: &Thread) -> Run {
 /// `c` already came back into `t` for its due date: that turn is its claim, as a check's own run is. Pure.
 fn turned(c: &Check, t: &Thread) -> bool {
     t.replies.iter().any(|r| r.check.as_deref() == Some(c.id.as_str()) && r.created_at >= c.due_at)
+}
+
+/// The instant `text` names: a date and time like `2026-12-04 09:00` read in the office's zone `tz` (a `T` between
+/// them, and seconds, are read too), or a full timestamp with its own offset. A time the clocks skip for daylight
+/// saving is refused; one they pass twice is the first of the two. Pure.
+fn exact_time(text: &str, tz: &chrono_tz::Tz) -> Result<Ts> {
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(text) {
+        return Ok(t.with_timezone(&Utc));
+    }
+    let local = ["%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"]
+        .iter()
+        .find_map(|f| chrono::NaiveDateTime::parse_from_str(text, f).ok())
+        .ok_or_else(|| AppError::invalid(format!("at must be a date and time like 2026-12-04 09:00, not {text}")))?;
+    match local.and_local_timezone(*tz) {
+        chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => Ok(t.with_timezone(&Utc)),
+        chrono::LocalResult::None => Err(AppError::invalid(format!(
+            "{text} does not happen in {}: the clocks skip that hour for daylight saving, so pick a time outside it",
+            tz.name()
+        ))),
+    }
 }
 
 /// Two checks are about the same thing when their `what` reads the same, whatever the case and spacing. Pure.
@@ -1085,6 +1121,82 @@ mod tests {
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_check_set_for_an_exact_time_starts_one_run_then_and_never_again() {
+        use chrono::TimeZone;
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office_in(&office, "Australia/Sydney");
+        office.db().set_held_until(Some(now() + chrono::Duration::days(30))).unwrap();
+        office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
+        let day = (now() + chrono::Duration::days(3)).with_timezone(&chrono_tz::Australia::Sydney).date_naive();
+        let due = chrono_tz::Australia::Sydney.from_local_datetime(&day.and_hms_opt(9, 0, 0).unwrap()).unwrap().with_timezone(&Utc);
+        let set = office.check_later_tool("run-1", &ada, &json!({ "what": "Did the supplier order arrive?", "how": "Open the order page", "at": format!("{day} 09:00") })).unwrap();
+        let c: Check = serde_json::from_value(set["check"].clone()).unwrap();
+        assert_eq!(c.due_at, due, "9 am in Sydney");
+        let runs = || office.db().recent_runs(Some(&ada.id), 10).unwrap();
+
+        office.tick(due - chrono::Duration::minutes(1)).unwrap();
+        assert!(runs().is_empty(), "not before its time");
+        office.tick(due).unwrap();
+        let got = runs();
+        assert_eq!(got.len(), 1, "one run at its time");
+        assert!(matches!(&got[0].kind, RunKind::Scheduled { slot, .. } if *slot == due));
+        assert_eq!(got[0].check_id(), Some(c.id.as_str()));
+
+        // The run ends without closing the check: its due date is spent, so no run starts for it again.
+        let mut over = got[0].clone();
+        over.state = RunState::Succeeded;
+        over.ended_at = Some(due);
+        office.db().save_run(&over).unwrap();
+        for later in [1, 24, 24 * 30] {
+            office.tick(due + chrono::Duration::hours(later)).unwrap();
+        }
+        assert_eq!(runs().len(), 1, "it never repeats");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_check_takes_an_exact_time_or_a_number_of_days_but_not_both() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office_in(&office, "Australia/Sydney");
+        let set = |when: Value| {
+            let mut args = json!({ "what": "Did the supplier order arrive?", "how": "Open the order page" });
+            args.as_object_mut().unwrap().extend(when.as_object().unwrap().clone());
+            office.check_later_tool("run-1", &ada, &args)
+        };
+        let error = |args: Value| set(args).unwrap_err().message;
+
+        assert_eq!(error(json!({ "at": "2026-12-04 09:00", "inDays": 2 })), "give inDays or at, not both");
+        assert!(error(json!({ "at": "2020-01-01 09:00" })).contains("has already passed"));
+        assert_eq!(error(json!({ "at": "2099-01-01 09:00" })), "at must be within 180 days");
+        assert!(error(json!({ "at": "next Tuesday" })).contains("like 2026-12-04 09:00"));
+
+        let soon = set(json!({ "at": (now() + chrono::Duration::hours(2)).to_rfc3339() })).unwrap();
+        let c: Check = serde_json::from_value(soon["check"].clone()).unwrap();
+        assert_eq!(c.due_at - c.created_at, chrono::Duration::hours(MIN_CHECK_HOURS), "the same six hours at the soonest");
+        assert!(soon["note"].as_str().unwrap().starts_with("Checks come due at least 6 hours out"));
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_exact_time_reads_in_the_office_zone_around_the_clock_changes() {
+        let sydney = chrono_tz::Australia::Sydney;
+        let at = |s: &str| s.parse::<Ts>().unwrap();
+        assert_eq!(exact_time("2026-12-04 09:00", &sydney).unwrap(), at("2026-12-03T22:00:00Z"));
+        assert_eq!(exact_time("2026-12-04T09:00:00", &sydney).unwrap(), at("2026-12-03T22:00:00Z"));
+        assert_eq!(exact_time("2026-12-04T09:00:00+00:00", &sydney).unwrap(), at("2026-12-04T09:00:00Z"), "its own offset wins");
+        assert_eq!(exact_time("2026-12-04 09:00", &chrono_tz::Europe::London).unwrap(), at("2026-12-04T09:00:00Z"));
+        let skipped = exact_time("2026-10-04 02:30", &sydney).unwrap_err().message;
+        assert!(skipped.contains("does not happen in Australia/Sydney"), "{skipped}");
+        assert_eq!(exact_time("2026-04-05 02:30", &sydney).unwrap(), at("2026-04-04T15:30:00Z"), "the first of the two 2:30s");
     }
 
     #[tokio::test]
