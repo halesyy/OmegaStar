@@ -139,6 +139,37 @@ pub struct Check {
     pub closed_at: Option<Ts>,
     /// What was found, once done.
     pub result: Option<String>,
+    /// The pull request OmegaStar watches for it (`wake_on_pr`): the check comes due as soon as it is merged or closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<PrWatch>,
+}
+
+/// A pull request an employee asked to be woken for, watched with the GitHub CLI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrWatch {
+    /// Its address, as `https://github.com/<owner>/<repo>/pull/<number>`.
+    pub url: String,
+    /// How it ended, once OmegaStar saw it: the watch is over.
+    #[serde(default)]
+    pub ended: Option<PrEnd>,
+}
+
+/// How a watched pull request ended, and when GitHub says it did.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrEnd {
+    pub state: PrState,
+    pub at: Ts,
+}
+
+/// Where a pull request stands on GitHub.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PrState {
+    Open,
+    Merged,
+    Closed,
 }
 
 #[cfg(test)]
@@ -159,5 +190,13 @@ mod tests {
         assert_eq!((none.model, none.effort, none.review), (None, None, false));
         let saved = serde_json::to_string(&Schedule { misfire: Misfire::CatchUp, ..skip }).unwrap();
         assert!(saved.contains(r#""misfire":"catchUp""#), "{saved}");
+    }
+
+    #[test]
+    fn a_check_saved_before_pull_request_watches_still_loads() {
+        let old = r#"{"id":"c1","employeeId":"e1","what":"Did it ship","how":"Look","dueAt":"2026-11-29T00:00:00Z","state":"open","createdAt":"2026-11-28T00:00:00Z","runId":null,"closedAt":null,"result":null}"#;
+        let c: Check = serde_json::from_str(old).unwrap();
+        assert_eq!(c.pr, None);
+        assert!(!serde_json::to_string(&c).unwrap().contains("\"pr\""), "a plain check saves as it did");
     }
 }

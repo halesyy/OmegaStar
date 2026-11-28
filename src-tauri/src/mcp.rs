@@ -98,6 +98,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "check_later" => office.check_later_tool(&run_id, &me, args),
         "my_checks" => office.my_checks(&me),
         "check_done" => office.check_done_tool(&me, s("id"), s("result")),
+        "wake_on_pr" => office.wake_on_pr_tool(&crate::gh::Cli, &run_id, &me, s("url")).await,
         "move_skill" => office.move_skill_tool(&me, s("from"), s("to")),
         "retire_skill" => office.retire_skill_tool(&run_id, &me, s("name")),
         "show" => office.show_tool(&run_id, args),
@@ -260,6 +261,13 @@ fn tools() -> Value {
             "name": "my_checks",
             "description": "Your open checks with what, how, due date and whether they are overdue.",
             "inputSchema": obj(json!({}), &[]),
+        },
+        {
+            "name": "wake_on_pr",
+            "description": "Be woken once when a pull request on GitHub is merged or closed, instead of setting a check to look. OmegaStar asks the GitHub CLI (gh) about it every ten minutes and, as soon as it ends, starts a quiet run of yours saying which pull request it was, whether it was merged or closed, and when; set in a conversation that is still open, it comes back into that conversation. It shows in my_checks until then, and gives up as a plain check after 30 days. If gh is missing or signed out it says so and sets nothing: use check_later instead.",
+            "inputSchema": obj(json!({
+                "url": { "type": "string", "description": "The pull request's address, e.g. 'https://github.com/acme/shop/pull/12'." }
+            }), &["url"]),
         },
         {
             "name": "check_done",

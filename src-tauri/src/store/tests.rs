@@ -646,6 +646,7 @@ fn a_due_check_is_run_once() {
             run_id: None,
             closed_at: None,
             result: None,
+            pr: None,
         };
         db.save_check(&c).unwrap();
         c

@@ -78,6 +78,9 @@ const USAGE_EVERY: Duration = Duration::from_secs(300);
 const BACKUP_EVERY: Duration = Duration::from_secs(60);
 const WATCH_FIRST: Duration = Duration::from_secs(45);
 const WATCH_EVERY: Duration = Duration::from_secs(60);
+/// How often OmegaStar asks gh about each pull request an employee is waiting on: soon enough that a merge wakes
+/// them within minutes, rare enough that a dozen watches stay far below GitHub's hourly limit.
+const PR_EVERY: Duration = Duration::from_secs(600);
 const ACCOUNT_EVERY: Duration = Duration::from_secs(60);
 const COMPACT_FIRST: Duration = Duration::from_secs(300);
 /// In the data dir while the app runs: a launch that finds it knows the last session did not quit cleanly.
@@ -391,6 +394,21 @@ impl Office {
                 every.tick().await;
                 if let Err(e) = office.watch_tick(now()).await {
                     log!("watching requests failed: {e}");
+                }
+            }
+        });
+    }
+
+    /// Asks gh about the pull requests employees are waiting on every ten minutes, starting 45 seconds after launch.
+    pub fn spawn_pr_monitor(&self) {
+        let office = self.clone();
+        self.0.rt.spawn(async move {
+            let mut every = tokio::time::interval_at(tokio::time::Instant::now() + WATCH_FIRST, PR_EVERY);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                every.tick().await;
+                if let Err(e) = office.pr_tick(&crate::gh::Cli, now()).await {
+                    log!("watching pull requests failed: {e}");
                 }
             }
         });
