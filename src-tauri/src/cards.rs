@@ -375,7 +375,7 @@ pub fn loose_ends_card(name: &str, run_id: &str, helpers: Vec<String>) -> Card {
     };
     let mut card = Card::new(
         &format!("{name}'s helpers were cut off. Resume what's left?"),
-        None,
+        Some(format!("Resume has {name} finish only that work, checking first what is already done.")),
         Some(format!("loose-ends:{run_id}")),
         CardAsk::Choices { choices: vec!["Resume what's left".into()], recommended: 0 },
     );
