@@ -171,7 +171,7 @@ fn tools() -> Value {
         },
         {
             "name": "schedule",
-            "description": "Create a recurring schedule for yourself, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can.",
+            "description": "Create a recurring schedule for yourself, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr.",
             "inputSchema": obj(json!({
                 "id": { "type": "string", "description": "Omit to create; pass to change an existing schedule." },
                 "label": { "type": "string", "description": "Short name, e.g. 'Inbox watch'." },
@@ -250,7 +250,7 @@ fn tools() -> Value {
         },
         {
             "name": "check_later",
-            "description": "Set yourself a check: something you must find out or do later and cannot now (a change that needs a day to show up, a follow-up you promised). On its due date OmegaStar starts a quiet run of yours with what and how as its instruction, whether or not anything else runs; set in a conversation that is still open, it comes back into that conversation. Do what you can now: use it only for what must wait for time to pass, instead of writing 'I'll check' in a report or 'verify later' in a skill or notes file. Max 20 open at once.",
+            "description": "Set yourself a check: something you must find out or do later and cannot now (a change that needs a day to show up, a follow-up you promised). On its due date OmegaStar starts a quiet run of yours with what and how as its instruction, whether or not anything else runs; set in a conversation that is still open, it comes back into that conversation. Do what you can now: use it only for what must wait for time to pass, instead of writing 'I'll check' in a report or 'verify later' in a skill or notes file. Max 20 open at once. Answers to your cards and colleagues' replies already wake you, so never set a check to see whether they came, and a pull request's merge or close is watched with wake_on_pr.",
             "inputSchema": obj(json!({
                 "what": { "type": "string", "description": "What you will find out, in one sentence." },
                 "how": { "type": "string", "description": "Where or how you will look: the command, the page, who to ask. Specific enough that a future run can do it cold." },
@@ -433,6 +433,11 @@ mod tests {
             assert!(!t.to_lowercase().contains("anything you will do later"), "{t}");
         }
         assert!(description("check_later").contains("Do what you can now: use it only for what must wait for time to pass"));
+        for tool in ["check_later", "schedule"] {
+            let d = description(tool);
+            assert!(d.contains("Answers to your cards and colleagues' replies already wake you, so never set a"), "{d}");
+            assert!(d.contains("whether they came, and a pull request's merge or close is watched with wake_on_pr."), "{d}");
+        }
         assert!(description("open").contains("It works only in a conversation they are in; anywhere else, put the link on your card instead, such as a sign-in page in the chore's url."));
     }
 
