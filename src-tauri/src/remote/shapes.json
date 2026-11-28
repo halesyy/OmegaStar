@@ -30,6 +30,7 @@
       },
       "limitRetries": "number",
       "limited": "boolean",
+      "looseEnds": "null",
       "needsYou": [],
       "notBefore": "null",
       "notedIn": "null",
@@ -85,6 +86,7 @@
     },
     "limitRetries": "number",
     "limited": "boolean",
+    "looseEnds": "null",
     "needsYou": [],
     "notBefore": "null",
     "notedIn": "null",
@@ -160,6 +162,7 @@
     },
     "limitRetries": "number",
     "limited": "boolean",
+    "looseEnds": "null",
     "needsYou": [],
     "notBefore": "null",
     "notedIn": "null",
@@ -289,6 +292,7 @@
           },
           "limitRetries": "number",
           "limited": "boolean",
+          "looseEnds": "null",
           "needsYou": [
             "string"
           ],
@@ -381,6 +385,7 @@
     },
     "limitRetries": "number",
     "limited": "boolean",
+    "looseEnds": "null",
     "needsYou": [],
     "notBefore": "null",
     "notedIn": "null",
@@ -433,6 +438,7 @@
     },
     "limitRetries": "number",
     "limited": "boolean",
+    "looseEnds": "null",
     "needsYou": [],
     "notBefore": "null",
     "notedIn": "null",
@@ -487,6 +493,7 @@
     },
     "limitRetries": "number",
     "limited": "boolean",
+    "looseEnds": "null",
     "needsYou": [],
     "notBefore": "null",
     "notedIn": "null",
@@ -583,6 +590,7 @@
       },
       "limitRetries": "number",
       "limited": "boolean",
+      "looseEnds": "null",
       "needsYou": [
         "string"
       ],

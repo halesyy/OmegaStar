@@ -364,6 +364,34 @@ pub fn company_line_card(section: &str, line: &str, why: &str) -> Result<Card> {
     Ok(card)
 }
 
+/// The card OmegaStar raises on run `run_id` of `name`'s when Claude Code stopped `helpers` of it that were still
+/// working (`Run::loose_ends`): Resume what's left, or No, which the app shows as Dismiss. One per run, by its key.
+pub fn loose_ends_card(name: &str, run_id: &str, helpers: Vec<String>) -> Card {
+    let names = quoted(&helpers);
+    let cut_off = if names.is_empty() {
+        "Claude Code stopped them before they finished, without saying which.".to_string()
+    } else {
+        format!("Claude Code stopped these before they finished: {names}.")
+    };
+    let mut card = Card::new(
+        &format!("{name}'s helpers were cut off. Resume what's left?"),
+        None,
+        Some(format!("loose-ends:{run_id}")),
+        CardAsk::Choices { choices: vec!["Resume what's left".into()], recommended: 0 },
+    );
+    card.brief = vec![
+        BriefRow { label: "Cut off".into(), text: cut_off, shows: None },
+        BriefRow { label: "Resume".into(), text: format!("{name} finishes only that work, and checks first what is already done, so nothing is sent, merged or paid twice."), shows: None },
+    ];
+    card.proposal = Some(Proposal::Resume { helpers });
+    card
+}
+
+/// Each of `names` in quotes, joined with commas. Empty when there are none.
+fn quoted(names: &[String]) -> String {
+    names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ")
+}
+
 /// Eight hex digits of FNV-1a over `s`: short, and the same in every build.
 fn short_hash(s: &str) -> String {
     format!("{:08x}", s.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)))
@@ -431,9 +459,17 @@ pub fn answer(card: &mut Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<(
     Ok(())
 }
 
-/// What going ahead with a proposal, or No, tells the employee.
+/// What going ahead with a proposal, or No, tells the employee. No on loose ends tells nothing, so no run starts.
 fn proposal_text(p: &Proposal, yes: bool) -> String {
     match (p, yes) {
+        (Proposal::Resume { helpers }, true) => {
+            let which = match quoted(helpers) {
+                n if n.is_empty() => "Claude Code stopped helpers of yours (it did not say which) before they finished.".to_string(),
+                n => format!("Claude Code stopped these helpers of yours before they finished: {n}."),
+            };
+            format!("{which} Finish only their work. First check what is already done (sent, merged, paid, posted or saved), and never do any of it twice.")
+        }
+        (Proposal::Resume { .. }, false) => String::new(),
         (Proposal::CompanyLine { section, .. }, true) => format!("Added to the company page under {section}."),
         (Proposal::CompanyLine { .. }, false) => "Not added.".into(),
         (Proposal::Owns, true) => "Used: your update to what you own is in what-you-own.md now.".into(),
