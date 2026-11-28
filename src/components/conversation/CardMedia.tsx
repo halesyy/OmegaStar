@@ -30,6 +30,8 @@ export function CardMedia({ runId, index, slot, path, label }: {
   label?: string;
 }) {
   const src = convertFileSrc(`${runId}/${index}/${slot}`, "omega-media");
+  // On the card it starts just past the start, so WebKit (the Mac's and Linux's webview) shows the first frame, not black.
+  const first = `${src}#t=0.001`;
   const video = mediaKind(path) === "video";
   const name = label ?? path.split(/[\\/]/).pop()!;
   const player = useRef<HTMLVideoElement>(null);
@@ -56,7 +58,7 @@ export function CardMedia({ runId, index, slot, path, label }: {
         <button className="btn btn-ghost btn-sm" title="Open in its app" onClick={() => void openInApp(path)}><Icon name="external" size={12} /> Open</button>
       </div>
       {broken ? <p className="card-file-note">It can't play here. Open plays it in its own app.</p>
-        : video ? <video ref={player} className="card-media-video" src={src} controls preload="metadata" playsInline aria-label={name} onError={() => setBroken(true)} />
+        : video ? <video ref={player} className="card-media-video" src={first} controls preload="metadata" playsInline aria-label={name} onError={() => setBroken(true)} />
         : <audio className="card-media-audio" src={src} controls preload="metadata" aria-label={name} onError={() => setBroken(true)} />}
       {open ? (
         <Overlay label={name} onClose={close}>
