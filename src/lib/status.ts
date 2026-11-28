@@ -91,7 +91,8 @@ function threadReason(t: Thread, mark: Mark, now: number): string {
   return t.replies.length || isTask(t) ? "New reply" : "New report";
 }
 
-/** Where a thread stands. `filed`: it leads an Inbox row (`Conversations.inbox`). */
+/** Where a thread stands. `filed`: it leads an Inbox row (`Conversations.inbox`). What makes it a row, before Later,
+ *  mirrors Rust `Office::inbox`, which is what a paired phone lists. */
 export function threadStatus(t: Thread, filed: boolean, { marks, since, now }: StatusContext): Status {
   const mark = marks[t.root.id] ?? {};
   const busy = threadBusy(t);

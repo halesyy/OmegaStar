@@ -279,6 +279,9 @@
           "error": "null|string",
           "id": "string",
           "kind": {
+            "context": "string",
+            "from": "null",
+            "label": "string",
             "plan": "null",
             "reason": "string",
             "signature": [],
