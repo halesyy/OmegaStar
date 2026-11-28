@@ -212,7 +212,7 @@ impl WatchSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BusinessHours {
-    /// Local minutes since midnight.
+    /// Minutes since midnight on the office's clock.
     pub start_minute: u16,
     pub end_minute: u16,
     /// ISO weekdays, 1 = Monday to 7 = Sunday.
