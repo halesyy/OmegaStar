@@ -104,8 +104,8 @@ fn latest_finished(t: &Thread) -> &Run {
 }
 
 /// The employee has answered and nothing is on its way: no run in the thread is queued or running, and its newest
-/// turn has ended. Until you mark it done, a thread like that is an Inbox row whether or not it asks anything.
-/// Mirrors `threadStatus` in `lib/status.ts`.
+/// turn has ended. A thread like that, not yet marked done, is an Inbox row whether or not it asks anything. Mirrors
+/// `threadStatus` in `lib/status.ts`.
 pub fn answered(t: &Thread) -> bool {
     std::iter::once(&t.root).chain(&t.replies).all(|r| r.state.is_finished()) && t.replies.last().unwrap_or(&t.root).ended_at.is_some()
 }

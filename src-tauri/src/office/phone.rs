@@ -102,9 +102,9 @@ pub struct InboxView {
 
 impl Office {
     /// The threads the Inbox on the computer lists, most recently active first: each that leads an Inbox row, and each
-    /// conversation or replied thread its employee has answered (`threads::answered`), until you mark it done. A row
-    /// set aside with Later on the computer is listed all the same, unless it is one card's Later, which is saved on
-    /// the card: the computer keeps the others in its own window (`lib/marks.ts`).
+    /// conversation or replied thread its employee has answered (`threads::answered`), until you mark it done. Later on
+    /// a single card is saved on the card, so it holds here too. Any other Later is a mark the computer keeps in its
+    /// own window (`lib/marks.ts`), so that row is listed all the same.
     pub fn inbox(&self) -> Result<InboxView> {
         let Conversations { threads, inbox } = self.conversations()?;
         let filed: HashSet<String> = inbox.into_iter().collect();
