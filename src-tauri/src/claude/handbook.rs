@@ -203,7 +203,9 @@ open list. Never edit with `close_ask(key, reason)`: it is for a card settled wi
   - `brief`, on every card that asks for a decision, an approval, an answer or a task: 2 to 5 labelled rows that hold every \
 fact needed to decide, each said once, e.g. The problem, The fix, If you merge, Checked. A row's `shows` places the `images`, \
 `file` or `link` in the row it belongs to. Your report is not shown beside a card with a brief, so nothing they need may live \
-only in the report. Keep each row to a few plain lines.\n\
+only in the report. Keep each row to a few plain lines. \
+A card that recommends spending money, contacting customers, or changing accounts or access has a row labelled `Based on`: \
+the sources, the range or period they cover, and any assumptions or guesses, flagged as such.\n\
   One thing per card; a run may raise up to five. Never for routine updates or results: those go in your report. Going ahead is \
 never the answer you assume for spending, public posts, customer messages, deleting data, new vendors or payment details. Their \
 answers come back to this conversation as one short message, once they have answered every card the run raised. Choices, items, \
@@ -527,6 +529,16 @@ it in your report.\n";
             assert!(h.contains(want), "{want}: {h}");
         }
         assert!(!h.contains("several hand-offs deep"), "{h}");
+    }
+
+    #[test]
+    fn a_card_recommending_spending_customers_or_access_says_what_it_is_based_on() {
+        let h = handbook(&snap());
+        // In the brief's own bullet, where a card's rows are written.
+        let brief = h.find("- `brief`, on every card that asks for a decision").expect("brief");
+        let rule = h.find("A card that recommends spending money, contacting customers, or changing accounts or access has a row \
+labelled `Based on`: the sources, the range or period they cover, and any assumptions or guesses, flagged as such.\n").expect("rule");
+        assert!(brief < rule && !h[brief..rule].contains('\n'), "{h}");
     }
 
     #[test]

@@ -128,7 +128,7 @@ fn tools() -> Value {
             "images": { "type": "array", "maxItems": 3, "items": { "type": "string" }, "description": "Optional. Up to 3 png, jpg, gif or webp files in your folder or one of your workspaces that show what it is about, e.g. a page before and after." },
             "brief": {
                 "type": "array", "minItems": 2, "maxItems": 5,
-                "description": "Give it on every card that asks for a decision, an approval, an answer or a task: 2 to 5 labelled rows that hold every fact needed to decide, each said once, e.g. The problem, The fix, If you merge, Checked. The card shows the brief in place of why, and your report is not shown beside it, so nothing they need may live only in the report.",
+                "description": "Give it on every card that asks for a decision, an approval, an answer or a task: 2 to 5 labelled rows that hold every fact needed to decide, each said once, e.g. The problem, The fix, If you merge, Checked. The card shows the brief in place of why, and your report is not shown beside it, so nothing they need may live only in the report. A card that recommends spending money, contacting customers, or changing accounts or access has a row labelled 'Based on': the sources, the range or period they cover, and any assumptions or guesses, flagged as such.",
                 "items": obj(json!({
                     "label": { "type": "string", "description": "A few words, at most 24 characters, e.g. 'The fix'." },
                     "text": { "type": "string", "description": "What they need to know, at most 400 characters, in plain words. Simple markdown such as a short list is fine." },
@@ -438,5 +438,13 @@ mod tests {
         let call = &source[source.find("async fn call(").unwrap()..source.find("fn tools()").unwrap()];
         let dispatched: BTreeSet<&str> = call.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\" =>").map(|(name, _)| name)).collect();
         assert_eq!(listed, dispatched);
+    }
+
+    #[test]
+    fn a_brief_recommending_spending_customers_or_access_has_a_based_on_row() {
+        let tools = tools();
+        let notify = tools.as_array().unwrap().iter().find(|t| t["name"] == "notify").unwrap();
+        let brief = notify["inputSchema"]["properties"]["brief"]["description"].as_str().unwrap();
+        assert!(brief.contains("A card that recommends spending money, contacting customers, or changing accounts or access has a row labelled 'Based on': the sources, the range or period they cover, and any assumptions or guesses, flagged as such."), "{brief}");
     }
 }
