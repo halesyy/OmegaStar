@@ -46,13 +46,14 @@ function pageUrl(id: string): string {
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
-/** The UI's calls into Tauri outside the transport: a page's address (`convertFileSrc`), and the Dock badge and opening
- *  a link, which do nothing here. `inTauri` was decided before this loads, so the transport stays the preview's. */
-export function installTauriShim() {
+/** The UI's calls into Tauri outside the transport: a page's or a card video's address (`convertFileSrc`), and the Dock
+ *  badge and opening a link, which do nothing here. `inTauri` was decided before this loads, so the transport stays the
+ *  preview's. `media`: where a card's video or recording at `<run>/<card>/<slot>` plays from, or "" for none. */
+export function installTauriShim(media: (at: string) => string) {
   const w = window as unknown as Record<string, unknown>;
   if (w.__TAURI_INTERNALS__) return;
   w.__TAURI_INTERNALS__ = {
-    convertFileSrc: (path: string, protocol: string) => (protocol === "omega-visual" ? pageUrl(path.split("/").pop() ?? "") : path),
+    convertFileSrc: (path: string, protocol: string) => (protocol === "omega-visual" ? pageUrl(path.split("/").pop() ?? "") : protocol === "omega-media" ? media(path) : path),
     metadata: { currentWindow: { label: "main" } },
     invoke: () => Promise.resolve(null),
   };
