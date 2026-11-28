@@ -54,9 +54,12 @@ function detailOf(run: Run, label: string): string {
 type Status = { key: string; tone: Parameters<typeof StatePill>[0]["tone"]; word: string };
 
 /** What a row says about its state: nothing for a plain success, else one word in its colour. Blocked needs your OK, so
- *  it is coral like everything else that needs you. */
+ *  it is coral like everything else that needs you. A success whose helpers were cut off says so, in amber. */
 function statusOf(run: Run): Status | null {
-  if (run.state === "succeeded") return run.denials.length ? { key: "blocked", tone: "err", word: "Blocked" } : null;
+  if (run.state === "succeeded") {
+    if (run.denials.length) return { key: "blocked", tone: "err", word: "Blocked" };
+    return run.looseEnds ? { key: "loose", tone: "warn", word: "Finished with loose ends" } : null;
+  }
   return { key: run.state, tone: runStateTone(run), word: runStateLabel(run.state) };
 }
 
