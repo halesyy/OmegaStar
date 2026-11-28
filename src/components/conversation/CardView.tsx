@@ -191,7 +191,6 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
   );
   const inWords = ask.type === "question" ? null : wordsButton("Reply in words");
   const toSlot = (node: ReactNode) => (actionsSlot ? createPortal(node, actionsSlot) : node);
-  // OmegaStar's own offer to finish what stopped helpers left: no employee picked it, and its No only dismisses it.
   const resume = card.proposal?.type === "resume";
   const answer = (): ReactNode => {
     switch (ask.type) {
