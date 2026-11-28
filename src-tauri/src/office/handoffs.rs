@@ -1403,7 +1403,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         o.db.save_check(&check).unwrap();
         // T1: Ada tells Ben the order is cancelled.
         sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 30);
-        // T2: Ben's unrelated task reads both, as today.
+        // T2: Ben's unrelated task reads both.
         let unrelated = Run::new(&ben.id, task("Update the price list."), "Go.".into(), ago(20));
         let read = caught_up(&o.db, &employees, &unrelated);
         assert_eq!(read.news.len(), 2);
@@ -1417,7 +1417,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let reply = RunKind::Reply { to_run_id: unrelated.id.clone(), label: "Update the price list.".into(), task: true, card: false };
         let turn = Run { check: Some("c1".into()), ..Run::new(&ben.id, reply, "Check.".into(), now()) };
         assert_eq!(seen(&caught_up(&o.db, &employees, &turn)), vec![("Ada".into(), "The supplier order is cancelled.".into())]);
-        // Any other run reads as today.
         let manual = caught_up(&o.db, &employees, &Run::new(&ben.id, RunKind::Manual, "Go.".into(), now()));
         assert!(manual.news.is_empty() && manual.news_seen.is_empty());
     }
