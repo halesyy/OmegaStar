@@ -278,7 +278,7 @@ Only these commands are accepted. Anything else returns `not_allowed`. Type name
 
 | Command | Arguments | Result | Notes |
 |---|---|---|---|
-| `inbox` | none | `{ threads: Thread[] }` | New. Only the threads that lead an Inbox row, taken from `Office::conversations`. |
+| `inbox` | none | `{ threads: Thread[] }` | New. The threads the Inbox on the computer lists, taken from `Office::conversations`: each that leads an Inbox row, and each conversation or replied thread its employee has answered, until you mark it done. A row set aside with Later on the computer is listed all the same, unless it is one card's Later: the computer keeps the others in its own window. |
 | `proposals` | none | `HireProposal[]` | Open proposals only. |
 | `team` | none | `{ id, name, title, hue, hasImage, activity }[]` | New. You, employees and people, without the image data. `activity` is below. |
 | `member_image` | `{ id }` | data URL | New. One member's picture. The phone caches it. |

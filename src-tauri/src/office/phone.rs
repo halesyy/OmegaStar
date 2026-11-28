@@ -101,11 +101,14 @@ pub struct InboxView {
 }
 
 impl Office {
-    /// The threads that lead an Inbox row, in the Inbox's order.
+    /// The threads the Inbox on the computer lists, most recently active first: each that leads an Inbox row, and each
+    /// conversation or replied thread its employee has answered (`threads::answered`), until you mark it done. A row
+    /// set aside with Later on the computer is listed all the same, unless it is one card's Later, which is saved on
+    /// the card: the computer keeps the others in its own window (`lib/marks.ts`).
     pub fn inbox(&self) -> Result<InboxView> {
         let Conversations { threads, inbox } = self.conversations()?;
-        let mut by_id: HashMap<String, Thread> = threads.into_iter().map(|t| (t.root.id.clone(), t)).collect();
-        Ok(InboxView { threads: inbox.iter().filter_map(|id| by_id.remove(id)).collect() })
+        let filed: HashSet<String> = inbox.into_iter().collect();
+        Ok(InboxView { threads: threads.into_iter().filter(|t| filed.contains(&t.root.id) || threads::answered(t)).collect() })
     }
 
     /// The company's name, as pairing tells the phone.

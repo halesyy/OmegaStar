@@ -103,6 +103,13 @@ fn latest_finished(t: &Thread) -> &Run {
     t.replies.iter().rev().find(|r| r.ended_at.is_some()).unwrap_or(&t.root)
 }
 
+/// The employee has answered and nothing is on its way: no run in the thread is queued or running, and its newest
+/// turn has ended. Until you mark it done, a thread like that is an Inbox row whether or not it asks anything.
+/// Mirrors `threadStatus` in `lib/status.ts`.
+pub fn answered(t: &Thread) -> bool {
+    std::iter::once(&t.root).chain(&t.replies).all(|r| r.state.is_finished()) && t.replies.last().unwrap_or(&t.root).ended_at.is_some()
+}
+
 /// The thread asks you something: a card you have not answered or news you have not seen anywhere in it, the changes
 /// a tidy finished by proposing and you have not approved, or its newest finished run flagged something or was blocked
 /// on a tool. A flag on an earlier run was answered by what came after it, and a block is no longer yours once a later
