@@ -282,6 +282,8 @@ pub struct Snapshot {
     /// `true` when the session already exists and must be resumed.
     pub resume: bool,
     pub session: String,
+    /// The office's time zone: every time a run is told reads in it.
+    pub zone: chrono_tz::Tz,
 }
 
 /// What changed around the employee that a run should know before it starts: what waits, what they
@@ -484,6 +486,7 @@ pub(crate) fn test_snapshot(company: Company, employee: Employee, opening: Optio
         proxy_env: vec![],
         resume,
         session: "s1".into(),
+        zone: chrono_tz::UTC,
         employee,
     }
 }

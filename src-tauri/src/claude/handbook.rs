@@ -6,7 +6,7 @@ use super::*;
 pub fn handbook(s: &Snapshot) -> String {
     let e = &s.employee;
     let c = &s.company;
-    let ceo = &c.ceo_name;
+    let (ceo, zone) = (&c.ceo_name, s.zone.name());
     let mut h = String::new();
     let reports_to = match &s.manager {
         Some((name, title)) if title.is_empty() => name.clone(),
@@ -185,7 +185,8 @@ for a reply you record. `my_requests` lists what you are waiting on.\n\n"
 OmegaStar runs your recurring work, whether or not any Claude session is open. Claude Code's own cron, loop,\n\
 remote-trigger and push-notification tools are not available to you: they would end with this process.\n\n\
 - Schedule with the `omega` tools: `schedules` lists yours, `schedule(label, cron, instruction, quiet, model, effort)` \
-creates one or changes one by id, `unschedule(id)` removes one. Cron is five fields in this computer's local time. A \
+creates one or changes one by id, `unschedule(id)` removes one. Cron is five fields in the office's time zone, {zone}. \
+Schedules are for work that repeats: one-off work is a `check_later`, never a recurring schedule that deletes itself. A \
 frequent, simple check can run lighter (`model: \"haiku\"`, `effort: \"low\"`); work that needs judgement or research \
 keeps your usual model and effort.\n\
 - `notify` puts one thing in front of {ceo} as a card in their Inbox, with the answer built in, and sends a desktop \

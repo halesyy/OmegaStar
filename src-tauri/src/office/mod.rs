@@ -228,6 +228,11 @@ fn ceo_present(run: &Run) -> bool {
     ceo_in(&run.kind) && run.check.is_none()
 }
 
+/// The office's time zone as `db` holds it (`AppSettings::zone`).
+fn office_zone(db: &Store) -> Result<chrono_tz::Tz> {
+    Ok(db.settings()?.unwrap_or_default().zone())
+}
+
 /// Sets the office's time zone to the computer's (`detected`) the first time one can be read, and leaves it alone after.
 /// Until then the office keeps to UTC, and a launch never fails over it.
 fn seed_zone(db: &Store, detected: Option<String>) {

@@ -165,16 +165,16 @@ fn tools() -> Value {
     json!([
         {
             "name": "schedules",
-            "description": "List your recurring schedules (id, label, cron, instruction, quiet, enabled, next fire) and the current local time.",
+            "description": "List your recurring schedules (id, label, cron, instruction, quiet, enabled, next fire), the time now in the office's time zone, and that zone.",
             "inputSchema": obj(json!({}), &[]),
         },
         {
             "name": "schedule",
-            "description": "Create a recurring schedule for yourself, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can.",
+            "description": "Create a recurring schedule for yourself, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself.",
             "inputSchema": obj(json!({
                 "id": { "type": "string", "description": "Omit to create; pass to change an existing schedule." },
                 "label": { "type": "string", "description": "Short name, e.g. 'Inbox watch'." },
-                "cron": { "type": "string", "description": "Five-field cron in this computer's local time, e.g. '*/10 * * * *' or '0 8 * * 1-5'." },
+                "cron": { "type": "string", "description": "Five-field cron in the office's time zone (schedules() names it), e.g. '*/10 * * * *' or '0 8 * * 1-5'." },
                 "instruction": { "type": "string", "description": "What you do each time it fires. Keep it short; the how lives in your skills." },
                 "quiet": { "type": "boolean", "description": "true: a run's report reaches anyone only if the run calls notify or fails. Use for frequent watches. Default false: every report goes where your handbook's Your report section says." },
                 "enabled": { "type": "boolean" },

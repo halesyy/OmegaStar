@@ -26,7 +26,7 @@ impl Office {
     pub fn team(&self, caller: &Employee) -> Result<Value> {
         let db = self.db();
         let now = now();
-        let today = day_start(now);
+        let today = day_start(now, &office_zone(&db)?);
         let reports: Vec<Value> = db
             .employees()?
             .iter()
@@ -108,11 +108,11 @@ impl Office {
     }
 
     pub fn my_requests(&self, caller: &Employee) -> Result<Value> {
-        let watch = self.settings()?.watch;
+        let settings = self.settings()?;
         let mut reqs = self.db().requests(&RequestFilter { employee_id: Some(caller.id.clone()), ..Default::default() })?;
         reqs.truncate(50);
         for r in &mut reqs {
-            Self::present_with(&watch, r);
+            Self::present_with(&settings, r);
         }
         Ok(json!({ "requests": reqs }))
     }
@@ -240,9 +240,11 @@ impl Office {
     }
 
     pub fn my_schedules(&self, caller: &Employee) -> Result<Value> {
+        let tz = self.settings()?.zone();
         Ok(json!({
             "schedules": self.schedules(&caller.id)?,
-            "localTime": Local::now().format("%Y-%m-%d %-I:%M %P (UTC%:z)").to_string(),
+            "officeTime": now().with_timezone(&tz).format("%Y-%m-%d %-I:%M %P").to_string(),
+            "timeZone": tz.name(),
         }))
     }
 
@@ -297,12 +299,13 @@ impl Office {
             return Err(AppError::invalid("instruction is required: what you do each time it fires"));
         }
         let s = self.save_schedule(d)?;
-        let when = match schedule::preview(&s.cron, now(), &Local) {
+        let tz = self.settings()?.zone();
+        let when = match schedule::preview(&s.cron, now(), &tz) {
             CronPreview::Ok { description, .. } => description,
             CronPreview::Err { error } => error,
         };
         let mut out = json!({ "schedule": s, "when": when });
-        if let Some(tip) = super::schedules::light_model_tip(&s) {
+        if let Some(tip) = super::schedules::light_model_tip(&s, &tz) {
             out["tip"] = tip.into();
         }
         Ok(out)

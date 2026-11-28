@@ -10,14 +10,14 @@ const MIN_CHECK_HOURS: i64 = 6;
 const LIGHT_MODEL_TIP: &str = "This routine runs more often than hourly. If each run is a simple check, set model \"haiku\" and effort \"low\" on it: it costs a fraction and finishes sooner.";
 
 impl Office {
-    fn with_next_fire(mut s: Schedule, hours: &BusinessHours) -> Schedule {
-        s.next_fire = if s.enabled { next_slot(&s, hours, now(), &Local) } else { None };
+    fn with_next_fire(mut s: Schedule, settings: &AppSettings) -> Schedule {
+        s.next_fire = if s.enabled { next_slot(&s, &settings.watch.hours, now(), &settings.zone()) } else { None };
         s
     }
 
     pub fn schedules(&self, employee_id: &str) -> Result<Vec<Schedule>> {
-        let hours = self.settings()?.watch.hours;
-        Ok(self.db().schedules(employee_id)?.into_iter().map(|s| Self::with_next_fire(s, &hours)).collect())
+        let settings = self.settings()?;
+        Ok(self.db().schedules(employee_id)?.into_iter().map(|s| Self::with_next_fire(s, &settings)).collect())
     }
 
     pub fn save_schedule(&self, d: ScheduleDraft) -> Result<Schedule> {
@@ -56,7 +56,7 @@ impl Office {
             s
         };
         self.sink().org_changed();
-        Ok(Self::with_next_fire(s, &self.settings()?.watch.hours))
+        Ok(Self::with_next_fire(s, &self.settings()?))
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
@@ -121,7 +121,7 @@ impl Office {
     }
 
     pub fn cron_preview(&self, cron: &str) -> CronPreview {
-        schedule::preview(cron, now(), &Local)
+        schedule::preview(cron, now(), &self.settings().map(|s| s.zone()).unwrap_or_default())
     }
 
     /// One scheduler pass at `now`: cards you said Later to whose day has come (paused or not: no run starts for
@@ -137,16 +137,17 @@ impl Office {
             if settings.paused {
                 return Ok(());
             }
+            let tz = settings.zone();
             let mut created = vec![];
             for (s, last) in db.all_schedules()? {
                 if !s.enabled {
                     continue;
                 }
                 let Ok(cron) = schedule::parse(&s.cron) else { continue };
-                let Some(slot) = schedule::due_slot(&cron, last, now, &Local) else { continue };
+                let Some(slot) = schedule::due_slot(&cron, last, now, &tz) else { continue };
                 db.set_last_slot(&s.id, slot)?;
                 // Kept to business hours: a slot outside them is skipped, never caught up later.
-                if s.active_hours && !watch::in_hours(slot, &settings.watch.hours, &Local) {
+                if s.active_hours && !watch::in_hours(slot, &settings.watch.hours, &tz) {
                     continue;
                 }
                 if db.schedule_has_queued_run(&s.id)? {
@@ -180,7 +181,7 @@ impl Office {
                     busy.insert(id.clone());
                 }
             }
-            for run in due_check_runs(checks, &busy, &departed, &ceo_of(&db)?, now) {
+            for run in due_check_runs(checks, &busy, &departed, &ceo_of(&db)?, now, &tz) {
                 let (run, session) = match run.kind.check_id().and_then(|id| into.get(id)) {
                     Some(t) => {
                         let (latest, resumes) = Self::next_turn(&db, t)?;
@@ -338,8 +339,8 @@ impl Office {
 }
 
 /// The runs for due checks, oldest first: at most one per employee per pass, and none for someone who
-/// has left or already has a check run queued or running (`busy`). Pure.
-fn due_check_runs(mut checks: Vec<Check>, busy: &HashSet<String>, departed: &HashSet<String>, ceo: &str, now: Ts) -> Vec<Run> {
+/// has left or already has a check run queued or running (`busy`). Dates read in the office's zone `tz`. Pure.
+fn due_check_runs(mut checks: Vec<Check>, busy: &HashSet<String>, departed: &HashSet<String>, ceo: &str, now: Ts, tz: &chrono_tz::Tz) -> Vec<Run> {
     checks.sort_by_key(|c| c.due_at);
     let mut taken = HashSet::new();
     checks
@@ -355,7 +356,7 @@ fn due_check_runs(mut checks: Vec<Check>, busy: &HashSet<String>, departed: &Has
                 effort: None,
                 review: false,
             };
-            Run::new(&c.employee_id, kind, check_prompt(&c, ceo), now)
+            Run::new(&c.employee_id, kind, check_prompt(&c, ceo, tz), now)
         })
         .collect()
 }
@@ -396,20 +397,21 @@ fn more_than_hourly<Tz: chrono::TimeZone>(cron: &str, after: Ts, tz: &Tz) -> boo
     next.windows(2).any(|w| w[1] - w[0] < chrono::Duration::hours(1))
 }
 
-/// What the schedule tool adds for a routine that runs more often than hourly on a model heavier than Haiku.
-pub(super) fn light_model_tip(s: &Schedule) -> Option<&'static str> {
+/// What the schedule tool adds for a routine that runs more often than hourly on a model heavier than Haiku,
+/// its slots counted in `tz`.
+pub(super) fn light_model_tip(s: &Schedule, tz: &chrono_tz::Tz) -> Option<&'static str> {
     let light = s.model.as_deref().is_some_and(|m| m.to_ascii_lowercase().contains("haiku"));
-    (!light && more_than_hourly(&s.cron, now(), &Local)).then_some(LIGHT_MODEL_TIP)
+    (!light && more_than_hourly(&s.cron, now(), tz)).then_some(LIGHT_MODEL_TIP)
 }
 
-/// The instruction of a due check's run.
-fn check_prompt(c: &Check, ceo: &str) -> String {
+/// The instruction of a due check's run, its date read in the office's zone `tz`.
+fn check_prompt(c: &Check, ceo: &str, tz: &chrono_tz::Tz) -> String {
     format!(
         "Your check is due (check id `{}`, set {}): {}\nHow: {}\n\nDo it now. Close it with check_done and what you found, and write the finding \
 where it belongs. Then act on it within your remit: fix it, hand it to whoever owns it, or put a card to {ceo} with notify if only they \
 can decide. If it cannot be settled yet, close it saying why and set a new check_later for the day it can.",
         c.id,
-        c.created_at.with_timezone(&Local).format("%Y-%m-%d"),
+        c.created_at.with_timezone(tz).format("%Y-%m-%d"),
         c.what,
         c.how
     )
@@ -466,10 +468,11 @@ fn slot_prompt(db: &Store, s: &Schedule, e: &Employee, slot: Ts) -> Result<Strin
 
 /// What OmegaStar counted for `e`'s weekly review since `since`: their routines, open checks, cards still
 /// waiting on `ceo`, and the rules their runs wrote with nobody watching. A section with nothing in it is
-/// left out, and with nothing at all the brief is empty.
+/// left out, and with nothing at all the brief is empty. Days read in the office's zone.
 fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String> {
     let at = now();
-    let day = |t: Ts| t.with_timezone(&Local).format("%A %-d %B").to_string();
+    let tz = db.settings()?.unwrap_or_default().zone();
+    let day = |t: Ts| t.with_timezone(&tz).format("%A %-d %B").to_string();
     let ago = |t: Ts| match (at - t).num_days() {
         n if n <= 0 => "today".to_string(),
         1 => "1 day ago".to_string(),
@@ -524,7 +527,7 @@ Usage is what the runs cost at API list price.",
     for (rev, run) in db.unattended_revisions(&e.id, since)? {
         let Some(after) = rev.after.as_deref().filter(|_| rev.change.file.ends_with(".md")) else { continue };
         for line in added_rule_lines(rev.before.as_deref().unwrap_or(""), after) {
-            let when = rev.at.with_timezone(&Local).format("%A");
+            let when = rev.at.with_timezone(&tz).format("%A");
             rules.push(format!("- `{}` {}: \"{}\" ({}, {when})", rev.change.skill, rev.change.file, quote(&line), threads::report_label(&run.kind)));
         }
     }
@@ -603,7 +606,7 @@ mod tests {
         let older = check("ada", "Did the older fix hold", t - day * 2);
         let bo = check("bo", "Did signups move", t - day);
         let none = HashSet::new();
-        let runs = due_check_runs(vec![newer, older.clone(), bo.clone()], &none, &none, "Pat", t);
+        let runs = due_check_runs(vec![newer, older.clone(), bo.clone()], &none, &none, "Pat", t, &chrono_tz::UTC);
         let got: Vec<(&str, Option<&str>)> = runs.iter().map(|r| (r.employee_id.as_str(), r.kind.check_id())).collect();
         assert_eq!(got, vec![("ada", Some(older.id.as_str())), ("bo", Some(bo.id.as_str()))]);
         match &runs[0].kind {
@@ -617,7 +620,7 @@ mod tests {
 
         let ada: HashSet<String> = ["ada".to_string()].into();
         let bo_only = |busy: &HashSet<String>, departed: &HashSet<String>| -> Vec<String> {
-            due_check_runs(vec![older.clone(), bo.clone()], busy, departed, "Pat", t).into_iter().map(|r| r.employee_id).collect()
+            due_check_runs(vec![older.clone(), bo.clone()], busy, departed, "Pat", t, &chrono_tz::UTC).into_iter().map(|r| r.employee_id).collect()
         };
         assert_eq!(bo_only(&ada, &none), vec!["bo"]);
         assert_eq!(bo_only(&none, &ada), vec!["bo"]);
@@ -628,7 +631,7 @@ mod tests {
         let sweep = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false };
         let report = Run::new("ada", sweep, "Sweep.".into(), now() - chrono::Duration::days(2));
         let c = check("ada", "Did the fix hold", now() - chrono::Duration::hours(1));
-        let run = due_check_runs(vec![c.clone()], &HashSet::new(), &HashSet::new(), "Pat", now()).remove(0);
+        let run = due_check_runs(vec![c.clone()], &HashSet::new(), &HashSet::new(), "Pat", now(), &chrono_tz::UTC).remove(0);
         let turn = into_turn(run.clone(), &Thread::new(report.clone(), vec![]));
         assert_eq!(turn.kind, RunKind::Reply { to_run_id: report.id.clone(), label: "Inbox sweep".into(), task: false, card: false });
         assert_eq!((&turn.id, &turn.prompt, turn.omega_wrote, turn.check_id()), (&run.id, &run.prompt, true, Some(c.id.as_str())));
@@ -640,7 +643,7 @@ mod tests {
     #[test]
     fn a_check_label_is_one_short_line() {
         let long = format!("Did the fix\nhold {}", "and more ".repeat(20));
-        let runs = due_check_runs(vec![check("ada", &long, now())], &HashSet::new(), &HashSet::new(), "Pat", now());
+        let runs = due_check_runs(vec![check("ada", &long, now())], &HashSet::new(), &HashSet::new(), "Pat", now(), &chrono_tz::UTC);
         let RunKind::Scheduled { label, .. } = &runs[0].kind else { panic!() };
         assert!(label.starts_with("Check: Did the fix hold and more"));
         assert!(!label.contains('\n') && label.chars().count() <= "Check: ".len() + 63);
@@ -650,7 +653,7 @@ mod tests {
     fn the_review_instruction_names_the_ceo_without_dashes() {
         let text = review_instruction("Pat");
         assert!(text.contains("Put each decision only Pat can make on a card of its own"));
-        assert!(!text.contains('\u{2014}') && !check_prompt(&check("ada", "x", now()), "Pat").contains('\u{2014}'));
+        assert!(!text.contains('\u{2014}') && !check_prompt(&check("ada", "x", now()), "Pat", &chrono_tz::UTC).contains('\u{2014}'));
     }
 
     #[test]
@@ -726,7 +729,7 @@ mod tests {
         db.insert_revision(&ada.id, &rev).unwrap();
 
         let brief = review_brief(&db, &ada, "Pat", since).unwrap();
-        assert!(brief.starts_with(&format!("## What OmegaStar counted since {}\n\nYour routines:\n", since.with_timezone(&Local).format("%A %-d %B"))));
+        assert!(brief.starts_with(&format!("## What OmegaStar counted since {}\n\nYour routines:\n", since.format("%A %-d %B"))));
         assert!(brief.contains("- Inbox sweep (quiet): 2 runs, 1 did something, 1 reached someone, 0 failed, usage $1.23\n"), "{brief}");
         assert!(
             brief.contains("- Daily report: 1 run, each reported to Pat, 0 did something\n\nA run did something when it raised a card, handed work"),
@@ -936,7 +939,7 @@ mod tests {
         let first: Check = serde_json::from_value(set("Did the listing go live?", 1.0, "run-1").unwrap()["check"].clone()).unwrap();
 
         // Its own run sets it again for later: that run closes this one with check_done, so it is a new check.
-        let doing = due_check_runs(vec![first.clone()], &HashSet::new(), &HashSet::new(), "Pat", now()).remove(0);
+        let doing = due_check_runs(vec![first.clone()], &HashSet::new(), &HashSet::new(), "Pat", now(), &chrono_tz::UTC).remove(0);
         office.db().insert_run(&doing, &doing.id).unwrap();
         let next: Check = serde_json::from_value(set("Did the listing go live?", 1.0, &doing.id).unwrap()["check"].clone()).unwrap();
         assert_ne!(next.id, first.id);
@@ -1023,13 +1026,19 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Sets the office's time zone to `zone` (its schedules count their slots from now after).
+    fn office_in(office: &Office, zone: &str) {
+        office.save_settings(AppSettings { time_zone: Some(zone.into()), ..office.settings().unwrap() }).unwrap();
+    }
+
     #[tokio::test]
     async fn a_schedule_kept_to_business_hours_skips_slots_outside_them() {
         use chrono::TimeZone;
         let ada = employee_named("ada");
         let (office, dir) = office_with(&ada).await;
-        // 9 to 5, Monday to Friday, on this computer's clock. 8 November 2026 is a Sunday.
-        let slot = |day: u32, hour: u32| Local.with_ymd_and_hms(2026, 11, day, hour, 0, 0).unwrap().with_timezone(&Utc);
+        office_in(&office, "Australia/Sydney");
+        // 9 to 5, Monday to Friday, on the office's clock, whatever this computer's says. 8 November 2026 is a Sunday.
+        let slot = |day: u32, hour: u32| chrono_tz::Australia::Sydney.with_ymd_and_hms(2026, 11, day, hour, 0, 0).unwrap().with_timezone(&Utc);
         let tick = |day: u32, hour: u32| office.tick(slot(day, hour) + chrono::Duration::minutes(5)).unwrap();
         let runs = || office.db().recent_runs(Some(&ada.id), 10).unwrap();
         office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
@@ -1043,12 +1052,36 @@ mod tests {
         assert!(runs().is_empty(), "nor at 8 am on Monday");
         tick(9, 10);
         let got = runs();
-        assert_eq!(got.len(), 1, "10 am on Monday runs");
+        assert_eq!(got.len(), 1, "10 am on Monday runs, which is still Sunday night in UTC");
         assert!(matches!(&got[0].kind, RunKind::Scheduled { slot: at, .. } if *at == slot(9, 10)));
 
         office.db().save_schedule(&Schedule { id: "s2".into(), active_hours: false, ..s.clone() }, slot(9, 22)).unwrap();
         tick(9, 23);
         assert_eq!(runs().len(), 2, "only the routine kept to business hours skips 11 pm");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_daily_9am_schedule_fires_at_9am_on_the_office_clock() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office_in(&office, "Australia/Sydney");
+        let at = |s: &str| s.parse::<Ts>().unwrap();
+        let runs = || office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
+        let s = routine(&ada.id, "0 9 * * *");
+        office.db().save_schedule(&s, at("2026-11-29T12:00:00Z")).unwrap();
+
+        office.tick(at("2026-11-29T21:59:00Z")).unwrap();
+        assert!(runs().is_empty(), "nothing at 8:59 am in Sydney");
+        office.tick(at("2026-11-29T22:00:00Z")).unwrap();
+        let got = runs();
+        assert_eq!(got.len(), 1, "9 am on 30 November in Sydney runs");
+        assert!(matches!(&got[0].kind, RunKind::Scheduled { slot, .. } if *slot == at("2026-11-29T22:00:00Z")));
+        office.tick(at("2026-11-30T09:00:00Z")).unwrap();
+        assert_eq!(runs().len(), 1, "9 am in London is not a slot");
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -1104,7 +1137,7 @@ mod tests {
         for (cron, frequent) in [("*/30 * * * *", true), ("*/30 9-17 * * 1-5", true), ("0 * * * *", false), ("0 9,10 * * *", false), ("0 9 * * 1-5", false), ("now and then", false)] {
             assert_eq!(more_than_hourly(cron, friday_evening, &Utc), frequent, "{cron}");
         }
-        let on = |cron: &str, model: Option<&str>| light_model_tip(&Schedule { model: model.map(String::from), ..routine("ada", cron) });
+        let on = |cron: &str, model: Option<&str>| light_model_tip(&Schedule { model: model.map(String::from), ..routine("ada", cron) }, &chrono_tz::UTC);
         assert_eq!(on("*/15 * * * *", None), Some(LIGHT_MODEL_TIP));
         assert_eq!(on("*/15 * * * *", Some("sonnet")), Some(LIGHT_MODEL_TIP));
         assert_eq!(on("*/15 * * * *", Some("haiku")), None);
