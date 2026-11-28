@@ -1068,6 +1068,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changing_the_office_time_zone_fires_no_catch_up_runs() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office_in(&office, "Europe/London");
+        let last: Ts = "2026-11-01T00:00:00Z".parse().unwrap();
+        let s = routine(&ada.id, "0 * * * *");
+        office.db().save_schedule(&s, last).unwrap();
+        let slot = || office.db().schedule(&s.id).unwrap().unwrap().1;
+
+        office_in(&office, "Europe/London");
+        assert_eq!(slot(), last, "saving the same zone moves nothing");
+        office_in(&office, "Australia/Sydney");
+        assert!(now() - slot() < chrono::Duration::minutes(1), "every schedule counts its slots from now");
+        office.tick(now()).unwrap();
+        assert!(office.db().recent_runs(Some(&ada.id), 10).unwrap().is_empty(), "no run for the hours since 1 November");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_schedule_kept_to_business_hours_skips_slots_outside_them() {
         use chrono::TimeZone;
         let ada = employee_named("ada");
