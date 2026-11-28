@@ -77,6 +77,8 @@ export type World = {
   originals: Record<string, OriginalSkill[]>;
   /** What a text file holds, by its full path: a card's file, or a notes file a reply names. */
   textFiles: Record<string, string>;
+  /** Where a video or recording plays from, by its full path: one of the invented clips beside this file. */
+  media: Record<string, string>;
   companyPage: string;
   settings: AppSettings;
   usage: UsageLimits;
@@ -149,7 +151,7 @@ export function emptyOffice(): World {
   return {
     setup: setupStatus(company), company, employees: [], people: [], status: {}, schedules: [], runs: [], events: {},
     open: [], inbox: [], archive: [], related: {}, requests: [], proposals: [], catalog: CATALOG, skills: {}, files: {},
-    revisions: {}, health: {}, checks: [], staged: {}, originals: {}, textFiles: {}, companyPage: emptyCompanyPage(company.name),
+    revisions: {}, health: {}, checks: [], staged: {}, originals: {}, textFiles: {}, media: {}, companyPage: emptyCompanyPage(company.name),
     settings: structuredClone(SETTINGS), usage: emptyUsage(), backup: backupStatus(), update: null,
   };
 }
@@ -183,7 +185,7 @@ export function mk(id: string, employeeId: string, kind: RunKind, prompt: string
 }
 
 function card(message: string, ask: CardAsk, extra: Partial<Card> = {}): Card {
-  return { message, why: null, key: null, file: null, ask, answer: null, link: null, images: [], backAt: null, timesBack: 0, parked: false, proposal: null, brief: [], ...extra };
+  return { message, why: null, key: null, file: null, files: [], ask, answer: null, link: null, images: [], backAt: null, timesBack: 0, parked: false, proposal: null, brief: [], ...extra };
 }
 
 const sched = (s: Schedule, slot: string): RunKind => ({ type: "scheduled", scheduleId: s.id, slot, label: s.label, quiet: s.quiet, ...(s.review ? { review: true } : {}) });
@@ -456,10 +458,10 @@ export function fullOffice(): World {
     end: lastAt(1, 38), mins: 38, summary: flakySummary,
     cards: [card("Quarantine these flaky tests until I fix them?", {
       type: "items", verb: "Quarantine", items: [
-        { id: "t1", text: "booking/waitlist-promotes-next-in-line", about: "Fails when two people cancel within a second", recommended: true },
-        { id: "t2", text: "calendar/drag-across-midnight", about: "A time-zone edge case on the test machines", recommended: true },
-        { id: "t3", text: "payments/partial-refund", about: "Waits on a slow test card service", recommended: false },
-        { id: "t4", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", recommended: true },
+        { id: "t1", text: "booking/waitlist-promotes-next-in-line", about: "Fails when two people cancel within a second", recommended: true, file: null },
+        { id: "t2", text: "calendar/drag-across-midnight", about: "A time-zone edge case on the test machines", recommended: true, file: null },
+        { id: "t3", text: "payments/partial-refund", about: "Waits on a slow test card service", recommended: false, file: null },
+        { id: "t4", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", recommended: true, file: null },
       ],
     }, { why: "They fail about one run in five and hide real failures.", link: "https://ci.fernbrook.app/runs/2291" })],
   }));
@@ -893,5 +895,45 @@ export function liveMoreOffice(): World {
     steps.push(...tool(`s${i}`, name, brief, result));
   }
   w.events[slow.id] = [init(8), said("Looking at Tuesday evening's traces."), ...steps, said(slow.summary ?? ""), done(slow)];
+  return w;
+}
+
+/** Cards to review in place: Theo's video to approve, two cuts of an ad side by side, three clips to tick each with
+ *  its own video, and three voiceovers to step through. The clips are tiny invented test patterns and a tone. */
+export function reviewCardsOffice(clips: { count: string; bars: string; colours: string; tone: string }): World {
+  const w = fullOffice();
+  const videos = `${HOME}/Fernbrook/marketing/videos`;
+  const at = (name: string, clip: string) => { w.media[`${videos}/${name}`] = clip; return `${videos}/${name}`; };
+  addOpen(w, mk("video-1", "theo", { type: "manual" }, "Make a 30-second video of the waitlists for Instagram.", {
+    end: ago(12), mins: 18, summary: "The waitlist video is cut: 30 seconds, captions burned in.",
+    cards: [card("Post the waitlist video on Thursday?", { type: "choices", choices: ["Post it Thursday", "Hold it a week"], recommended: 0 }, {
+      key: "ask:waitlist-video", why: "It shows a full class, a cancel, and the next person getting the spot.", file: at("waitlist-30s.mp4", clips.count),
+    })],
+  }));
+  addOpen(w, mk("cut-1", "theo", { type: "manual" }, "Recut the reminders ad so the point lands sooner.", {
+    end: ago(26), mins: 22, summary: "The new cut opens on the text message itself.",
+    cards: [card("Which cut of the reminders ad goes out?", { type: "choices", choices: ["Use the new cut", "Keep the old cut"], recommended: 0 }, {
+      key: "ask:reminders-ad-cut", why: "The new cut opens on the reminder text, so the point lands in the first second.",
+      files: [{ label: "Before", path: at("reminders-ad-old.mp4", clips.bars) }, { label: "After", path: at("reminders-ad-new.mp4", clips.colours) }],
+    })],
+  }));
+  addOpen(w, mk("clips-1", "theo", { type: "manual" }, "Cut three short clips from the studio shoot for this week.", {
+    end: ago(40), mins: 31, summary: "Three clips are cut, one for each day.",
+    cards: [card("Post these clips this week?", {
+      type: "items", verb: "Post", items: [
+        { id: "Mon", text: "Your 6 am class just filled up. Join the waitlist and we'll text you.", about: "The full-class moment", recommended: true, file: at("clip-monday.mp4", clips.count) },
+        { id: "Wed", text: "Move a class and only the people booked hear about it.", about: "Moving a class", recommended: true, file: at("clip-wednesday.mp4", clips.bars) },
+        { id: "Fri", text: "Reminders go out a day before. Fewer no-shows, no extra work.", about: "Reminders", recommended: false, file: at("clip-friday.mp4", clips.colours) },
+      ],
+    }, { key: "ask:week-clips", why: "One a day keeps the account growing without repeating the same clip." })],
+  }));
+  const voice = (name: string) => { w.media[`${videos}/voiceovers/${name}`] = clips.tone; return `${videos}/voiceovers/${name}`; };
+  addOpen(w, mk("voice-1", "theo", { type: "manual" }, "Record three takes of the voiceover for the reminders ad.", {
+    end: ago(55), mins: 9, summary: "Three takes, same words, different reads.",
+    cards: [card("Which voiceover goes on the reminders ad?", { type: "choices", choices: ["Calm", "Bright", "Warm"], recommended: 2 }, {
+      key: "ask:ad-voiceover", why: "Same words, three reads. Warm tested best with two studio owners.",
+      files: [{ label: "Calm", path: voice("calm.m4a") }, { label: "Bright", path: voice("bright.m4a") }, { label: "Warm", path: voice("warm.m4a") }],
+    })],
+  }));
   return w;
 }

@@ -208,7 +208,6 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 .d-q .d-card, .d-q .card-proposal { margin-top: 12px; }
 .d-q-about { margin-top: 12px; }
 .d-q-about .card-about { margin: 0 0 8px; }
-.d-q-about .card-file { margin: 0; }
 
 /* The open item's thread, in the column. */
 .d-thread { margin-top: 24px; }
