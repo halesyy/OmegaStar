@@ -13,6 +13,7 @@ import { Markdown } from "../Markdown";
 import { ProposedRow, RequestedRow, toItems, type TranscriptItem } from "../Transcript";
 import { Visual } from "../Visual";
 import { Avatar, ErrorNote } from "../ui";
+import { WhatIChanged } from "./WhatIChanged";
 import { WorkLine } from "./WorkLine";
 import { partsOf } from "./work";
 import "./Chat.css";
@@ -129,6 +130,7 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
                       {queued ? <Waiting run={turn.run} e={e} /> : null}
                       {failed ? <p className="msg-failed"><Icon name="alert" size={14} /><span>{turn.run.error ?? "This reply didn't finish."}</span></p> : null}
                       {footer}
+                      <WhatIChanged run={turn.run} />
                     </>
                   ) : null}
                 </div>
