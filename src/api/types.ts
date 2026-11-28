@@ -346,6 +346,9 @@ export type AppSettings = {
   maxConcurrentRuns: number; claudePath: string | null; dataDir: string; paused: boolean; backup: BackupSettings; watch: WatchSettings; proxy: ProxySettings;
   transcriptDays: number | null;   // days a finished run's transcript is kept; null: forever
   notifications: NotificationSettings;
+  /** The office's IANA time zone ("Australia/Sydney"): schedules, checks and business hours follow it. null: not set
+   *  yet, so the office keeps to UTC. */
+  timeZone: string | null;
 };
 
 /** all: each as it comes. batched: an employee's decisions in the 90 seconds after their first show as one. off: none. */
