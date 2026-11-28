@@ -1000,6 +1000,7 @@ fn the_latest_number_and_report_are_found() {
         cron: "0 7 * * 1".into(),
         instruction: "Go.".into(),
         enabled: true,
+        created_at: None,
         misfire: Misfire::CatchUp,
         quiet: !review,
         model: None,
