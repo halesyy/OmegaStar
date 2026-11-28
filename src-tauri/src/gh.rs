@@ -19,7 +19,8 @@ pub enum GhError {
     Missing,
     /// gh is installed but not signed in to GitHub.
     SignedOut,
-    /// Anything else: offline, rate limited, no such pull request. gh's own words.
+    /// Anything else: offline, rate limited, no such pull request, too slow, or an answer OmegaStar cannot read. What
+    /// went wrong, in gh's own words when it gave any.
     Failed(String),
 }
 
@@ -102,8 +103,11 @@ fn parse_view(out: &str) -> Result<Option<PrEnd>, GhError> {
 /// A pull request on GitHub, from its address.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrLink {
+    /// The account or organisation the repository belongs to.
     pub owner: String,
+    /// The repository's name.
     pub repo: String,
+    /// The pull request's number in that repository.
     pub number: u64,
 }
 

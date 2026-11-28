@@ -159,16 +159,19 @@ pub struct PrWatch {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PrEnd {
+    /// Merged, or closed without merging.
     pub state: PrState,
+    /// When GitHub says it ended.
     pub at: Ts,
 }
 
-/// Where a pull request stands on GitHub.
+/// The two ways a pull request ends on GitHub. An open one has no `PrEnd`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum PrState {
-    Open,
+    /// Its changes went in.
     Merged,
+    /// Closed without merging.
     Closed,
 }
 

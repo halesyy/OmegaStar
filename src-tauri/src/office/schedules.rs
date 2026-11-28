@@ -343,7 +343,7 @@ impl Office {
 
     /// `wake_on_pr`: watches a pull request with gh and brings `caller` back once, as soon as it is merged or closed.
     /// A watch is an open check that carries the pull request (`Check::pr`), due in `PR_WATCH_DAYS` days in case it
-    /// never ends. Nothing is stored when gh is missing or signed out, or the pull request has already ended.
+    /// never ends. Nothing is stored when it is watched already, gh cannot say how it stands, or it has already ended.
     pub async fn wake_on_pr_tool(&self, gh: &impl Gh, run_id: &str, caller: &Employee, url: &str) -> Result<Value> {
         let pr = PrLink::parse(url).ok_or_else(|| AppError::invalid("url must be the address of a pull request on GitHub, like https://github.com/acme/shop/pull/12"))?;
         let watching = || -> Result<Option<Check>> { Ok(self.db().checks(&caller.id, Some(CheckState::Open))?.into_iter().find(|c| watches(c, &pr))) };
@@ -476,7 +476,7 @@ fn watches(c: &Check, pr: &PrLink) -> bool {
 fn pr_ended(pr: &PrLink, end: &PrEnd) -> String {
     let how = match end.state {
         PrState::Closed => "closed without merging",
-        _ => "merged",
+        PrState::Merged => "merged",
     };
     format!("Pull request {} was {how} on {}.", pr.name(), end.at.with_timezone(&Local).format("%A %-d %B at %-I:%M %P"))
 }
