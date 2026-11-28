@@ -260,9 +260,13 @@ pub struct News {
     pub created_at: Ts,
     #[serde(default)]
     pub read_at: Option<Ts>,
-    /// The run whose opening note showed it, so a run that never started gives it back for the next one.
+    /// The run whose opening note showed it, so a run that never started gives it back for the next one. The run
+    /// that sent it (`sent_in`) when it came inside that run's report instead.
     #[serde(default)]
     pub read_in: Option<String>,
+    /// The run that sent it. None for news an older build saved.
+    #[serde(default)]
+    pub sent_in: Option<String>,
 }
 
 #[cfg(test)]
@@ -323,5 +327,11 @@ mod tests {
         assert!(run.cards[0].pending() && !run.cards[0].is_open());
         run.cards[0].answer = Some(CardAnswer { at: Utc::now(), how: AnswerHow::Tapped, text: String::new(), held: false });
         assert!(!run.has_news());
+    }
+
+    #[test]
+    fn colleague_news_an_older_build_saved_loads_with_no_sending_run() {
+        let old: News = serde_json::from_value(json!({ "id": "n1", "employeeId": "e2", "from": "e1", "text": "The till is counted.", "createdAt": "2026-11-02T09:00:00Z" })).unwrap();
+        assert_eq!((old.read_at, old.read_in, old.sent_in), (None, None, None));
     }
 }

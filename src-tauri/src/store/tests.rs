@@ -276,6 +276,7 @@ fn news_is_unread_until_marked() {
         created_at: Utc::now() - chrono::Duration::minutes(mins),
         read_at: None,
         read_in: None,
+        sent_in: None,
     };
     let (later, earlier) = (news("The till is counted.", 5), news("The shelf is counted.", 10));
     db.save_news(&later).unwrap();

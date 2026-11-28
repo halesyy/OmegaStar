@@ -88,7 +88,7 @@ impl Office {
             return Err(AppError::invalid(if task { "task is empty" } else if kind == "info" { "the news is empty" } else { "question is empty" }));
         }
         if kind == "info" {
-            return self.share_news(caller, to, question.trim());
+            return self.share_news(caller_run, caller, to, question.trim());
         }
         if to.trim().eq_ignore_ascii_case(EVERYONE) {
             return Err(AppError::invalid("Only news (kind info) goes to everyone. Ask one colleague at a time."));
@@ -153,9 +153,10 @@ impl Office {
         Ok(json!({ "runId": run.id, "colleague": colleague.name, "state": run.state, "note": note }))
     }
 
-    /// Leaves news for one colleague, or with `to` "everyone" for every colleague: it starts no run and nothing
-    /// comes back. Each reads it at the top of their next run (`catch_up`).
-    fn share_news(&self, caller: &Employee, to: &str, text: &str) -> Result<Value> {
+    /// Leaves news from `caller_run` for one colleague, or with `to` "everyone" for every colleague: it starts no run
+    /// and nothing comes back. Each reads it at the top of their next run (`catch_up`), or inside `caller_run`'s report
+    /// when that comes back to them first (`sent_news`).
+    fn share_news(&self, caller_run: &str, caller: &Employee, to: &str, text: &str) -> Result<Value> {
         let names: Vec<String> = {
             let db = self.db();
             let others: Vec<Employee> = db.employees()?.into_iter().filter(|e| e.id != caller.id).collect();
@@ -166,7 +167,7 @@ impl Office {
             let at = now();
             db.tx(|| {
                 for e in &to {
-                    let news = News { id: uuid::Uuid::new_v4().to_string(), employee_id: e.id.clone(), from: caller.id.clone(), text: text.to_string(), created_at: at, read_at: None, read_in: None };
+                    let news = News { id: uuid::Uuid::new_v4().to_string(), employee_id: e.id.clone(), from: caller.id.clone(), text: text.to_string(), created_at: at, read_at: None, read_in: None, sent_in: Some(caller_run.to_string()) };
                     db.save_news(&news)?;
                 }
                 Ok(())
