@@ -272,6 +272,13 @@ impl Store {
         Ok(v)
     }
 
+    /// News for an employee sent after `since`, read or not, oldest first.
+    pub fn news_since(&self, employee_id: &str, since: Ts) -> Result<Vec<News>> {
+        let mut st = self.conn.prepare("SELECT data FROM news WHERE employee_id = ? AND created_at > ? ORDER BY created_at, rowid")?;
+        let v = readable("news", st.query_map(params![employee_id, ms(since)], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
     /// Makes the news `run_id`'s opening note showed unread again, for a run that never started. Returns how many.
     pub fn unread_news_of(&self, run_id: &str) -> Result<usize> {
         Ok(self.conn.execute(
