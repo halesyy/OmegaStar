@@ -251,6 +251,24 @@ async fn a_phone_pairs_reads_acts_hears_changes_and_is_unpaired() {
     assert!(!f.dir.join(store::FILE).exists());
 }
 
+#[tokio::test]
+async fn a_conversation_is_in_the_phones_inbox_from_its_answer_until_you_reply_or_mark_it_done() {
+    let f = Fixture::new("remote-answered").await;
+    let listed = |id: &str| f.office.inbox().unwrap().threads.iter().any(|t| t.root.id == id);
+    assert!(listed(&f.answered), "Ada's answer waits for you, as it does in the Inbox on the computer");
+
+    let asked = f.office.start_task(&f.ada, "Draft the spring menu.", vec![]).unwrap();
+    assert!(!listed(&asked.id), "nothing to read until Ada answers");
+
+    f.office.set_archived(&f.answered, true).unwrap();
+    assert!(!listed(&f.answered), "you marked it done");
+    f.office.set_archived(&f.answered, false).unwrap();
+    assert!(listed(&f.answered));
+
+    f.office.reply_to_run(&f.answered, "And the cold room?", false, vec![]).unwrap();
+    assert!(!listed(&f.answered), "your reply is with Ada");
+}
+
 /// What the phone did, newest first, as Settings shows it.
 fn activity(remote: &Remote) -> Vec<String> {
     remote.status().activity.into_iter().map(|a| a.what).collect()

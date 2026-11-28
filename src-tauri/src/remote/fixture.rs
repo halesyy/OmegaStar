@@ -2,7 +2,7 @@
 //! bookkeeper, and one Inbox item of each kind the phone acts on. Held for an hour, so nothing it queues starts.
 
 use super::api::{self, Kind, Ops, Request};
-use crate::fixtures::{acme, employee, employee_named, open_office, person, temp_dir};
+use crate::fixtures::{acme, employee, employee_named, open_office, person, task, temp_dir};
 use crate::model::*;
 use crate::office::Office;
 use crate::store::Store;
@@ -30,6 +30,8 @@ pub struct Fixture {
     pub failed: String,
     /// Ada's finished run with nothing open.
     pub done: String,
+    /// A conversation you started that Ada answered, with nothing open.
+    pub answered: String,
     /// Ada's open proposals to hire Cy and Dee.
     pub proposals: [String; 2],
 }
@@ -100,8 +102,9 @@ impl Fixture {
         let mut failed = finished(&ada, RunKind::Manual, "Count the stock.", RunState::Failed);
         failed.error = Some("The stock sheet was locked.".into());
         let done = finished(&ada, RunKind::Manual, "Water the plants.", RunState::Succeeded);
+        let answered = finished(&ada, task("Plan the stocktake"), "Plan the stocktake.", RunState::Succeeded);
 
-        for r in [&carded, &blocked, &tidy, &failed, &done] {
+        for r in [&carded, &blocked, &tidy, &failed, &done, &answered] {
             assert!(db.insert_run(r, &r.id).unwrap());
         }
         let proposals = [proposal(&ada, "Cy"), proposal(&ada, "Dee")];
@@ -119,6 +122,7 @@ impl Fixture {
             tidy: tidy.id,
             failed: failed.id,
             done: done.id,
+            answered: answered.id,
             proposals: proposals.map(|p| p.id),
         }
     }
