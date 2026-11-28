@@ -48,6 +48,14 @@ pub fn image_mime(path: &Path) -> Option<&'static str> {
 /// Unix a link put in its place is refused as it opens too, not followed to what it points at.
 pub fn read_file(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     use std::io::Read;
+    let file = open_file(path)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
+}
+
+/// The regular file at `path`, opened to read without following a last link or waiting on a pipe.
+pub fn open_file(path: &Path) -> Result<File> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -57,9 +65,7 @@ pub fn read_file(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     if !file.metadata()?.is_file() {
         return Err(gone());
     }
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    Ok((bytes.len() as u64 <= limit).then_some(bytes))
+    Ok(file)
 }
 
 /// A local image, by its full path, as a data URL.

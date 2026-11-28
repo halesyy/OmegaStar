@@ -35,7 +35,8 @@
         "object-src": "'none'",
         "base-uri": "'none'",
         "form-action": "'none'",
-        "frame-src": "omega-visual: http://omega-visual.localhost"
+        "frame-src": "omega-visual: http://omega-visual.localhost",
+        "media-src": "omega-media: http://omega-media.localhost"
       },
       "devCsp": {
         "default-src": "'self'",
@@ -47,7 +48,8 @@
         "object-src": "'none'",
         "base-uri": "'none'",
         "form-action": "'none'",
-        "frame-src": "omega-visual: http://omega-visual.localhost"
+        "frame-src": "omega-visual: http://omega-visual.localhost",
+        "media-src": "omega-media: http://omega-media.localhost"
       }
     }
   },

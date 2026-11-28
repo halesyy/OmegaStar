@@ -334,6 +334,29 @@ fn visual_page(app: &AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri::h
     .unwrap_or_default()
 }
 
+/// A video or recording a card plays: `omega-media://localhost/<run id>%2F<card>%2F<slot>`
+/// (`http://omega-media.localhost/...` on Windows), answered a part at a time as the player asks (`Office::card_media`).
+fn card_media(app: &AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    let path = req.uri().path().trim_start_matches('/').replace("%2F", "/").replace("%2f", "/");
+    let range = req.headers().get("range").and_then(|v| v.to_str().ok());
+    let mut at = path.splitn(3, '/');
+    let part = match (at.next(), at.next().and_then(|c| c.parse().ok()), at.next(), app.try_state::<Office>()) {
+        (Some(run_id), Some(card), Some(slot), Some(office)) => office.card_media(run_id, card, slot, range),
+        _ => Err(model::AppError::not_found("No such file.")),
+    };
+    let res = tauri::http::Response::builder().header("Accept-Ranges", "bytes");
+    match part {
+        Ok(p) if p.start >= p.total => res.status(416).header("Content-Range", format!("bytes */{}", p.total)).body(vec![]),
+        Ok(p) => res
+            .status(206)
+            .header("Content-Type", p.mime)
+            .header("Content-Range", format!("bytes {}-{}/{}", p.start, p.start + p.bytes.len() as u64 - 1, p.total))
+            .body(p.bytes),
+        Err(e) => res.status(404).header("Content-Type", "text/plain; charset=utf-8").body(e.message.into_bytes()),
+    }
+    .unwrap_or_default()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     log::catch_crashes();
@@ -362,6 +385,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_uri_scheme_protocol("omega-visual", |ctx, req| visual_page(ctx.app_handle(), &req))
+        .register_asynchronous_uri_scheme_protocol("omega-media", |ctx, req, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || responder.respond(card_media(&app, &req)));
+        })
         .setup(move |app| {
             let data_dir = office::default_data_dir();
             // A test build pointed at the release office writes nothing there, not even its log: `Office::open`
