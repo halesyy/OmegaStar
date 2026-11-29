@@ -11,13 +11,20 @@ export const mediaKind = (path: string): "video" | "audio" | null => {
   return ["mp4", "mov", "m4v", "webm"].includes(ext) ? "video" : ["mp3", "m4a", "wav", "ogg"].includes(ext) ? "audio" : null;
 };
 
+/**
+ * Whether this is the Linux app. Its webview comes with no media parts, and building a player there takes the whole
+ * page down, so a card there never builds one: it shows the file with Open.
+ */
+const NO_PLAYER = "__TAURI_INTERNALS__" in window && /Linux/.test(navigator.platform);
+
 /** Opens a card's file in its own app. */
 export const openInApp = (path: string) => call("open_report_path", { path }).catch((err) => toast(errorMessage(err), "err"));
 
 /**
  * A card's video or recording, played in place with the player's own controls, never on its own. It is served a part
  * at a time by the card and its slot (`card_media` in Rust), so only a file the card was allowed to carry plays. A
- * video has Expand, which plays it full-window from where it was. Nothing here answers the card.
+ * video has Expand, which plays it full-window from where it was. Where it cannot play, it shows a note and Open.
+ * Nothing here answers the card.
  */
 export function CardMedia({ runId, index, slot, path, label }: {
   /** The run that raised the card. */
@@ -38,7 +45,7 @@ export function CardMedia({ runId, index, slot, path, label }: {
   const name = label ?? path.split(/[\\/]/).pop()!;
   const player = useRef<HTMLVideoElement>(null);
   const sheet = useRef<HTMLVideoElement>(null);
-  const [broken, setBroken] = useState(false);
+  const [broken, setBroken] = useState(NO_PLAYER);
   // Where the full-window player starts, and whether it carries on playing, taken from the one on the card.
   const [open, setOpen] = useState<{ at: number; playing: boolean } | null>(null);
   const expand = () => {
