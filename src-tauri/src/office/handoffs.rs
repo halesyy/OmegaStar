@@ -54,7 +54,7 @@ impl Office {
                 )));
             }
             let conversation = up.first().is_some_and(|r| r.conversation_root().is_some());
-            if !conversation && db.delegated_since(&caller.id, &report.id, day_start(at))? >= TASKS_PER_DAY {
+            if !conversation && db.delegated_since(&caller.id, &report.id, day_start(at, &office_zone(&db)?))? >= TASKS_PER_DAY {
                 return Err(AppError::invalid(format!(
                     "{} already has {TASKS_PER_DAY} tasks from you today. Put the rest in your plan for tomorrow.",
                     report.name
@@ -72,7 +72,7 @@ impl Office {
             RunEvent::Delegated { child_run_id: run.id.clone(), employee_id: report.id.clone(), task: run.prompt.clone() },
         );
         let note = match run.not_before {
-            Some(t) => paused_note(&report.name, "Their report", t),
+            Some(t) => paused_note(&report.name, "Their report", t, &self.settings()?.zone()),
             None => handoff_note(&report.name, "Their report", ahead, conversation, !conversation),
         };
         Ok(json!({ "runId": run.id, "employee": report.name, "state": run.state, "note": note }))
@@ -141,7 +141,7 @@ impl Office {
             let session = run.id.clone();
             let run = self.enqueue(run, session)?;
             let note = match run.not_before {
-                Some(t) => paused_note(&colleague.name, what, t),
+                Some(t) => paused_note(&colleague.name, what, t, &self.settings()?.zone()),
                 None => handoff_note(&colleague.name, what, ahead, conversation, false),
             };
             (run, note)
@@ -283,11 +283,12 @@ before you finish. Otherwise finish now: {back}."
 }
 
 /// The note a hand-off the loop guard paused returns, in words that blame nobody: OmegaStar paused it, not the colleague.
-fn paused_note(name: &str, what: &str, at: Ts) -> String {
+/// The time reads in the office's zone `tz`.
+fn paused_note(name: &str, what: &str, at: Ts, tz: &chrono_tz::Tz) -> String {
     format!(
         "OmegaStar paused this hand-off to keep the chain short. It goes to {name} by itself at {}, and {} comes back to you as usual. \
 Do not send it again or set a check for it: finish now.",
-        at.with_timezone(&Local).format("%-I:%M %P"),
+        at.with_timezone(tz).format("%-I:%M %P"),
         what.to_lowercase()
     )
 }
@@ -322,7 +323,7 @@ fn waiting_up(up: &[Run], employee_id: &str) -> bool {
 /// that blame nobody, once PAUSES_PER_DAY asks between the two were paused today.
 fn guard(db: &Store, run: &mut Run, chain: String, from: &Employee, to: &Employee) -> Result<()> {
     let ask = matches!(run.kind, RunKind::Asked { .. });
-    if ask && db.paused_asks(&from.id, &to.id, day_start(run.created_at))? >= PAUSES_PER_DAY {
+    if ask && db.paused_asks(&from.id, &to.id, day_start(run.created_at, &office_zone(db)?))? >= PAUSES_PER_DAY {
         return Err(AppError::invalid(format!(
             "OmegaStar stopped this hand-off: {} and {} have passed this back and forth all day. Finish with what you have and say in your report what is still open.",
             from.name, to.name
@@ -374,10 +375,10 @@ fn colleague_name(db: &Store, id: &str) -> Result<String> {
     Ok(db.employee(id)?.map(|e| e.name).unwrap_or_else(|| "A former colleague".into()))
 }
 
-/// The start of the day `t` falls in, on your local calendar.
-pub(super) fn day_start(t: Ts) -> Ts {
-    let midnight = t.with_timezone(&Local).date_naive().and_time(chrono::NaiveTime::MIN);
-    midnight.and_local_timezone(Local).earliest().map(|d| d.with_timezone(&Utc)).unwrap_or(t - chrono::Duration::days(1))
+/// The start of the day `t` falls in, on the office's calendar (`tz`).
+pub(super) fn day_start(t: Ts, tz: &chrono_tz::Tz) -> Ts {
+    let midnight = t.with_timezone(tz).date_naive().and_time(chrono::NaiveTime::MIN);
+    midnight.and_local_timezone(*tz).earliest().map(|d| d.with_timezone(&Utc)).unwrap_or(t - chrono::Duration::days(1))
 }
 
 /// The employee's own work, which takes in the reports held for them: not a conversation with you, a tidy, or a
@@ -1059,7 +1060,7 @@ before you finish. Otherwise finish now: OmegaStar starts a new run for you when
         assert!(queue.starts_with("Bo is busy with other work: 3 runs are ahead of this one, so this starts when those finish. "), "{queue}");
         let held = handoff_note("Bo", "Their report", 0, false, true);
         assert!(held.ends_with("Otherwise finish now: OmegaStar keeps it for your next run, or brings it with any other reports from your team in one run once 30 minutes pass without a new one."), "{held}");
-        let paused = paused_note("Bo", "Their report", now());
+        let paused = paused_note("Bo", "Their report", now(), &chrono_tz::UTC);
         assert!(paused.starts_with("OmegaStar paused this hand-off to keep the chain short. It goes to Bo by itself at "), "{paused}");
         assert!(!paused.contains("declin") && !paused.contains("refus"), "nothing suggests Bo said no: {paused}");
         for t in [&plain, &both, &queue, &held, &paused] {

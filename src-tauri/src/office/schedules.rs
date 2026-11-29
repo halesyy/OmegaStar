@@ -14,14 +14,14 @@ const PR_WATCH_DAYS: i64 = 30;
 const LIGHT_MODEL_TIP: &str = "This routine runs more often than hourly. If each run is a simple check, set model \"haiku\" and effort \"low\" on it: it costs a fraction and finishes sooner.";
 
 impl Office {
-    fn with_next_fire(mut s: Schedule, hours: &BusinessHours) -> Schedule {
-        s.next_fire = if s.enabled { next_slot(&s, hours, now(), &Local) } else { None };
+    fn with_next_fire(mut s: Schedule, settings: &AppSettings) -> Schedule {
+        s.next_fire = if s.enabled { next_slot(&s, &settings.watch.hours, now(), &settings.zone()) } else { None };
         s
     }
 
     pub fn schedules(&self, employee_id: &str) -> Result<Vec<Schedule>> {
-        let hours = self.settings()?.watch.hours;
-        Ok(self.db().schedules(employee_id)?.into_iter().map(|s| Self::with_next_fire(s, &hours)).collect())
+        let settings = self.settings()?;
+        Ok(self.db().schedules(employee_id)?.into_iter().map(|s| Self::with_next_fire(s, &settings)).collect())
     }
 
     pub fn save_schedule(&self, d: ScheduleDraft) -> Result<Schedule> {
@@ -61,7 +61,7 @@ impl Office {
             s
         };
         self.sink().org_changed();
-        Ok(Self::with_next_fire(s, &self.settings()?.watch.hours))
+        Ok(Self::with_next_fire(s, &self.settings()?))
     }
 
     pub fn delete_schedule(&self, id: &str) -> Result<()> {
@@ -127,7 +127,7 @@ impl Office {
     }
 
     pub fn cron_preview(&self, cron: &str) -> CronPreview {
-        schedule::preview(cron, now(), &Local)
+        schedule::preview(cron, now(), &self.settings().map(|s| s.zone()).unwrap_or_default())
     }
 
     /// One scheduler pass at `now`: cards you said Later to whose day has come (paused or not: no run starts for
@@ -143,16 +143,17 @@ impl Office {
             if settings.paused {
                 return Ok(());
             }
+            let tz = settings.zone();
             let mut created = vec![];
             for (s, last) in db.all_schedules()? {
                 if !s.enabled {
                     continue;
                 }
                 let Ok(cron) = schedule::parse(&s.cron) else { continue };
-                let Some(slot) = schedule::due_slot(&cron, last, now, &Local) else { continue };
+                let Some(slot) = schedule::due_slot(&cron, last, now, &tz) else { continue };
                 db.set_last_slot(&s.id, slot)?;
                 // Kept to business hours: a slot outside them is skipped, never caught up later.
-                if s.active_hours && !watch::in_hours(slot, &settings.watch.hours, &Local) {
+                if s.active_hours && !watch::in_hours(slot, &settings.watch.hours, &tz) {
                     continue;
                 }
                 if db.schedule_has_queued_run(&s.id)? {
@@ -186,7 +187,7 @@ impl Office {
                     busy.insert(id.clone());
                 }
             }
-            for run in due_check_runs(checks, &busy, &departed, &ceo_of(&db)?, now) {
+            for run in due_check_runs(checks, &busy, &departed, &ceo_of(&db)?, now, &tz) {
                 let (run, session) = match run.kind.check_id().and_then(|id| into.get(id)) {
                     Some(t) => {
                         let (latest, resumes) = Self::next_turn(&db, t)?;
@@ -256,16 +257,32 @@ impl Office {
         if what.is_empty() || how.is_empty() {
             return Err(AppError::invalid("what and how are both required: what you will find out, and where or how you will look"));
         }
-        let days = args.get("inDays").and_then(|v| v.as_f64()).unwrap_or(7.0);
-        if !(0.0..=180.0).contains(&days) {
-            return Err(AppError::invalid("inDays must be between 0 and 180"));
-        }
-        let minutes = (days * 24.0 * 60.0) as i64;
-        let raised = minutes < MIN_CHECK_HOURS * 60;
+        let at = now();
+        let wanted = match (args.get("inDays").and_then(|v| v.as_f64()), text("at")) {
+            (Some(_), exact) if !exact.is_empty() => return Err(AppError::invalid("give inDays or at, not both")),
+            (days, exact) if days.is_none() && !exact.is_empty() => {
+                let due = exact_time(&exact, &self.settings()?.zone())?;
+                if due <= at {
+                    return Err(AppError::invalid(format!("{exact} has already passed in the office's time zone")));
+                }
+                if due > at + chrono::Duration::days(180) {
+                    return Err(AppError::invalid("at must be within 180 days"));
+                }
+                due
+            }
+            (days, _) => {
+                let days = days.unwrap_or(7.0);
+                if !(0.0..=180.0).contains(&days) {
+                    return Err(AppError::invalid("inDays must be between 0 and 180"));
+                }
+                at + chrono::Duration::minutes((days * 24.0 * 60.0) as i64)
+            }
+        };
+        let soonest = at + chrono::Duration::hours(MIN_CHECK_HOURS);
+        let raised = wanted < soonest;
         let (c, moved) = {
             let db = self.db();
-            let at = now();
-            let due_at = at + chrono::Duration::minutes(minutes.max(MIN_CHECK_HOURS * 60));
+            let due_at = wanted.max(soonest);
             let open = db.checks(&caller.id, Some(CheckState::Open))?;
             // The check this run is doing closes with check_done, so setting it again is a new check.
             let doing = db.run(run_id)?.and_then(|r| r.run.check_id().map(String::from));
@@ -357,7 +374,7 @@ impl Office {
             Err(GhError::Missing) => return Err(cannot("is not installed on this computer")),
             Err(GhError::SignedOut) => return Err(cannot("is installed but not signed in to GitHub")),
             Err(GhError::Failed(said)) => return Err(AppError::invalid(format!("gh could not read {}: {said}. No watch was set.", pr.name()))),
-            Ok(Some(end)) => return Ok(json!({ "note": format!("{} No watch was set: carry on with the work that waited on it now.", pr_ended(&pr, &end)) })),
+            Ok(Some(end)) => return Ok(json!({ "note": format!("{} No watch was set: carry on with the work that waited on it now.", pr_ended(&pr, &end, &self.settings()?.zone())) })),
             Ok(None) => {}
         }
         let c = {
@@ -424,7 +441,7 @@ impl Office {
         }
         let Some(watch) = c.pr.as_mut().filter(|p| p.ended.is_none()) else { return Ok(false) };
         let Some(pr) = PrLink::parse(&watch.url) else { return Ok(false) };
-        c.what = pr_ended(&pr, &end);
+        c.what = pr_ended(&pr, &end, &db.settings()?.unwrap_or_default().zone());
         c.how = format!("OmegaStar saw it on {} with the GitHub CLI. Carry on with the work that waited on it.", pr.url());
         watch.ended = Some(end);
         c.due_at = at;
@@ -434,8 +451,8 @@ impl Office {
 }
 
 /// The runs for due checks, oldest first: at most one per employee per pass, and none for someone who
-/// has left or already has a check run queued or running (`busy`). Pure.
-fn due_check_runs(mut checks: Vec<Check>, busy: &HashSet<String>, departed: &HashSet<String>, ceo: &str, now: Ts) -> Vec<Run> {
+/// has left or already has a check run queued or running (`busy`). Dates read in the office's zone `tz`. Pure.
+fn due_check_runs(mut checks: Vec<Check>, busy: &HashSet<String>, departed: &HashSet<String>, ceo: &str, now: Ts, tz: &chrono_tz::Tz) -> Vec<Run> {
     checks.sort_by_key(|c| c.due_at);
     let mut taken = HashSet::new();
     checks
@@ -451,7 +468,7 @@ fn due_check_runs(mut checks: Vec<Check>, busy: &HashSet<String>, departed: &Has
                 effort: None,
                 review: false,
             };
-            Run::new(&c.employee_id, kind, check_prompt(&c, ceo), now)
+            Run::new(&c.employee_id, kind, check_prompt(&c, ceo, tz), now)
         })
         .collect()
 }
@@ -474,13 +491,33 @@ fn watches(c: &Check, pr: &PrLink, at: Ts) -> bool {
     c.due_at > at && c.pr.as_ref().is_some_and(|p| p.ended.is_none() && p.url.eq_ignore_ascii_case(&pr.url()))
 }
 
-/// Which pull request it was, how it ended and when, in a sentence. Pure.
-fn pr_ended(pr: &PrLink, end: &PrEnd) -> String {
+/// Which pull request it was, how it ended and when on the office's clock (`tz`), in a sentence. Pure.
+fn pr_ended(pr: &PrLink, end: &PrEnd, tz: &chrono_tz::Tz) -> String {
     let how = match end.state {
         PrState::Closed => "closed without merging",
         PrState::Merged => "merged",
     };
-    format!("Pull request {} was {how} on {}.", pr.name(), end.at.with_timezone(&Local).format("%A %-d %B at %-I:%M %P"))
+    format!("Pull request {} was {how} on {}.", pr.name(), end.at.with_timezone(tz).format("%A %-d %B at %-I:%M %P"))
+}
+
+/// The instant `text` names: a date and time like `2026-12-04 09:00` read in the office's zone `tz` (a `T` between
+/// them, and seconds, are read too), or a full timestamp with its own offset. A time the clocks skip for daylight
+/// saving is refused; one they pass twice is the first of the two. Pure.
+fn exact_time(text: &str, tz: &chrono_tz::Tz) -> Result<Ts> {
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(text) {
+        return Ok(t.with_timezone(&Utc));
+    }
+    let local = ["%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"]
+        .iter()
+        .find_map(|f| chrono::NaiveDateTime::parse_from_str(text, f).ok())
+        .ok_or_else(|| AppError::invalid(format!("at must be a date and time like 2026-12-04 09:00, not {text}")))?;
+    match local.and_local_timezone(*tz) {
+        chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => Ok(t.with_timezone(&Utc)),
+        chrono::LocalResult::None => Err(AppError::invalid(format!(
+            "{text} does not happen in {}: the clocks skip that hour for daylight saving, so pick a time outside it",
+            tz.name()
+        ))),
+    }
 }
 
 /// Two checks are about the same thing when their `what` reads the same, whatever the case and spacing. Pure.
@@ -506,20 +543,21 @@ fn more_than_hourly<Tz: chrono::TimeZone>(cron: &str, after: Ts, tz: &Tz) -> boo
     next.windows(2).any(|w| w[1] - w[0] < chrono::Duration::hours(1))
 }
 
-/// What the schedule tool adds for a routine that runs more often than hourly on a model heavier than Haiku.
-pub(super) fn light_model_tip(s: &Schedule) -> Option<&'static str> {
+/// What the schedule tool adds for a routine that runs more often than hourly on a model heavier than Haiku,
+/// its slots counted in `tz`.
+pub(super) fn light_model_tip(s: &Schedule, tz: &chrono_tz::Tz) -> Option<&'static str> {
     let light = s.model.as_deref().is_some_and(|m| m.to_ascii_lowercase().contains("haiku"));
-    (!light && more_than_hourly(&s.cron, now(), &Local)).then_some(LIGHT_MODEL_TIP)
+    (!light && more_than_hourly(&s.cron, now(), tz)).then_some(LIGHT_MODEL_TIP)
 }
 
-/// The instruction of a due check's run.
-fn check_prompt(c: &Check, ceo: &str) -> String {
+/// The instruction of a due check's run, its date read in the office's zone `tz`.
+fn check_prompt(c: &Check, ceo: &str, tz: &chrono_tz::Tz) -> String {
     format!(
         "Your check is due (check id `{}`, set {}): {}\nHow: {}\n\nDo it now. Close it with check_done and what you found, and write the finding \
 where it belongs. Then act on it within your remit: fix it, hand it to whoever owns it, or put a card to {ceo} with notify if only they \
 can decide. If it cannot be settled yet, close it saying why and set a new check_later for the day it can.",
         c.id,
-        c.created_at.with_timezone(&Local).format("%Y-%m-%d"),
+        c.created_at.with_timezone(tz).format("%Y-%m-%d"),
         c.what,
         c.how
     )
@@ -576,10 +614,11 @@ fn slot_prompt(db: &Store, s: &Schedule, e: &Employee, slot: Ts) -> Result<Strin
 
 /// What OmegaStar counted for `e`'s weekly review since `since`: their routines, open checks, cards still
 /// waiting on `ceo`, and the rules their runs wrote with nobody watching. A section with nothing in it is
-/// left out, and with nothing at all the brief is empty.
+/// left out, and with nothing at all the brief is empty. Days read in the office's zone.
 fn review_brief(db: &Store, e: &Employee, ceo: &str, since: Ts) -> Result<String> {
     let at = now();
-    let day = |t: Ts| t.with_timezone(&Local).format("%A %-d %B").to_string();
+    let tz = db.settings()?.unwrap_or_default().zone();
+    let day = |t: Ts| t.with_timezone(&tz).format("%A %-d %B").to_string();
     let ago = |t: Ts| match (at - t).num_days() {
         n if n <= 0 => "today".to_string(),
         1 => "1 day ago".to_string(),
@@ -634,7 +673,7 @@ Usage is what the runs cost at API list price.",
     for (rev, run) in db.unattended_revisions(&e.id, since)? {
         let Some(after) = rev.after.as_deref().filter(|_| rev.change.file.ends_with(".md")) else { continue };
         for line in added_rule_lines(rev.before.as_deref().unwrap_or(""), after) {
-            let when = rev.at.with_timezone(&Local).format("%A");
+            let when = rev.at.with_timezone(&tz).format("%A");
             rules.push(format!("- `{}` {}: \"{}\" ({}, {when})", rev.change.skill, rev.change.file, quote(&line), threads::report_label(&run.kind)));
         }
     }
@@ -714,7 +753,7 @@ mod tests {
         let older = check("ada", "Did the older fix hold", t - day * 2);
         let bo = check("bo", "Did signups move", t - day);
         let none = HashSet::new();
-        let runs = due_check_runs(vec![newer, older.clone(), bo.clone()], &none, &none, "Pat", t);
+        let runs = due_check_runs(vec![newer, older.clone(), bo.clone()], &none, &none, "Pat", t, &chrono_tz::UTC);
         let got: Vec<(&str, Option<&str>)> = runs.iter().map(|r| (r.employee_id.as_str(), r.kind.check_id())).collect();
         assert_eq!(got, vec![("ada", Some(older.id.as_str())), ("bo", Some(bo.id.as_str()))]);
         match &runs[0].kind {
@@ -728,7 +767,7 @@ mod tests {
 
         let ada: HashSet<String> = ["ada".to_string()].into();
         let bo_only = |busy: &HashSet<String>, departed: &HashSet<String>| -> Vec<String> {
-            due_check_runs(vec![older.clone(), bo.clone()], busy, departed, "Pat", t).into_iter().map(|r| r.employee_id).collect()
+            due_check_runs(vec![older.clone(), bo.clone()], busy, departed, "Pat", t, &chrono_tz::UTC).into_iter().map(|r| r.employee_id).collect()
         };
         assert_eq!(bo_only(&ada, &none), vec!["bo"]);
         assert_eq!(bo_only(&none, &ada), vec!["bo"]);
@@ -739,7 +778,7 @@ mod tests {
         let sweep = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Inbox sweep".into(), quiet: true, model: None, effort: None, review: false };
         let report = Run::new("ada", sweep, "Sweep.".into(), now() - chrono::Duration::days(2));
         let c = check("ada", "Did the fix hold", now() - chrono::Duration::hours(1));
-        let run = due_check_runs(vec![c.clone()], &HashSet::new(), &HashSet::new(), "Pat", now()).remove(0);
+        let run = due_check_runs(vec![c.clone()], &HashSet::new(), &HashSet::new(), "Pat", now(), &chrono_tz::UTC).remove(0);
         let turn = into_turn(run.clone(), &Thread::new(report.clone(), vec![]));
         assert_eq!(turn.kind, RunKind::Reply { to_run_id: report.id.clone(), label: "Inbox sweep".into(), task: false, card: false });
         assert_eq!((&turn.id, &turn.prompt, turn.omega_wrote, turn.check_id()), (&run.id, &run.prompt, true, Some(c.id.as_str())));
@@ -751,7 +790,7 @@ mod tests {
     #[test]
     fn a_check_label_is_one_short_line() {
         let long = format!("Did the fix\nhold {}", "and more ".repeat(20));
-        let runs = due_check_runs(vec![check("ada", &long, now())], &HashSet::new(), &HashSet::new(), "Pat", now());
+        let runs = due_check_runs(vec![check("ada", &long, now())], &HashSet::new(), &HashSet::new(), "Pat", now(), &chrono_tz::UTC);
         let RunKind::Scheduled { label, .. } = &runs[0].kind else { panic!() };
         assert!(label.starts_with("Check: Did the fix hold and more"));
         assert!(!label.contains('\n') && label.chars().count() <= "Check: ".len() + 63);
@@ -761,7 +800,7 @@ mod tests {
     fn the_review_instruction_names_the_ceo_without_dashes() {
         let text = review_instruction("Pat");
         assert!(text.contains("Put each decision only Pat can make on a card of its own"));
-        assert!(!text.contains('\u{2014}') && !check_prompt(&check("ada", "x", now()), "Pat").contains('\u{2014}'));
+        assert!(!text.contains('\u{2014}') && !check_prompt(&check("ada", "x", now()), "Pat", &chrono_tz::UTC).contains('\u{2014}'));
     }
 
     #[test]
@@ -837,7 +876,7 @@ mod tests {
         db.insert_revision(&ada.id, &rev).unwrap();
 
         let brief = review_brief(&db, &ada, "Pat", since).unwrap();
-        assert!(brief.starts_with(&format!("## What OmegaStar counted since {}\n\nYour routines:\n", since.with_timezone(&Local).format("%A %-d %B"))));
+        assert!(brief.starts_with(&format!("## What OmegaStar counted since {}\n\nYour routines:\n", since.format("%A %-d %B"))));
         assert!(brief.contains("- Inbox sweep (quiet): 2 runs, 1 did something, 1 reached someone, 0 failed, usage $1.23\n"), "{brief}");
         assert!(
             brief.contains("- Daily report: 1 run, each reported to Pat, 0 did something\n\nA run did something when it raised a card, handed work"),
@@ -1049,7 +1088,7 @@ mod tests {
         let first: Check = serde_json::from_value(set("Did the listing go live?", 1.0, "run-1").unwrap()["check"].clone()).unwrap();
 
         // Its own run sets it again for later: that run closes this one with check_done, so it is a new check.
-        let doing = due_check_runs(vec![first.clone()], &HashSet::new(), &HashSet::new(), "Pat", now()).remove(0);
+        let doing = due_check_runs(vec![first.clone()], &HashSet::new(), &HashSet::new(), "Pat", now(), &chrono_tz::UTC).remove(0);
         office.db().insert_run(&doing, &doing.id).unwrap();
         let next: Check = serde_json::from_value(set("Did the listing go live?", 1.0, &doing.id).unwrap()["check"].clone()).unwrap();
         assert_ne!(next.id, first.id);
@@ -1136,13 +1175,40 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Sets the office's time zone to `zone` (its schedules count their slots from now after).
+    fn office_in(office: &Office, zone: &str) {
+        office.save_settings(AppSettings { time_zone: Some(zone.into()), ..office.settings().unwrap() }).unwrap();
+    }
+
+    #[tokio::test]
+    async fn changing_the_office_time_zone_fires_no_catch_up_runs() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office_in(&office, "Europe/London");
+        let last: Ts = "2026-11-01T00:00:00Z".parse().unwrap();
+        let s = routine(&ada.id, "0 * * * *");
+        office.db().save_schedule(&s, last).unwrap();
+        let slot = || office.db().schedule(&s.id).unwrap().unwrap().1;
+
+        office_in(&office, "Europe/London");
+        assert_eq!(slot(), last, "saving the same zone moves nothing");
+        office_in(&office, "Australia/Sydney");
+        assert!(now() - slot() < chrono::Duration::minutes(1), "every schedule counts its slots from now");
+        office.tick(now()).unwrap();
+        assert!(office.db().recent_runs(Some(&ada.id), 10).unwrap().is_empty(), "no run for the hours since 1 November");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_schedule_kept_to_business_hours_skips_slots_outside_them() {
         use chrono::TimeZone;
         let ada = employee_named("ada");
         let (office, dir) = office_with(&ada).await;
-        // 9 to 5, Monday to Friday, on this computer's clock. 8 November 2026 is a Sunday.
-        let slot = |day: u32, hour: u32| Local.with_ymd_and_hms(2026, 11, day, hour, 0, 0).unwrap().with_timezone(&Utc);
+        office_in(&office, "Australia/Sydney");
+        // 9 to 5, Monday to Friday, on the office's clock, whatever this computer's says. 8 November 2026 is a Sunday.
+        let slot = |day: u32, hour: u32| chrono_tz::Australia::Sydney.with_ymd_and_hms(2026, 11, day, hour, 0, 0).unwrap().with_timezone(&Utc);
         let tick = |day: u32, hour: u32| office.tick(slot(day, hour) + chrono::Duration::minutes(5)).unwrap();
         let runs = || office.db().recent_runs(Some(&ada.id), 10).unwrap();
         office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
@@ -1156,7 +1222,7 @@ mod tests {
         assert!(runs().is_empty(), "nor at 8 am on Monday");
         tick(9, 10);
         let got = runs();
-        assert_eq!(got.len(), 1, "10 am on Monday runs");
+        assert_eq!(got.len(), 1, "10 am on Monday runs, which is still Sunday night in UTC");
         assert!(matches!(&got[0].kind, RunKind::Scheduled { slot: at, .. } if *at == slot(9, 10)));
 
         office.db().save_schedule(&Schedule { id: "s2".into(), active_hours: false, ..s.clone() }, slot(9, 22)).unwrap();
@@ -1165,6 +1231,106 @@ mod tests {
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_daily_9am_schedule_fires_at_9am_on_the_office_clock() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office_in(&office, "Australia/Sydney");
+        let at = |s: &str| s.parse::<Ts>().unwrap();
+        let runs = || office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
+        let s = routine(&ada.id, "0 9 * * *");
+        office.db().save_schedule(&s, at("2026-11-29T12:00:00Z")).unwrap();
+
+        office.tick(at("2026-11-29T21:59:00Z")).unwrap();
+        assert!(runs().is_empty(), "nothing at 8:59 am in Sydney");
+        office.tick(at("2026-11-29T22:00:00Z")).unwrap();
+        let got = runs();
+        assert_eq!(got.len(), 1, "9 am on 30 November in Sydney runs");
+        assert!(matches!(&got[0].kind, RunKind::Scheduled { slot, .. } if *slot == at("2026-11-29T22:00:00Z")));
+        office.tick(at("2026-11-30T09:00:00Z")).unwrap();
+        assert_eq!(runs().len(), 1, "9 am in London is not a slot");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_check_set_for_an_exact_time_starts_one_run_then_and_never_again() {
+        use chrono::TimeZone;
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office_in(&office, "Australia/Sydney");
+        office.db().set_held_until(Some(now() + chrono::Duration::days(30))).unwrap();
+        office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
+        let day = (now() + chrono::Duration::days(3)).with_timezone(&chrono_tz::Australia::Sydney).date_naive();
+        let due = chrono_tz::Australia::Sydney.from_local_datetime(&day.and_hms_opt(9, 0, 0).unwrap()).unwrap().with_timezone(&Utc);
+        let set = office.check_later_tool("run-1", &ada, &json!({ "what": "Did the supplier order arrive?", "how": "Open the order page", "at": format!("{day} 09:00") })).unwrap();
+        let c: Check = serde_json::from_value(set["check"].clone()).unwrap();
+        assert_eq!(c.due_at, due, "9 am in Sydney");
+        let runs = || office.db().recent_runs(Some(&ada.id), 10).unwrap();
+
+        office.tick(due - chrono::Duration::minutes(1)).unwrap();
+        assert!(runs().is_empty(), "not before its time");
+        office.tick(due).unwrap();
+        let got = runs();
+        assert_eq!(got.len(), 1, "one run at its time");
+        assert!(matches!(&got[0].kind, RunKind::Scheduled { slot, .. } if *slot == due));
+        assert_eq!(got[0].check_id(), Some(c.id.as_str()));
+
+        // The run ends without closing the check: its due date is spent, so no run starts for it again.
+        let mut over = got[0].clone();
+        over.state = RunState::Succeeded;
+        over.ended_at = Some(due);
+        office.db().save_run(&over).unwrap();
+        for later in [1, 24, 24 * 30] {
+            office.tick(due + chrono::Duration::hours(later)).unwrap();
+        }
+        assert_eq!(runs().len(), 1, "it never repeats");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_check_takes_an_exact_time_or_a_number_of_days_but_not_both() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office_in(&office, "Australia/Sydney");
+        let set = |when: Value| {
+            let mut args = json!({ "what": "Did the supplier order arrive?", "how": "Open the order page" });
+            args.as_object_mut().unwrap().extend(when.as_object().unwrap().clone());
+            office.check_later_tool("run-1", &ada, &args)
+        };
+        let error = |args: Value| set(args).unwrap_err().message;
+
+        assert_eq!(error(json!({ "at": "2026-12-04 09:00", "inDays": 2 })), "give inDays or at, not both");
+        assert!(error(json!({ "at": "2020-01-01 09:00" })).contains("has already passed"));
+        assert_eq!(error(json!({ "at": "2099-01-01 09:00" })), "at must be within 180 days");
+        assert!(error(json!({ "at": "next Tuesday" })).contains("like 2026-12-04 09:00"));
+
+        let soon = set(json!({ "at": (now() + chrono::Duration::hours(2)).to_rfc3339() })).unwrap();
+        let c: Check = serde_json::from_value(soon["check"].clone()).unwrap();
+        assert_eq!(c.due_at - c.created_at, chrono::Duration::hours(MIN_CHECK_HOURS), "the same six hours at the soonest");
+        assert!(soon["note"].as_str().unwrap().starts_with("Checks come due at least 6 hours out"));
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_exact_time_reads_in_the_office_zone_around_the_clock_changes() {
+        let sydney = chrono_tz::Australia::Sydney;
+        let at = |s: &str| s.parse::<Ts>().unwrap();
+        assert_eq!(exact_time("2026-12-04 09:00", &sydney).unwrap(), at("2026-12-03T22:00:00Z"));
+        assert_eq!(exact_time("2026-12-04T09:00:00", &sydney).unwrap(), at("2026-12-03T22:00:00Z"));
+        assert_eq!(exact_time("2026-12-04T09:00:00+00:00", &sydney).unwrap(), at("2026-12-04T09:00:00Z"), "its own offset wins");
+        assert_eq!(exact_time("2026-12-04 09:00", &chrono_tz::Europe::London).unwrap(), at("2026-12-04T09:00:00Z"));
+        let skipped = exact_time("2026-10-04 02:30", &sydney).unwrap_err().message;
+        assert!(skipped.contains("does not happen in Australia/Sydney"), "{skipped}");
+        assert_eq!(exact_time("2026-04-05 02:30", &sydney).unwrap(), at("2026-04-04T15:30:00Z"), "the first of the two 2:30s");
     }
 
     #[tokio::test]
@@ -1273,7 +1439,7 @@ mod tests {
         let runs = office.db().active_runs_of(&ada.id).unwrap();
         assert_eq!(runs.len(), 1, "{runs:?}");
         assert_eq!(runs[0].kind.check_id(), Some(watch.id.as_str()));
-        let when = merged_at.with_timezone(&Local).format("%A %-d %B at %-I:%M %P").to_string();
+        let when = merged_at.with_timezone(&office.settings().unwrap().zone()).format("%A %-d %B at %-I:%M %P").to_string();
         assert!(runs[0].prompt.contains(&format!("Pull request acme/shop#12 was merged on {when}.")), "{}", runs[0].prompt);
         assert!(runs[0].prompt.contains(PR), "{}", runs[0].prompt);
 
@@ -1350,7 +1516,7 @@ mod tests {
         for (cron, frequent) in [("*/30 * * * *", true), ("*/30 9-17 * * 1-5", true), ("0 * * * *", false), ("0 9,10 * * *", false), ("0 9 * * 1-5", false), ("now and then", false)] {
             assert_eq!(more_than_hourly(cron, friday_evening, &Utc), frequent, "{cron}");
         }
-        let on = |cron: &str, model: Option<&str>| light_model_tip(&Schedule { model: model.map(String::from), ..routine("ada", cron) });
+        let on = |cron: &str, model: Option<&str>| light_model_tip(&Schedule { model: model.map(String::from), ..routine("ada", cron) }, &chrono_tz::UTC);
         assert_eq!(on("*/15 * * * *", None), Some(LIGHT_MODEL_TIP));
         assert_eq!(on("*/15 * * * *", Some("sonnet")), Some(LIGHT_MODEL_TIP));
         assert_eq!(on("*/15 * * * *", Some("haiku")), None);

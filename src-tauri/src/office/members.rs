@@ -62,10 +62,11 @@ impl Office {
             Presence::Idle
         };
         // Nothing runs while schedules are paused, checks included. A routine kept to business hours runs inside them.
-        let hours = db.settings()?.unwrap_or_default().watch.hours;
+        let settings = db.settings()?.unwrap_or_default();
+        let (tz, hours) = (settings.zone(), settings.watch.hours);
         let routines = if paused { vec![] } else { db.schedules(&e.id)? };
         let slots: Vec<Dated> =
-            routines.iter().filter(|s| s.enabled).filter_map(|s| Some(Dated { at: schedules::next_slot(s, &hours, now, &Local)?, text: s.label.clone() })).collect();
+            routines.iter().filter(|s| s.enabled).filter_map(|s| Some(Dated { at: schedules::next_slot(s, &hours, now, &tz)?, text: s.label.clone() })).collect();
         let next_fire = slots.iter().map(|d| d.at).min();
         let check = if paused { None } else { db.checks(&e.id, Some(CheckState::Open))?.into_iter().next() };
         let check = check.map(|c| Dated { text: format!("Check: {}", claude::clip(&claude::one_line(&c.what), 60)), at: c.due_at });
@@ -593,8 +594,8 @@ mod tests {
         let ada = employee_named("Ada");
         db.save_employee(&ada).unwrap();
         use chrono::TimeZone;
-        // On this computer's clock, away from Monday's weekly review. 4 November 2026 is a Wednesday.
-        let t = Local.with_ymd_and_hms(2026, 11, 4, 10, 15, 0).unwrap().with_timezone(&Utc);
+        // On the office's clock (UTC until set), away from Monday's weekly review. 4 November 2026 is a Wednesday.
+        let t = Utc.with_ymd_and_hms(2026, 11, 4, 10, 15, 0).unwrap();
         assert_eq!(Office::presence(&db, &ada, t, false).unwrap().status, EmployeeStatus::default());
 
         let schedule = |id: &str, label: &str, cron: &str, review: bool| Schedule {
@@ -627,7 +628,7 @@ mod tests {
         assert!(db.insert_run(&report, &report.id).unwrap());
 
         let v = Office::presence(&db, &ada, t, false).unwrap();
-        let hour = schedules::next_slot(&schedule("s1", "Inbox sweep", "0 * * * *", false), &BusinessHours::default(), t, &Local).unwrap();
+        let hour = schedules::next_slot(&schedule("s1", "Inbox sweep", "0 * * * *", false), &BusinessHours::default(), t, &Utc).unwrap();
         assert_eq!(v.status.number.as_deref(), Some("Signups 42 (+3)"));
         assert_eq!(v.status.last_report, Some(Dated { text: "Paused both campaigns.".into(), at: t - chrono::Duration::hours(1) }));
         assert_eq!((v.next_fire, v.status.next), (Some(hour), Some(Dated { text: "Inbox sweep".into(), at: hour })), "the next whole hour");

@@ -499,6 +499,7 @@ impl Office {
             watched,
             resume,
             session,
+            zone: settings.as_ref().map(|s| s.zone()).unwrap_or_default(),
         })
     }
 
