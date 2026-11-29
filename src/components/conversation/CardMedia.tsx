@@ -105,8 +105,9 @@ export function CardMedia({ runId, index, slot, path, label }: {
       {open && src ? (
         <Overlay label={name} onClose={close}>
           <div className="lightbox card-media-sheet">
+            {/* The Linux app's default buffering hands a large file back damaged, so there it loads as the card's player does. */}
             <video
-              ref={sheet} className="lightbox-img card-media-full" src={src} controls playsInline aria-label={name} onPlay={playFresh}
+              ref={sheet} className="lightbox-img card-media-full" src={src} controls preload={FROM_MEMORY ? "metadata" : undefined} playsInline aria-label={name} onPlay={playFresh}
               onLoadedMetadata={(e) => { e.currentTarget.currentTime = open.at; if (open.playing) void e.currentTarget.play().catch(() => {}); }}
             />
             <div className="lightbox-bar">
