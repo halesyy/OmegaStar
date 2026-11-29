@@ -313,6 +313,11 @@ pub async fn answer_card(office: O<'_>, run_id: String, card: usize, answer: Car
 }
 
 #[tauri::command]
+pub async fn ask_about_cards(office: O<'_>, run_id: String, text: String) -> Result<Run> {
+    office.ask_about_cards(&run_id, &text)
+}
+
+#[tauri::command]
 pub async fn card_file(office: O<'_>, run_id: String, card: usize) -> Result<String> {
     office.card_file(&run_id, card)
 }
