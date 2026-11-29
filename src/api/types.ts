@@ -236,7 +236,7 @@ export type Run = {
   title: string | null;        // a thread's first run: the name the employee gave the thread with name_thread
   repliedAt: string | null;    // when you last replied to this report
   steered: boolean;            // you wrote into it while it worked, so its report waits for you in the Inbox
-  aboutCard?: boolean;         // a question you asked from a card: it does not make the thread a conversation you are in
+  aboutCard?: boolean;         // a question you asked about a run's cards: it does not make the thread a conversation you are in
   deliveredAt: string | null;  // asked and delegated runs: when the answer or report reached whoever handed it over
   check: string | null;        // a due check that came back into the conversation it was set in: the check's id
   allowOnce: string[];         // rules you granted this run only ("Allow once", which retries)
@@ -486,6 +486,9 @@ export type Commands = {
   /** Your answer on a run's card (`card`: its index in `cards`). It goes to every run asking the same thing. Returns the replies it started.
    *  A question (`ask`) answers nothing: it returns the one reply that carries it. */
   answer_card: { args: { runId: string; card: number; answer: CardReply }; ret: Run[] };
+  /** Your words about every card of a run still asking for your answer, a question or more to go on. Like a question about one card it
+   *  answers nothing and every card stays open. Returns the reply that carries it. */
+  ask_about_cards: { args: { runId: string; text: string }; ret: Run };
   /** The text of the file a run's card shows (`card`: its index in `cards`), as it is now. `slot`: which of its files
    *  (`file`, `files/<n>` or `item/<n>`); `file` when not given. */
   card_file: { args: { runId: string; card: number; slot?: string }; ret: string };

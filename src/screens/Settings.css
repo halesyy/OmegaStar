@@ -2,14 +2,12 @@
    once and its own row says how it went. On wide windows the section names sit beside the page. */
 
 /* ------------------------------------------------ the page: the column (and the section list, from 1280px) as one
-   block, centred in the work surface, with the page's title on the column's left edge. At the smallest window the
-   column fills it to a 24px gutter on both sides. */
+   block, centred in the work surface. At the smallest window the column fills it to a 24px gutter on both sides. */
 .pagecol.set-col { --set-col: 872px; --set-index: 168px; --set-gap: var(--sp-8); --set-block: var(--set-col); }
-.pagecol.set-col > .pagehead,
 .pagecol.set-col .pagecol-inner { width: min(100%, calc(var(--set-block) + 48px)); margin-inline: auto; }
 
-/* The first section sits 24px under the page header (the column's own 4px plus 20), so it clears the header's fade
-   and lines up with the section list beside it. Loading and the error state keep the same top. */
+/* The first section sits 24px under the window's top edge (the column's own 4px plus 20), level with the section
+   list beside it. Loading and the error state keep the same top. */
 .set-page { display: grid; grid-template-columns: minmax(0, 1fr); padding-top: 20px; animation: m-fade-in var(--d-fade) linear both; }
 .set-state { max-width: var(--set-col); padding-top: 20px; }
 .set-main { display: flex; flex-direction: column; gap: var(--sp-8); min-width: 0; }
@@ -168,5 +166,3 @@
 .set-words > .set-sk-line:nth-child(2) { margin-top: 2px; }
 .set-sk-index { display: flex; align-items: center; height: 28px; }
 
-/* Read aloud, not shown. */
-.set-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

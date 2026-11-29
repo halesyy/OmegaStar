@@ -155,7 +155,7 @@ export function SettingsScreen() {
             </Group>
           </div>
           <SectionIndex host={page} />
-          <p className="set-sr" aria-live="polite">{saves.said}</p>
+          <p className="sr-only" aria-live="polite">{saves.said}</p>
         </div>
       </SaveRows.Provider>
     );

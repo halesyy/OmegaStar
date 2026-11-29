@@ -22,13 +22,11 @@ import { toItem, useStatuses, type Item } from "../components/conversation/useSt
 import { DetailBody, InboxRow, RowSkeleton, rowView, rowWord, WORDS, type DetailContext, type ItemActions, type Row, type RowContext, type Word } from "./InboxItem";
 import "./Inbox.css";
 
-/** What the view menu calls each view. Snoozed is Later, as the button that puts things there. */
-const VIEWS: { id: InboxView; label: string }[] = [
-  { id: "inbox", label: "Inbox" },
-  { id: "snoozed", label: "Later" },
-  { id: "archive", label: "Archive" },
-];
-/** One line under the head of each view but the Inbox, where its filters would be. */
+/** What each view is called. Snoozed is Later, as the button that puts things there. */
+const VIEW_LABEL: Record<InboxView, string> = { inbox: "Inbox", snoozed: "Later", archive: "Archive" };
+/** The two views beside the Inbox, each with the icon its button in the list's bar wears. */
+const SIDE_VIEWS = [{ id: "snoozed", icon: "clock" }, { id: "archive", icon: "archive" }] as const;
+/** One line under the bar of each view but the Inbox, on what it holds. */
 const NOTES: Record<Exclude<InboxView, "inbox">, string> = {
   snoozed: "Each comes back at the time you picked, unless parked.",
   archive: "What needed nothing from you.",
@@ -448,9 +446,10 @@ export function InboxScreen() {
           break;
         }
         case "r": {
-          const reply = q("[data-card-reply]") ?? q(".d-thread textarea");
+          const reply = q("[data-card-reply]") ?? q("[data-entry-reply]:not(:disabled)") ?? q(".d-thread textarea");
           if (!reply) return;
-          reply.focus();
+          if (reply.matches("[data-entry-reply]")) reply.click();
+          else reply.focus();
           break;
         }
         case "e": {
@@ -489,16 +488,21 @@ export function InboxScreen() {
   const emptied = !!activeFilter && listed?.length === 0 && inboxCount > 0;
   const snoozedNext = snoozedDecisions?.find((d) => d.item.status.snoozedUntil) ?? null;
   const viewCount = viewRows?.length ?? 0;
-  const viewTitle = VIEWS.find((v) => v.id === view)!.label;
-  // Each view with how many it holds; the Archive's once it has been read.
-  const counts_: Record<InboxView, number | null> = {
-    inbox: inboxRows ? inboxCount : null,
-    snoozed: laterRows?.length ?? null,
-    archive: archive.data?.length ?? null,
-  };
-  const viewItems: ViewItem[] = VIEWS.map((v) => ({ label: v.label, count: counts_[v.id], current: v.id === view, onSelect: () => pickView(v.id) }));
+  const viewTitle = VIEW_LABEL[view];
+  // The list's bar: the Inbox's filters (left out when it has nothing to filter), or the other view's name and how
+  // many it holds, since nothing else on the page says which one is open. The switch to Later and the Archive ends it.
+  const bar = (filters: boolean) => (
+    <header className="ilist-bar">
+      {view === "inbox" ? (
+        <><h1 className="sr-only">{viewTitle}</h1>{filters ? <Chips counts={counts} total={inboxCount} active={activeFilter} onPick={setFilter} loading={!inboxRows} /> : null}</>
+      ) : (
+        <h1 className="ilist-name">{viewTitle}{viewCount ? <span className="ilist-n num"><Roll value={viewCount} /></span> : null}</h1>
+      )}
+      <ViewSwitch view={view} counts={{ snoozed: laterRows?.length ?? null, archive: archive.data?.length ?? null }} onPick={pickView} />
+    </header>
+  );
 
-  // Nothing to list: one pane, its title, and a card saying what this is for and one way on. A filter you emptied
+  // Nothing to list: one pane, its bar, and a card saying what this is for and one way on. A filter you emptied
   // keeps its chips.
   if (!loading && (loadError || (listed && listed.length === 0))) {
     let card: ReactNode;
@@ -521,10 +525,7 @@ export function InboxScreen() {
     }
     return (
       <div className="ibx-one">
-        <header className="ilist-head ibx-one-head">
-          <TitleMenu title={viewTitle} count={emptied ? inboxCount : loadError ? null : 0} items={viewItems} />
-        </header>
-        {emptied ? <Chips counts={counts} total={inboxCount} active={activeFilter} onPick={setFilter} loading={false} /> : null}
+        {bar(emptied)}
         <div className="ibx-one-body">{card}</div>
       </div>
     );
@@ -533,14 +534,8 @@ export function InboxScreen() {
   return (
     <div className="ibx">
       <section className="ilist" aria-label={viewTitle}>
-        <header className="ilist-head">
-          <TitleMenu title={viewTitle} count={viewRows ? viewCount : null} items={viewItems} />
-        </header>
-        {view === "inbox" ? (
-          <Chips counts={counts} total={inboxCount} active={activeFilter} onPick={setFilter} loading={!inboxRows} />
-        ) : (
-          <p className="ilist-note">{NOTES[view]}</p>
-        )}
+        {bar(true)}
+        {view === "inbox" ? null : <p className="ilist-note">{NOTES[view]}</p>}
         {loading ? (
           <div className="irows" aria-hidden>{[64, 78, 56, 70, 60, 74, 52, 66, 72].map((w, i) => <RowSkeleton key={i} w={w} />)}</div>
         ) : listed ? (
@@ -599,7 +594,7 @@ export function InboxScreen() {
             </div>
           </>
         ) : <DetailSkeleton />}
-        <p className="ibx-sr" aria-live="polite">{current?.phase === "in" && shownRow ? `Next: ${rowView(shownRow, { employees, people }).title}` : ""}</p>
+        <p className="sr-only" aria-live="polite">{current?.phase === "in" && shownRow ? `Next: ${rowView(shownRow, { employees, people }).title}` : ""}</p>
       </section>
     </div>
   );
@@ -872,32 +867,23 @@ function Chips({ counts, total, active, onPick, loading }: { counts: Map<Word, n
   );
 }
 
-type ViewItem = { label: string; count: number | null; current: boolean; onSelect: () => void };
-
-/** The list's title, which is also the switch between views: the view's name and how many it holds. */
-function TitleMenu({ title, count, items }: { title: string; count: number | null; items: ViewItem[] }) {
-  const anchor = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+/** The way to Later and the Archive, at the end of the list's bar. The open one stays lit, and pressing it again goes
+ *  back to the Inbox. Each says how many it holds, the Archive's once it has been read. */
+function ViewSwitch({ view, counts, onPick }: { view: InboxView; counts: Record<Exclude<InboxView, "inbox">, number | null>; onPick: (v: InboxView) => void }) {
   return (
-    <>
-      <h1 className="ilist-h1">
-        <button ref={anchor} type="button" className="ilist-title ilist-switch" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-          {title}{count ? <span className="ilist-n num"><Roll value={count} /></span> : null}
-          <Icon name="chevronDown" size={16} className="ilist-chev" />
-        </button>
-      </h1>
-      <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} width={200} align="start">
-        <div className="menu" role="menu" aria-label="Show">
-          {items.map((it) => (
-            <button key={it.label} type="button" role="menuitemradio" aria-checked={it.current} className="menu-item ilist-menu-item" onClick={() => { setOpen(false); it.onSelect(); }}>
-              <span className="ilist-menu-check">{it.current ? <Icon name="check" size={13} /> : null}</span>
-              <span className="grow">{it.label}</span>
-              {it.count !== null ? <span className="faint num">{it.count}</span> : null}
-            </button>
-          ))}
-        </div>
-      </Popover>
-    </>
+    <div className="ilist-views" role="group" aria-label="Show">
+      {SIDE_VIEWS.map((v) => {
+        const label = VIEW_LABEL[v.id];
+        return (
+          <button
+            key={v.id} type="button" className="btn btn-ghost btn-icon" aria-pressed={view === v.id} aria-label={label}
+            data-tip={counts[v.id] ? `${label} · ${counts[v.id]}` : label} onClick={() => onPick(view === v.id ? "inbox" : v.id)}
+          >
+            <Icon name={v.icon} size={15} />
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

@@ -312,6 +312,11 @@ pub async fn answer_card(office: O<'_>, run_id: String, card: usize, answer: Car
     office.answer_card(&run_id, card, answer)
 }
 
+#[tauri::command]
+pub async fn ask_about_cards(office: O<'_>, run_id: String, text: String) -> Result<Run> {
+    office.ask_about_cards(&run_id, &text)
+}
+
 /// The text of a card's file as it is now: its one file, or with `slot` one it compares or a list item's
 /// (`Card::file_at`).
 #[tauri::command]

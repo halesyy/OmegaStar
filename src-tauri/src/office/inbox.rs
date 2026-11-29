@@ -8,7 +8,7 @@ use crate::threads::View;
 const ARCHIVE_ROWS: u32 = 200;
 
 /// Who wrote a reply: you, or OmegaStar from something you did in the app (an approval, or your answer
-/// on a card). `Question` is you too, asking about a card (`Run::about_card`).
+/// on a card). `Question` is you too, asking about a run's cards (`Run::about_card`).
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ReplyBy {
     Ceo,
@@ -490,8 +490,7 @@ impl Office {
 
     /// Your question about card `index` of a run, sent now as your reply in its thread. The card stays open, and the
     /// answers its run holds back stay held for it. The question leaves the thread as it was (`Run::about_card`), so a
-    /// later tap still files it. Returns the reply. The Inbox reads your words back out of its prompt to show them
-    /// under the card (`askedText` in `src/lib/threads.ts`), so the line before them changes there too.
+    /// later tap still files it. Returns the reply.
     fn ask_about_card(&self, run_id: &str, index: usize, text: &str) -> Result<Run> {
         let text = text.trim();
         if text.is_empty() {
@@ -501,8 +500,23 @@ impl Office {
         if !card.waiting() {
             return Err(AppError::conflict("That card was already answered."));
         }
-        let said = format!("About your card \"{}\", which stays open until I answer it:\n\n{text}", claude::clip(&card.message, 300));
-        self.reply_with(run_id, &said, false, vec![], vec![], ReplyBy::Question)
+        self.reply_with(run_id, &asked_about(std::slice::from_ref(&card), text), false, vec![], vec![], ReplyBy::Question)
+    }
+
+    /// Your words about every card of a run still asking for your answer, sent now as your reply in its thread: a
+    /// question, or more for it to go on. Like a question about one card (`ask_about_card`), it answers nothing: every
+    /// card stays open and the answers the run holds back stay held. News and a card you put off are not asking now, so
+    /// they are not named. Returns the reply.
+    pub fn ask_about_cards(&self, run_id: &str, text: &str) -> Result<Run> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AppError::invalid("Type your question first."));
+        }
+        let cards: Vec<Card> = self.run(run_id)?.cards.into_iter().filter(Card::is_open).collect();
+        if cards.is_empty() {
+            return Err(AppError::conflict("Those cards were already answered."));
+        }
+        self.reply_with(run_id, &asked_about(&cards, text), false, vec![], vec![], ReplyBy::Question)
     }
 
     /// Sends each run what it no longer holds back (`said`: its answers, each under its own card, from `take_held`)
@@ -793,6 +807,19 @@ fn card_reply_text(card: &Card, answer: &CardAnswer) -> String {
 
 /// What follows your own words on a card: they closed it, so a decision still needed is asked again.
 const TYPED_CLOSES: &str = "This answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again.";
+
+/// Your question about `cards` (one or more of a run's), as its run reads it: a line naming each card and saying it
+/// stays open, then your words. The Inbox reads your words back out after that line to show them under the cards
+/// (`askedText` in `src/lib/threads.ts`), so the line's end changes there too.
+fn asked_about(cards: &[Card], text: &str) -> String {
+    let mut named: Vec<String> = cards.iter().map(|c| format!("\"{}\"", claude::clip(&c.message, 300))).collect();
+    let last = named.pop().unwrap_or_default();
+    if named.is_empty() {
+        format!("About your card {last}, which stays open until I answer it:\n\n{text}")
+    } else {
+        format!("About your cards {} and {last}, which stay open until I answer them:\n\n{text}", named.join(", "))
+    }
+}
 
 /// A run by id while walking threads. A store error is logged and the run treated as missing, since
 /// the thread walkers take a plain lookup.
@@ -1689,6 +1716,45 @@ mod tests {
         assert!(!yours(&office.thread(&report.id).unwrap()), "a question about the card is no conversation you are in");
         office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).unwrap();
         assert!(office.db().run(&report.id).unwrap().unwrap().run.archived_at.is_some(), "the tap files it, as it would without the question");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn words_about_all_a_runs_cards_go_now_and_answer_none() {
+        let dir = temp_dir("cards-ask");
+        let e = employee_named("Cy");
+        let mut report = two_cards(&e);
+        report.needs_you.push("Pause the ads?".into());
+        report.cards.push(Card::new("Pause the ads?", None, Some("ask:ads".into()), CardAsk::Choices { choices: vec!["Pause".into(), "Keep".into()], recommended: 0 }));
+        report.cards.push(Card::new("The sale is live.", None, Some("ask:sale".into()), CardAsk::News));
+        let mut one = carded(&e);
+        one.cards[0].key = None;
+        let office = held_office(&dir, &e, &[&report, &one]).await;
+        office.answer_card(&report.id, 2, CardReply::Choice { index: 0 }).unwrap();
+        assert_eq!(office.ask_about_cards(&report.id, " ").unwrap_err().message, "Type your question first.");
+        let asked = office.ask_about_cards(&report.id, "Which matters more?").unwrap();
+        assert_eq!(asked.kind, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false });
+        assert!(!asked.omega_wrote, "your own words");
+        assert!(asked.about_card, "about the cards, so it leaves the thread as it was");
+        let both = "About your cards \"Boost the post?\" and \"Post the recap?\", which stay open until I answer them:\n\nWhich matters more?";
+        assert!(asked.prompt.ends_with(both), "{}", asked.prompt);
+        let s = office.db().run(&report.id).unwrap().unwrap().run;
+        assert!(s.cards[0].is_open() && s.cards[1].is_open(), "still yours to answer");
+        assert!(s.cards[2].answer.as_ref().is_some_and(|a| a.held), "the tap still waits for them");
+        assert!(s.archived_at.is_none());
+        let three = "About your cards \"Boost the post?\", \"Post the recap?\" and \"Pause the ads?\", which stay open until I answer them:\n\nWhich first?";
+        assert_eq!(asked_about(&s.cards[..3], "Which first?"), three);
+
+        // A card put off with Later is not asking now, so like the news it is not named.
+        office.answer_card(&report.id, 1, CardReply::Later { until: now() + chrono::Duration::days(2) }).unwrap();
+        let asked = office.ask_about_cards(&report.id, "What does it cost?").unwrap();
+        assert!(asked.prompt.ends_with("About your card \"Boost the post?\", which stays open until I answer it:\n\nWhat does it cost?"), "{}", asked.prompt);
+
+        let asked = office.ask_about_cards(&one.id, "What does a boost cost?").unwrap();
+        assert!(asked.prompt.ends_with("About your card \"Boost the post?\", which stays open until I answer it:\n\nWhat does a boost cost?"), "{}", asked.prompt);
+        office.answer_card(&one.id, 0, CardReply::Choice { index: 1 }).unwrap();
+        assert_eq!(office.ask_about_cards(&one.id, "Anything else?").unwrap_err().message, "Those cards were already answered.");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

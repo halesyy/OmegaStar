@@ -205,31 +205,14 @@ export function startFold(root: HTMLElement, target: FoldTarget, selectedId: str
     if (canvas && !grouped) add(canvas, fadeOut(0.2), lin);
     const lines = outline.querySelector('[data-fold="lines"]');
     if (lines && !grouped) add(lines, fadeIn(0.6), { ...lin, duration: total });
-    // Where the outline's head carries a rule the chart's does not (the smallest window, where the outline has no filter
-    // row), that rule fades in after the chart's filter row and its rule have gone, so two rules never show at once.
-    const ch = chart.querySelector(".org-head"), oh = outline.querySelector(".org-head");
-    if (!grouped && oh && ch && oh.classList.contains("org-head-ruled") && !ch.classList.contains("org-head-ruled")) {
-      add(oh, [{ boxShadow: "inset 0 -1px 0 transparent", offset: 0 }, { boxShadow: "inset 0 -1px 0 transparent", offset: 0.55 }, { boxShadow: "inset 0 -1px 0 var(--line)" }], lin);
-    }
-    // Head, filter and foot: where the outline's copy matches the chart's exactly, the chart's simply stays; where they
-    // differ (the tool at the head's end, the smallest window's foot), they crossfade in place.
-    for (const p of grouped ? [] : ["title", "views", "foot", "tool"]) {
+    // Filter and foot: where the outline's copy matches the chart's exactly, the chart's simply stays; where they
+    // differ (the tool at the foot's end, the smallest window's foot), they crossfade in place.
+    for (const p of grouped ? [] : ["views", "foot", "tool"]) {
       const mine = chart.querySelector(`[data-pair="${p}"]`);
       const theirs = outline.querySelector(`[data-pair="${p}"]`);
       const ma = shown(mine) ? rel(mine, host) : null, ta = shown(theirs) ? rel(theirs, host) : null;
       const same = !!(mine && theirs && ma && ta) && mine.textContent === theirs.textContent && Math.abs(ma.x - ta.x) < 1 && Math.abs(ma.y - ta.y) < 1 && Math.abs(ma.w - ta.w) < 1;
       if (same) { add(theirs as Element, hold, lin); continue; }
-      // The title changes size (the outline's is a step down): both copies scale together from the left as they swap,
-      // so it reads as one title settling.
-      const fm = mine ? parseFloat(getComputedStyle(mine).fontSize) : 0, ft = theirs ? parseFloat(getComputedStyle(theirs).fontSize) : 0;
-      if (p === "title" && mine && theirs && ma && ta && fm && ft && fm !== ft) {
-        const k = ft / fm;
-        const o = { duration: D, easing: snap };
-        (mine as HTMLElement).style.transformOrigin = (theirs as HTMLElement).style.transformOrigin = "0 50%";
-        add(mine, [{ transform: "scale(1)", opacity: 1 }, { opacity: 1, offset: 0.3 }, { opacity: 0, offset: 0.6 }, { transform: `scale(${k})`, opacity: 0 }], o);
-        add(theirs, [{ transform: `scale(${1 / k})`, opacity: 0 }, { opacity: 0, offset: 0.3 }, { opacity: 1, offset: 0.6 }, { transform: "scale(1)", opacity: 1 }], o);
-        continue;
-      }
       if (mine && ma) add(mine, fadeOut(0.35), lin);
       if (theirs && ta) add(theirs, fadeIn(0.55), lin);
     }

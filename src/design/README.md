@@ -43,7 +43,7 @@ Employee pages (the `show` tool) get this file too: `src-tauri` embeds it, so `-
 | Sheets | `SlideOver` (flush right, full height, over a scrim; `returnFocus` is where focus goes on close); `.sheet-head` `.sheet-body` `.sheet-form` `.sheet-foot`. `useShell()`'s `hire`, `reviewProposal` and `addPerson` take the opening button last (`from`), because WebKit does not focus a button on click; the hire sheet sends focus back to it, and ⌘ or Ctrl+Enter hires or approves. |
 | Feedback | `toast(text, tone, action?, { ms })` returns its id for `dismissToast(id)`: an Undo toast passes its window as `ms`; a failure (`err`) stays until dismissed and shows a close; anything else leaves after 4.2 s. A page with a bar at its foot sets `--toasts-bottom` so toasts land above it (the Inbox does). `ErrorNote` (inline, or with `title` for what happened, what happens next and one way to act), `ConfirmButton` |
 | Empty and loading | `.empty` `.empty-title`; `Skeleton` (still blocks at the content's own geometry) |
-| Page frame | `PageHeader` (64px, 24px Display title), `PageColumn` (its header ends where its 820px column does, and the column fades under it as it scrolls), `Section` (its count rolls), `.plist` |
+| Page frame | `PageHeader` (64px, 24px Display title) for a page the sidebar does not name, `PageColumn` for one it does (its title is read aloud, not shown; its actions sit in a 64px row that ends where its 820px column does, and the column fades under the top edge as it scrolls), `.sr-only`, `Section` (its count rolls), `.plist` |
 | Type | `.h-lg` `.h-md` `.mono` `.num` `.trunc` `.muted`; `shortAge()` in `src/lib/format.ts` for list ages ("4m", "3h", "2d") |
 | Icons | `Icon` (`src/components/Icon.tsx`), one 1.5 stroke on a 16px box. No sparkles: use `teach` for skills grown, `lines` for a summary, `checklist` or `layers` for a tidy. |
 | Shell rules | `useRail()` and `railNow()` (`src/lib/sidebar.ts`): the rail below 1180px unless expanded there, each size keeping its own choice (onboarding's band uses the same). `macChrome`, `dragRegion` and `data-chrome="mac"` (`src/lib/chrome.ts`): the macOS overlay title bar's drag band. The overlay is set in `src-tauri/tauri.macos.conf.json`, which Tauri merges only into macOS builds; its merge replaces the `windows` array whole, so it repeats every field of the main window: change one, change both. `markPending` and `clearPending` (`src/lib/pending.ts`): an answer inside its Undo window, which the sidebar's Inbox badge leaves out. `openInbox(view, item)` and the `#/inbox/<view>/<item>` route, and `#/activity/numbers` (`src/lib/router.ts`). `setTheme` crossfades the window (a view transition) unless motion is reduced. `Shell`'s `arriving` drops the sidebar's parts into the band at the onboarding hand-off. `SideBrand`, `COLLAPSE_KEY`, `.side-top` and `.side-you*` keep their geometry; the sidebar's top grows by `--chrome-top` on macOS. |
@@ -72,6 +72,8 @@ version (a crossfade over `--d-fade`; nothing travels).
   hollow ring and a quiet word (`StatePill tone="wait"`), never ultramarine.
 - A selected row is the **inverted grey selection** (`--sel`, `--sel-ink`, `--sel-muted`): ultramarine means working,
   only. No selection tint.
+- A page the sidebar names (Inbox, Org chart, Analytics, Settings) shows **no title**: its name is read aloud only
+  (`.sr-only`), and its first row of controls takes the title's place.
 - The Inbox's words for what an item needs: Hire, Decide, Approve, Do, Answer, Know, Failed and **Reply** (`.tag`).
 
 ## Preview and screenshots

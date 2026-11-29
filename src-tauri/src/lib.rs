@@ -502,6 +502,7 @@ pub fn run() {
             commands::reply_to_run,
             commands::approve_blocked,
             commands::answer_card,
+            commands::ask_about_cards,
             commands::card_file,
             commands::card_media,
             commands::parked_runs,
