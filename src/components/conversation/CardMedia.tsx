@@ -79,7 +79,7 @@ export function CardMedia({ runId, index, slot, path, label }: {
         <Icon name="play" size={13} />
         <span className={label ? "card-file-label" : "card-file-name"} title={path}>{name}</span>
         <span className="grow" />
-        {video && !broken ? <button className="btn btn-ghost btn-icon btn-sm" aria-label={`Expand ${name}`} data-tip="Expand" onClick={expand}><Icon name="expand" size={14} /></button> : null}
+        {video && src && !broken ? <button className="btn btn-ghost btn-icon btn-sm" aria-label={`Expand ${name}`} data-tip="Expand" onClick={expand}><Icon name="expand" size={14} /></button> : null}
         <button className="btn btn-ghost btn-sm" title="Open in its app" onClick={() => void openInApp(path)}><Icon name="external" size={12} /> Open</button>
       </div>
       {broken ? <p className="card-file-note">It can't play here. Open plays it in its own app.</p>

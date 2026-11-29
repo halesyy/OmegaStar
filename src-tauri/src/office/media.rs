@@ -38,12 +38,13 @@ impl Office {
     /// The whole video or recording at `slot` of card `card` on a run, found as `card_media` finds it, when it is at
     /// most `WHOLE_BYTES`.
     pub fn card_media_whole(&self, run_id: &str, card: usize, slot: &str) -> Result<Vec<u8>> {
-        let (_, mut file, total) = self.media_file(run_id, card, slot)?;
+        let (_, file, total) = self.media_file(run_id, card, slot)?;
         if total > WHOLE_BYTES {
             return Err(AppError::invalid(format!("It is over {} MB, too long to play here. Open it instead.", WHOLE_BYTES / (1024 * 1024))));
         }
         let mut bytes = Vec::with_capacity(total as usize);
-        file.read_to_end(&mut bytes)?;
+        // No more than the most allowed, even when the file has grown since it was measured.
+        file.take(WHOLE_BYTES).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 
@@ -165,6 +166,10 @@ mod tests {
         office.notify_tool(&r.id, &ada, &drafts).unwrap();
         assert_eq!(office.card_file_at(&r.id, 2, "files/1").unwrap(), "The short caption", "a text file it compares reads as a card's file does");
         assert_eq!(office.card_media(&r.id, 2, "files/1", None).unwrap_err().message, "That file is not a video or a recording.");
+        assert_eq!(office.card_media_whole(&r.id, 2, "files/1").unwrap_err().message, "That file is not a video or a recording.");
+        fs::File::create(clips.join("new.mp4")).unwrap().set_len(WHOLE_BYTES + 1).unwrap();
+        assert!(office.card_media_whole(&r.id, 0, "files/1").unwrap_err().message.starts_with("It is over 256 MB"), "too long to hand over whole");
+        assert_eq!(office.card_media(&r.id, 0, "files/1", Some("bytes=0-9")).unwrap().bytes.len(), 10, "and it still plays a part at a time");
         let old = clips.join("old.mp4");
         fs::remove_file(&old).unwrap();
         assert!(office.card_media(&r.id, 0, "files/0", None).unwrap_err().message.starts_with("Nothing is at"));
