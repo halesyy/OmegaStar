@@ -104,7 +104,7 @@ function saying(card: Card | undefined, reply: CardReply): string {
     case "cant": return "Can't";
     case "seen": return "Got it";
     case "dismiss": return "Not now";
-    case "reject": return ask?.type === "items" ? `Don't ${ask.verb.toLowerCase()}` : "No";
+    case "reject": return ask?.type === "items" ? `Don't ${ask.verb.toLowerCase()}` : card?.proposal?.type === "resume" ? "Dismiss" : "No";
     case "later": return card?.timesBack ? "Later (parks it)" : `Later (${backDay(reply.until)})`;
     case "text":
     case "ask": return `"${reply.text}"`;

@@ -14,14 +14,14 @@ fn watch_status(r: &HumanRequest) -> &'static str {
     }
 }
 
-/// A moment on your local clock, the way a person writes it: "Tue 6 Oct 1:15 pm".
-pub fn local_time(t: Ts) -> String {
-    t.with_timezone(&chrono::Local).format("%a %-d %b %-I:%M %P").to_string()
+/// A moment on the office's clock (`tz`), the way a person writes it: "Tue 6 Oct 1:15 pm".
+pub fn office_time(t: Ts, tz: &chrono_tz::Tz) -> String {
+    t.with_timezone(tz).format("%a %-d %b %-I:%M %P").to_string()
 }
 
-/// A day on your local calendar: "Tue 6 Oct".
-fn local_day(t: Ts) -> String {
-    t.with_timezone(&chrono::Local).format("%a %-d %b").to_string()
+/// A day on the office's calendar (`tz`): "Tue 6 Oct".
+fn office_day(t: Ts, tz: &chrono_tz::Tz) -> String {
+    t.with_timezone(tz).format("%a %-d %b").to_string()
 }
 
 pub fn kind_label(k: &RunKind) -> String {
@@ -55,6 +55,8 @@ const TEAM_LINES: usize = 8;
 const NOTE_LINES: usize = 8;
 
 const ANSWER_LINES: usize = 10;
+
+const SEEN_LINES: usize = 10;
 
 fn ended(r: &Run) -> Ts {
     r.ended_at.unwrap_or(r.created_at)
@@ -95,7 +97,8 @@ struct Fold<'a> {
 /// One line per run with its time, `line` writing each; a quiet routine's successful unflagged runs
 /// fold into one line per schedule at the newest one's time, led by `lead`, and so do its failures with
 /// the same error. A run is said to reach someone when it is one of `parents`: it asked or delegated something.
-fn run_lines<'a>(runs: impl Iterator<Item = &'a Run>, lead: &str, parents: &HashSet<String>, line: impl Fn(&Run) -> String) -> Vec<(Ts, String)> {
+/// A folded line's times read in `tz`.
+fn run_lines<'a>(runs: impl Iterator<Item = &'a Run>, lead: &str, parents: &HashSet<String>, tz: &chrono_tz::Tz, line: impl Fn(&Run) -> String) -> Vec<(Ts, String)> {
     let mut lines = vec![];
     let mut folds: Vec<Fold> = vec![];
     for r in runs {
@@ -116,7 +119,7 @@ fn run_lines<'a>(runs: impl Iterator<Item = &'a Run>, lead: &str, parents: &Hash
             continue;
         }
         let oldest = runs.iter().map(|r| ended(r)).min().expect("a fold has a run");
-        let (n, since, at) = (runs.len(), local_day(oldest), local_time(ended(newest)));
+        let (n, since, at) = (runs.len(), office_day(oldest, tz), office_time(ended(newest), tz));
         let text = match error {
             Some(error) => format!("{lead}{label}: {n} quiet runs since {since} did not finish, the latest at {at}: {}", clip(&one_line(error), 150)),
             None => {
@@ -176,7 +179,7 @@ fn render(sections: Vec<(String, Vec<String>)>) -> Vec<String> {
 /// same from run to run.
 pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
     let o = s.opening.as_ref()?;
-    let ceo = &s.company.ceo_name;
+    let (ceo, tz) = (&s.company.ceo_name, &s.zone);
     let since = o.since.is_some();
     let new = |t: Ts| o.since.is_none_or(|since| t > since);
     let mut sections: Vec<(String, Vec<String>)> = vec![];
@@ -203,8 +206,11 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
     let when = if s.resume { "since your last turn here" } else { "in the last 7 days, newest first" };
     standing.extend(render(vec![(format!("{ceo}'s answers to your cards {when}:"), answers)]));
 
-    let news = o.news.iter().map(|(at, who, text)| format!("{who}, {}: {}", local_time(*at), clip(&one_line(text), 1500))).collect();
+    let news = o.news.iter().map(|(at, who, text)| format!("{who}, {}: {}", office_time(*at, tz), clip(&one_line(text), 1500))).collect();
     sections.push(("News from colleagues. It needs no reply:".into(), news));
+    let seen = o.news_seen.iter().map(|(at, who, text)| (*at, format!("{who}, {}, already seen in an earlier run: {}", office_time(*at, tz), clip(&one_line(text), 1500)))).collect();
+    let set = if run.check_id().is_some() { "check was set" } else { "routine last ran or was set" };
+    sections.push((format!("News from colleagues since this {set}. It may settle what this run would do or ask:"), newest_first(seen, SEEN_LINES)));
     let held = o
         .held
         .iter()
@@ -217,7 +223,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
 
     let mut waiting = vec![];
     for c in o.checks.iter().filter(|c| c.due_at <= o.now && new(c.due_at)) {
-        waiting.push(format!("Check due {}: {} (check id `{}`). `my_checks` has how.", local_day(c.due_at), clip(&one_line(&c.what), 300), c.id));
+        waiting.push(format!("Check due {}: {} (check id `{}`). `my_checks` has how.", office_day(c.due_at, tz), clip(&one_line(&c.what), 300), c.id));
     }
     let later = o.checks.iter().filter(|c| c.due_at > o.now).count();
     if !since && later > 0 {
@@ -226,7 +232,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
     let cards: Vec<&(Ts, Card)> = o.cards.iter().filter(|(at, _)| new(*at)).collect();
     for (at, c) in &cards {
         let key = c.key.as_deref().filter(|_| !matches!(c.ask, CardAsk::Chore { .. })).map(|k| format!(" (key `{}`)", crate::cards::key_label(k))).unwrap_or_default();
-        waiting.push(format!("Card to {ceo} since {}, not answered yet{key}: {}", local_time(*at), clip(&one_line(&c.message), 300)));
+        waiting.push(format!("Card to {ceo} since {}, not answered yet{key}: {}", office_time(*at, tz), clip(&one_line(&c.message), 300)));
     }
     if cards.iter().any(|(_, c)| !matches!(c.ask, CardAsk::Chore { .. })) {
         waiting.push(format!("A card settled without {ceo} gets `close_ask(key, reason)`; one still needed stays as it is: do not ask it again."));
@@ -235,10 +241,10 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
         let kind = r.kind.as_str();
         let kind = kind[..1].to_uppercase() + &kind[1..];
         let sent = r.delivery.as_ref().map_or(r.created_at, |d| d.sent_at);
-        let due = r.due_at.map(|d| format!(", due {}", local_day(d))).unwrap_or_default();
+        let due = r.due_at.map(|d| format!(", due {}", office_day(d, tz))).unwrap_or_default();
         waiting.push(format!(
             "{kind} to {who}, sent {}{due}: {} (request id `{}`), {}",
-            local_day(sent),
+            office_day(sent, tz),
             clip(&one_line(&r.message), 300),
             r.id,
             watch_status(r)
@@ -249,7 +255,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
             "Hire proposal for {}, {}, waiting on {ceo} since {} (proposal id `{}`)",
             p.draft.name,
             p.draft.title,
-            local_day(p.created_at),
+            office_day(p.created_at, tz),
             p.id
         ));
     }
@@ -260,7 +266,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
         .iter()
         .map(|(at, c)| {
             let key = c.key.as_deref().map(|k| format!(" (key `{}`)", crate::cards::key_label(k))).unwrap_or_default();
-            format!("\"{}\"{key} was replaced by a newer card on {}, so it is no longer in {ceo}'s Inbox.", clip(&one_line(&c.message), 300), local_time(*at))
+            format!("\"{}\"{key} was replaced by a newer card on {}, so it is no longer in {ceo}'s Inbox.", clip(&one_line(&c.message), 300), office_time(*at, tz))
         })
         .collect();
     sections.push((format!("Your cards replaced since your last run. Ask again only if one still needs {ceo}:"), replaced));
@@ -272,9 +278,9 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
         k => kind_label(k),
     };
     let wrote = |r: &Run| if r.omega_wrote { "OmegaStar".to_string() } else { ceo.clone() };
-    let work = run_lines(o.work.iter(), "", &o.parents, |r| {
+    let work = run_lines(o.work.iter(), "", &o.parents, tz, |r| {
         let said = if r.kind.is_conversation() { format!(" {}: \"{}\" You:", wrote(r), clip(&one_line(&r.prompt), 160)) } else { String::new() };
-        format!("{}, {}:{said} {}", local_time(ended(r)), what(r), result(r))
+        format!("{}, {}:{said} {}", office_time(ended(r), tz), what(r), result(r))
     });
     let title = if since {
         "What you did elsewhere since your last turn here, newest first."
@@ -292,7 +298,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
     }
     for name in names {
         let runs = o.team.iter().filter(|(n, _)| n == name).map(|(_, r)| r);
-        team.extend(run_lines(runs, &format!("{name}, "), &o.parents, |r| format!("{name}, {} ({}): {}", kind_label(&r.kind), local_time(ended(r)), result(r))));
+        team.extend(run_lines(runs, &format!("{name}, "), &o.parents, tz, |r| format!("{name}, {} ({}): {}", kind_label(&r.kind), office_time(ended(r), tz), result(r))));
     }
     sections.push((format!("From your team since your last {}:", if since { "turn here" } else { "run" }), newest_first(team, TEAM_LINES)));
 
@@ -305,18 +311,18 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
             } else {
                 String::new()
             };
-            format!("{}, started {}{said}", what(r), local_time(r.started_at.unwrap_or(r.created_at)))
+            format!("{}, started {}{said}", what(r), office_time(r.started_at.unwrap_or(r.created_at), tz))
         })
         .collect();
     sections.push(("Also running now, in your other conversations. Do not repeat what they do outside, such as sending, posting or paying:".into(), running));
 
-    let mut notes: Vec<String> = o.notes.iter().take(NOTE_LINES).map(|(file, at)| format!("`workspace/{file}` ({})", local_time(*at))).collect();
+    let mut notes: Vec<String> = o.notes.iter().take(NOTE_LINES).map(|(file, at)| format!("`workspace/{file}` ({})", office_time(*at, tz))).collect();
     if o.notes.len() > NOTE_LINES {
         notes.push(format!("+{} more", o.notes.len() - NOTE_LINES));
     }
     sections.push((format!("Your notes changed {}:", if since { "since then" } else { "this week" }), notes));
 
-    let now = format!("Now: {}.", o.now.with_timezone(&chrono::Local).format("%A %-d %B %Y, %-I:%M %P"));
+    let now = format!("Now: {} ({}).", o.now.with_timezone(tz).format("%A %-d %B %Y, %-I:%M %P"), tz.name());
     let sections = render(sections);
     if sections.is_empty() && since && matches!(run.kind, RunKind::Scheduled { quiet: true, .. }) {
         return (!standing.is_empty()).then(|| standing.join("\n\n"));
@@ -340,7 +346,7 @@ mod tests {
             r
         };
         let runs = [failed("Usage limit reached.", 30), failed("Usage limit reached.", 20), failed("Usage limit reached.", 10), failed("Login expired.", 5)];
-        let lines = run_lines(runs.iter(), "", &HashSet::new(), |_| "one run".into());
+        let lines = run_lines(runs.iter(), "", &HashSet::new(), &chrono_tz::UTC, |_| "one run".into());
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines.iter().any(|(_, l)| l.starts_with("Inbox sweep: 3 quiet runs since ") && l.ends_with(": Usage limit reached.")), "{lines:?}");
         assert!(lines.iter().any(|(_, l)| l == "one run"), "a different failure keeps its own line");
@@ -423,6 +429,22 @@ mod tests {
         assert!(text.contains(", so it is no longer in Pat's Inbox."), "{text}");
         assert!(text.find("News from colleagues").unwrap() < text.find("Reports from your team").unwrap(), "news comes first: {text}");
         assert!(!text.contains('\u{2014}'), "{text}");
+    }
+
+    #[test]
+    fn a_check_or_routine_hears_the_latest_news_already_seen_in_an_earlier_run() {
+        let now = chrono::Utc::now();
+        let seen = (0..12).map(|i| (now - chrono::Duration::minutes(i), "Ada".to_string(), format!("Order {i} is cancelled."))).collect();
+        let mut s = snap();
+        s.opening = Some(Opening { now, since: Some(now - chrono::Duration::hours(1)), news_seen: seen, ..Opening::default() });
+        let check = first_message(&s, &run(scheduled("check:c1", true)));
+        assert!(check.contains("\n\nNews from colleagues since this check was set. It may settle what this run would do or ask:\n- Ada, "), "{check}");
+        assert!(check.contains(", already seen in an earlier run: Order 0 is cancelled.\n"), "{check}");
+        assert!(check.contains(": Order 9 is cancelled.\n- (2 older entries left out)"), "newest first, at most 10: {check}");
+        assert!(!check.contains("Order 10"), "{check}");
+        let routine = first_message(&s, &run(scheduled("s1", true)));
+        assert!(routine.contains("\n\nNews from colleagues since this routine last ran or was set. It may settle what this run would do or ask:\n"), "{routine}");
+        assert!(!routine.contains('\u{2014}'), "{routine}");
     }
 
     #[test]

@@ -18,6 +18,12 @@ import { PhoneGroup } from "./settings/Phone";
 import { ProxyGroup } from "./settings/Proxy";
 import "./Settings.css";
 
+/** Every time zone this computer knows (none where the system is too old to list them), with `current` too if it is not among them. */
+function timeZones(current: string): string[] {
+  const known = (Intl as unknown as { supportedValuesOf?(key: "timeZone"): string[] }).supportedValuesOf?.("timeZone") ?? [];
+  return known.includes(current) ? known : [...known, current].sort();
+}
+
 export function SettingsScreen() {
   const status = useQuery(() => call("setup_status"), []);
   const settings = useQuery(() => call("settings"), []);
@@ -99,6 +105,11 @@ export function SettingsScreen() {
               </Row>
               <Row title="Pause all schedules" desc={<Swap on={String(s.paused)}>{s.paused ? "Nobody runs on a schedule until you resume. Manual runs and conversations still work." : "Stop every schedule at once, for a holiday or a noisy week."}</Swap>}>
                 <Switch checked={s.paused} onChange={(v) => change("Pause all schedules", (x) => ({ ...x, paused: v }))} label="Pause schedules" />
+              </Row>
+              <Row title="Time zone" desc="Schedules, checks and business hours follow it.">
+                <select className="select set-select" aria-label="Time zone" value={s.timeZone ?? "UTC"} onChange={(e) => change("Time zone", (x) => ({ ...x, timeZone: e.target.value }))}>
+                  {timeZones(s.timeZone ?? "UTC").map((z) => <option key={z} value={z}>{z.replace(/_/g, " ")}</option>)}
+                </select>
               </Row>
               <Row title="Runs at the same time" desc="Across the office, and for any one employee. Extra work waits its turn. What you type to an employee is never held up; card answers and approvals wait like other work.">
                 <Stepper

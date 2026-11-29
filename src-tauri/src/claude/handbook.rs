@@ -6,7 +6,7 @@ use super::*;
 pub fn handbook(s: &Snapshot) -> String {
     let e = &s.employee;
     let c = &s.company;
-    let ceo = &c.ceo_name;
+    let (ceo, zone) = (&c.ceo_name, s.zone.name());
     let mut h = String::new();
     let reports_to = match &s.manager {
         Some((name, title)) if title.is_empty() => name.clone(),
@@ -185,7 +185,8 @@ for a reply you record. `my_requests` lists what you are waiting on.\n\n"
 OmegaStar runs your recurring work, whether or not any Claude session is open. Claude Code's own cron, loop,\n\
 remote-trigger and push-notification tools are not available to you: they would end with this process.\n\n\
 - Schedule with the `omega` tools: `schedules` lists yours, `schedule(label, cron, instruction, quiet, model, effort)` \
-creates one or changes one by id, `unschedule(id)` removes one. Cron is five fields in this computer's local time. A \
+creates one or changes one by id, `unschedule(id)` removes one. Cron is five fields in the office's time zone, {zone}. \
+Schedules are for work that repeats: one-off work is a `check_later`, never a recurring schedule that deletes itself. A \
 frequent, simple check can run lighter (`model: \"haiku\"`, `effort: \"low\"`); work that needs judgement or research \
 keeps your usual model and effort.\n\
 - `notify` puts one thing in front of {ceo} as a card in their Inbox, with the answer built in, and sends a desktop \
@@ -214,9 +215,11 @@ it is. It comes back to {ceo} by itself on the day they pick, and a second Later
 where it no longer comes back by itself. No means do not do it, and do not ask again.\n\
 - `propose_company_line(section, line, why)` puts a line for the company page to {ceo} on a card, from any run. Use it when they \
 teach you something true for everyone, such as a tool you all use or how they like to work.\n\
-- `check_later(what, how, inDays)` is how you keep a promise: on its due date OmegaStar starts a quiet run of yours to \
-do it, whether or not anything else runs (set in a conversation still open, it comes back into that conversation). Use it instead of writing \"I'll check\" in a report or \"verify later\" in a \
-skill or notes file. `my_checks` lists yours; `check_done(id, result)` closes one, and the finding goes into its home.\n\
+- `check_later(what, how, inDays)` is how you keep a promise, or `check_later(what, how, at)` for an exact date and time \
+in the office's zone, e.g. `2026-12-04 09:00`: on its due date OmegaStar starts a quiet run of yours to do it, once, whether or not anything else runs (set in a conversation still open, it comes back into that conversation). Use it instead of writing \"I'll check\" in a report or \"verify later\" in a \
+skill or notes file. `my_checks` lists yours; `check_done(id, result)` closes one, and the finding goes into its home. \
+Answers to your cards and colleagues' replies already wake you, so never set a check or schedule to see whether they came, and \
+to hear when a pull request is merged or closed, call `wake_on_pr(url)`.\n\
 - A quiet schedule's report reaches anyone only when that run calls `notify` or fails. Use quiet for frequent\n\
   watches; leave it off for routines whose report {ceo} wants every time.\n\n"
     );
@@ -385,6 +388,8 @@ mod tests {
             assert!(!h.contains(gone), "{gone}: {h}");
         }
         assert_eq!(h.matches("is a `check_later` with a date").count(), 1, "{h}");
+        assert!(h.contains("Answers to your cards and colleagues' replies already wake you, so never set a check or schedule to see whether they came, and \
+to hear when a pull request is merged or closed, call `wake_on_pr(url)`."), "{h}");
         let page = std::path::Path::new("/office/employees").join("CLAUDE.md");
         assert!(h.contains(&format!("`{}`", page.display())), "the company page by its path: {h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
@@ -484,6 +489,7 @@ it in your report.\n";
             cron: "*/15 * * * *".into(),
             instruction: "Sweep the inbox.".into(),
             enabled: true,
+            created_at: None,
             misfire: Misfire::default(),
             quiet: true,
             model: Some("haiku".into()),

@@ -98,6 +98,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "check_later" => office.check_later_tool(&run_id, &me, args),
         "my_checks" => office.my_checks(&me),
         "check_done" => office.check_done_tool(&me, s("id"), s("result")),
+        "wake_on_pr" => office.wake_on_pr_tool(&crate::gh::Cli, &run_id, &me, s("url")).await,
         "move_skill" => office.move_skill_tool(&me, s("from"), s("to")),
         "retire_skill" => office.retire_skill_tool(&run_id, &me, s("name")),
         "show" => office.show_tool(&run_id, args),
@@ -165,16 +166,16 @@ fn tools() -> Value {
     json!([
         {
             "name": "schedules",
-            "description": "List your recurring schedules (id, label, cron, instruction, quiet, enabled, next fire) and the current local time.",
+            "description": "List your recurring schedules (id, label, cron, instruction, quiet, enabled, next fire), the time now in the office's time zone, and that zone.",
             "inputSchema": obj(json!({}), &[]),
         },
         {
             "name": "schedule",
-            "description": "Create a recurring schedule for yourself, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can.",
+            "description": "Create a recurring schedule for yourself, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr.",
             "inputSchema": obj(json!({
                 "id": { "type": "string", "description": "Omit to create; pass to change an existing schedule." },
                 "label": { "type": "string", "description": "Short name, e.g. 'Inbox watch'." },
-                "cron": { "type": "string", "description": "Five-field cron in this computer's local time, e.g. '*/10 * * * *' or '0 8 * * 1-5'." },
+                "cron": { "type": "string", "description": "Five-field cron in the office's time zone (schedules() names it), e.g. '*/10 * * * *' or '0 8 * * 1-5'." },
                 "instruction": { "type": "string", "description": "What you do each time it fires. Keep it short; the how lives in your skills." },
                 "quiet": { "type": "boolean", "description": "true: a run's report reaches anyone only if the run calls notify or fails. Use for frequent watches. Default false: every report goes where your handbook's Your report section says." },
                 "enabled": { "type": "boolean" },
@@ -249,17 +250,25 @@ fn tools() -> Value {
         },
         {
             "name": "check_later",
-            "description": "Set yourself a check: something you must find out or do later and cannot now (a change that needs a day to show up, a follow-up you promised). On its due date OmegaStar starts a quiet run of yours with what and how as its instruction, whether or not anything else runs; set in a conversation that is still open, it comes back into that conversation. Do what you can now: use it only for what must wait for time to pass, instead of writing 'I'll check' in a report or 'verify later' in a skill or notes file. Max 20 open at once.",
+            "description": "Set yourself a check: something you must find out or do later and cannot now (a change that needs a day to show up, a follow-up you promised). On its due date OmegaStar starts a quiet run of yours with what and how as its instruction, whether or not anything else runs; set in a conversation that is still open, it comes back into that conversation. Do what you can now: use it only for what must wait for time to pass, instead of writing 'I'll check' in a report or 'verify later' in a skill or notes file. One-off work at a set time is a check_later with at, never a recurring schedule that deletes itself. It runs once. Max 20 open at once. Answers to your cards and colleagues' replies already wake you, so never set a check to see whether they came, and a pull request's merge or close is watched with wake_on_pr.",
             "inputSchema": obj(json!({
                 "what": { "type": "string", "description": "What you will find out, in one sentence." },
                 "how": { "type": "string", "description": "Where or how you will look: the command, the page, who to ask. Specific enough that a future run can do it cold." },
-                "inDays": { "type": "number", "description": "Days from now until it is worth checking (0.25, six hours, to 180; default 7). Checks are at least six hours away." }
+                "inDays": { "type": "number", "description": "Days from now until it is worth checking (0.25, six hours, to 180; default 7). Checks are at least six hours away." },
+                "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time it is due, in the office's time zone, e.g. '2026-12-04 09:00'. At least six hours away and at most 180 days." }
             }), &["what", "how"]),
         },
         {
             "name": "my_checks",
             "description": "Your open checks with what, how, due date and whether they are overdue.",
             "inputSchema": obj(json!({}), &[]),
+        },
+        {
+            "name": "wake_on_pr",
+            "description": "Be woken once when a pull request on GitHub is merged or closed, instead of setting a check to look. OmegaStar asks the GitHub CLI (gh) about it every ten minutes and, as soon as it ends, starts a quiet run of yours saying which pull request it was, whether it was merged or closed, and when; set in a conversation that is still open, it comes back into that conversation. It shows in my_checks until then, and gives up as a plain check after 30 days. If gh is missing or signed out it says so and sets nothing: use check_later instead.",
+            "inputSchema": obj(json!({
+                "url": { "type": "string", "description": "The pull request's address, e.g. 'https://github.com/acme/shop/pull/12'." }
+            }), &["url"]),
         },
         {
             "name": "check_done",
@@ -425,6 +434,11 @@ mod tests {
             assert!(!t.to_lowercase().contains("anything you will do later"), "{t}");
         }
         assert!(description("check_later").contains("Do what you can now: use it only for what must wait for time to pass"));
+        for tool in ["check_later", "schedule"] {
+            let d = description(tool);
+            assert!(d.contains("Answers to your cards and colleagues' replies already wake you, so never set a"), "{d}");
+            assert!(d.contains("whether they came, and a pull request's merge or close is watched with wake_on_pr."), "{d}");
+        }
         assert!(description("open").contains("It works only in a conversation they are in; anywhere else, put the link on your card instead, such as a sign-in page in the chore's url."));
     }
 

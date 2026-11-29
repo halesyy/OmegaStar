@@ -78,6 +78,9 @@ const USAGE_EVERY: Duration = Duration::from_secs(300);
 const BACKUP_EVERY: Duration = Duration::from_secs(60);
 const WATCH_FIRST: Duration = Duration::from_secs(45);
 const WATCH_EVERY: Duration = Duration::from_secs(60);
+/// How often OmegaStar asks gh about each pull request an employee is waiting on: soon enough that a merge wakes
+/// them within minutes, rare enough that a dozen watches stay far below GitHub's hourly limit.
+const PR_EVERY: Duration = Duration::from_secs(600);
 const ACCOUNT_EVERY: Duration = Duration::from_secs(60);
 const COMPACT_FIRST: Duration = Duration::from_secs(300);
 /// In the data dir while the app runs: a launch that finds it knows the last session did not quit cleanly.
@@ -228,6 +231,30 @@ fn ceo_present(run: &Run) -> bool {
     ceo_in(&run.kind) && run.check.is_none()
 }
 
+/// The office's time zone as `db` holds it (`AppSettings::zone`).
+fn office_zone(db: &Store) -> Result<chrono_tz::Tz> {
+    Ok(db.settings()?.unwrap_or_default().zone())
+}
+
+/// Sets the office's time zone to the computer's (`detected`) the first time one can be read, and leaves it alone after.
+/// Until then the office keeps to UTC, and a launch never fails over it.
+fn seed_zone(db: &Store, detected: Option<String>) {
+    let s = match db.settings() {
+        Ok(s) => s.unwrap_or_default(),
+        Err(e) => return log!("reading settings to set the office's time zone failed: {e}"),
+    };
+    if s.time_zone.is_some() {
+        return;
+    }
+    let Some(zone) = detected else {
+        return log!("could not read this computer's time zone: the office keeps to UTC until a launch can");
+    };
+    log!("the office's time zone is now {zone}, this computer's");
+    if let Err(e) = db.set_settings(&AppSettings { time_zone: Some(zone), ..s }) {
+        log!("saving the office's time zone failed: {e}");
+    }
+}
+
 impl Office {
     /// Opens the data dir, recovers from a previous crash, starts the MCP endpoint, and dispatches
     /// queued work. Does not start the scheduler loop (see `spawn_scheduler`).
@@ -249,6 +276,7 @@ impl Office {
             log!("could not write {RUNNING_MARKER}: {e}");
         }
         let store = Store::open(&data_dir.join(crate::store::DB_FILE))?;
+        seed_zone(&store, crate::model::detect_zone());
         let held_until = store.held_until().ok().flatten().filter(|t| *t > now());
         let (rate_limits, rate_hold) = store.rate_limits().unwrap_or_default();
         let sandbox = crate::sandbox::is_sandbox(&data_dir);
@@ -391,6 +419,21 @@ impl Office {
                 every.tick().await;
                 if let Err(e) = office.watch_tick(now()).await {
                     log!("watching requests failed: {e}");
+                }
+            }
+        });
+    }
+
+    /// Asks gh about the pull requests employees are waiting on every ten minutes, starting 45 seconds after launch.
+    pub fn spawn_pr_monitor(&self) {
+        let office = self.clone();
+        self.0.rt.spawn(async move {
+            let mut every = tokio::time::interval_at(tokio::time::Instant::now() + WATCH_FIRST, PR_EVERY);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                every.tick().await;
+                if let Err(e) = office.pr_tick(&crate::gh::Cli, now()).await {
+                    log!("watching pull requests failed: {e}");
                 }
             }
         });
@@ -881,5 +924,21 @@ mod tests {
         assert!(ceo_in(&RunKind::Chat));
         assert!(ceo_in(&task("Draft it")));
         assert!(ceo_in(&RunKind::Reply { to_run_id: "r1".into(), label: "Sweep".into(), task: false, card: false }));
+    }
+
+    #[test]
+    fn the_office_takes_the_computers_time_zone_once_and_keeps_it() {
+        let dir = temp_path("zone");
+        fs::create_dir_all(&dir).unwrap();
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        let zone = || db.settings().unwrap().unwrap_or_default().time_zone;
+        seed_zone(&db, None);
+        assert_eq!(zone(), None, "unreadable, so the office keeps to UTC for now");
+        seed_zone(&db, Some("Australia/Sydney".into()));
+        assert_eq!(zone().as_deref(), Some("Australia/Sydney"));
+        seed_zone(&db, Some("Europe/London".into()));
+        assert_eq!(zone().as_deref(), Some("Australia/Sydney"), "the computer moving does not move the office");
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
