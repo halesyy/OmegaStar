@@ -412,13 +412,15 @@ export function PageHeader({ title, children }: { title: string; children?: Reac
   );
 }
 
-/** The one content column every page but the Org chart uses: a header that stays put over a column that scrolls. */
+/** The one content column for a page the sidebar names: its title is read aloud, not shown. Its actions, when it has
+ *  any, stay put in a row over the column that scrolls. */
 export function PageColumn({ title, children, className, actions }: { title: string; children: ReactNode; className?: string; actions?: ReactNode }) {
-  // Content scrolling under the header fades at that edge (and at the foot while more is below), never sliced.
+  // Content scrolling under the top edge fades there (and at the foot while more is below), never sliced.
   const scroll = useScrollFade<HTMLDivElement>();
   return (
     <div className={`pagecol ${className ?? ""}`}>
-      <PageHeader title={title}>{actions}</PageHeader>
+      <h1 className="sr-only">{title}</h1>
+      {actions ? <header className="pagehead"><div className="pagehead-actions">{actions}</div></header> : null}
       <div ref={scroll} className="pagecol-scroll scroll-fade">
         <div className="pagecol-inner">{children}</div>
       </div>

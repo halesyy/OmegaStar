@@ -118,8 +118,8 @@ export function OrgScreen({ route }: { route: Extract<Route, { page: "org" }> })
   if (!snap) {
     return (
       <div className={cls} ref={root}>
+        <h1 className="sr-only">Org chart</h1>
         <section className="org-chart" data-view="chart" aria-label="Org chart" aria-busy={!error}>
-          <OrgHead tool={null} ruled />
           {error ? (
             <div className="org-state">
               <ErrorNote title="Couldn't open the org chart" text={error} onRetry={refreshOrg} />
@@ -140,12 +140,9 @@ export function OrgScreen({ route }: { route: Extract<Route, { page: "org" }> })
 
   return (
     <div className={cls} ref={root} data-folding={both || undefined}>
+      <h1 className="sr-only">Org chart</h1>
       {showChart ? (
         <section className="org-chart" data-view="chart" aria-label="Org chart" aria-hidden={both && want === "open" ? true : undefined}>
-          <OrgHead
-            ruled={empty || !hasPeople}
-            tool={!empty && moved ? <ChartFit onFit={() => chart.current?.fit()} /> : null}
-          />
           {!empty && hasPeople ? <Views view={view} setView={setView} /> : null}
           <div className="org-canvas">
             {empty ? (
@@ -157,22 +154,21 @@ export function OrgScreen({ route }: { route: Extract<Route, { page: "org" }> })
               />
             )}
           </div>
-          {empty ? null : <OrgFoot icons={false} onHire={hire} onAddPerson={addPerson} />}
+          {empty ? null : <OrgFoot icons={false} onHire={hire} onAddPerson={addPerson} tool={moved ? <ChartFit onFit={() => chart.current?.fit()} /> : null} />}
         </section>
       ) : null}
       {showOpen && shown ? (
         <>
           <nav className="org-outline" data-view="outline" aria-label="Org chart">
-            <OrgHead
-              folded ruled={compact || !hasPeople}
-              tool={<button className="btn btn-ghost btn-icon" data-pair="tool" aria-label="Show the whole chart" data-tip="Show the whole chart" onClick={close}><Icon name="expand" size={15} /></button>}
-            />
             {!compact && hasPeople ? <Views view={view} setView={setView} /> : null}
             <OrgOutline
               company={snap.company} employees={snap.employees} people={snap.people} view={view} compact={compact}
               selectedId={route.memberId ?? openId.current} onOpen={(id) => openMember(id, id === route.memberId ? route.tab : null)}
             />
-            <OrgFoot icons={compact} onHire={hire} onAddPerson={addPerson} />
+            <OrgFoot
+              icons={compact} onHire={hire} onAddPerson={addPerson}
+              tool={<button className="btn btn-ghost btn-icon btn-sm" data-pair="tool" aria-label="Show the whole chart" data-tip="Show the whole chart" onClick={close}><Icon name="expand" size={15} /></button>}
+            />
           </nav>
           <div className="org-page" data-view="page">
             <MemberPage m={shown} tab={openAt.current.tab} focus={openAt.current.focus} short={short} onClose={close} />
@@ -199,17 +195,7 @@ function MemberPage({ m, tab, focus, short, onClose }: { m: Member; tab: PanelTa
   );
 }
 
-// ---------------------------------------------------------------- head, filter, foot (the same in both views)
-
-/** The chart's head. Folded beside a person's page it is a sidebar heading, one step down, so the person leads. */
-function OrgHead({ tool, ruled = false, folded = false }: { tool: React.ReactNode; ruled?: boolean; folded?: boolean }) {
-  return (
-    <header className={`pagehead org-head ${ruled ? "org-head-ruled" : ""} ${folded ? "org-head-folded" : ""}`}>
-      <h1 className="pagehead-title" data-pair="title">Org chart</h1>
-      {tool}
-    </header>
-  );
-}
+// ---------------------------------------------------------------- filter, foot (the same in both views)
 
 function Views({ view, setView }: { view: OrgView; setView: (v: OrgView) => void }) {
   return (
@@ -221,7 +207,8 @@ function Views({ view, setView }: { view: OrgView; setView: (v: OrgView) => void
   );
 }
 
-function OrgFoot({ icons, onHire, onAddPerson }: { icons: boolean; onHire: (from: HTMLElement) => void; onAddPerson: (from: HTMLElement) => void }) {
+/** The foot: hiring and adding a person, then the view's own tool at its end (recentre the chart, or show all of it). */
+function OrgFoot({ icons, onHire, onAddPerson, tool }: { icons: boolean; onHire: (from: HTMLElement) => void; onAddPerson: (from: HTMLElement) => void; tool: React.ReactNode }) {
   return (
     <footer className="org-foot">
       <div className="pagehead-actions org-foot-actions" data-pair="foot">
@@ -232,6 +219,7 @@ function OrgFoot({ icons, onHire, onAddPerson }: { icons: boolean; onHire: (from
           <Icon name="userPlus" size={14} />{icons ? null : "Add person"}
         </button>
       </div>
+      {tool}
     </footer>
   );
 }
@@ -247,7 +235,7 @@ function ChartFit({ onFit }: { onFit: () => void }) {
   );
 }
 
-/** Loading: the chart's own shape, held still, under the real head. */
+/** Loading: the chart's own shape, held still. */
 function ChartSkeleton() {
   const card = (k: string) => (
     <div key={k} className="org-skel-card">
