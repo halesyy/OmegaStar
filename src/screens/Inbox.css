@@ -198,6 +198,8 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 .d-other + .d-other { margin-top: 24px; }
 .d-other .d-q-t { margin: 14px 0 0; }
 .d-other .d-card { margin-top: 12px; }
+/* Their work sits clear of the heading's rule. */
+.d-other .cv-work { margin-top: 12px; }
 
 /* A run's several questions: each with its choices, the employee's pick already chosen. */
 .d-qs { list-style: none; margin: 28px 0 0; padding: 0; display: flex; flex-direction: column; gap: 24px; }
