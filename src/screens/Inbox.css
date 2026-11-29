@@ -7,25 +7,23 @@
 
 /* ------------------------------------------------ the list */
 .ilist { container: ilist / inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
-.ilist-head { flex: none; display: flex; align-items: center; gap: 12px; height: var(--head-h); padding: 0 12px 0 20px; }
-.ilist-h1 { flex: 1; min-width: 0; margin: 0; }
-/* The title is the view switch: the view's name, how many it holds, and a chevron. */
-.ilist-title { display: inline-flex; align-items: baseline; gap: 10px; max-width: 100%; font-size: 24px; font-variation-settings: var(--display); font-weight: 700; letter-spacing: -0.035em; line-height: var(--lh-tight); color: var(--ink); white-space: nowrap; }
-.ilist-switch { margin-left: -6px; padding: 3px 6px; border-radius: var(--r-input); transition: background var(--d-ui) var(--ease); }
-.ilist-switch:hover, .ilist-switch[aria-expanded="true"] { background: var(--sunken); }
-.ilist-switch:focus-visible { box-shadow: var(--focus); }
-.ilist-chev { align-self: center; margin-left: -4px; color: var(--muted); }
-.ilist-n { color: var(--faint); }
-.ilist-menu-item { gap: 8px; }
-.ilist-menu-check { width: 13px; flex: none; display: inline-flex; color: var(--ink); }
-/* The filters, or for the other views a line on what they hold: the same height, so the list never jumps. */
-.ilist-chips, .ilist-note { flex: none; position: relative; display: flex; align-items: center; gap: 6px; min-height: 39px; padding: 0 20px 12px; border-bottom: 1px solid var(--line); overflow: hidden; }
-.ilist-note { margin: 0; padding-top: 4px; font-size: var(--t-sm); color: var(--muted); }
+/* The list's bar, level with the open item's: the Inbox's filters, or the other view's name and count, then the way
+   to Later and the Archive. */
+.ilist-bar { flex: none; display: flex; align-items: center; gap: 8px; height: var(--head-h); padding: 0 12px 0 20px; }
+.ilist-name { flex: 1; min-width: 0; margin: 0; display: flex; align-items: baseline; gap: 8px; font-size: var(--t-md); font-weight: 650; letter-spacing: -0.01em; color: var(--ink); white-space: nowrap; }
+.ilist-n { color: var(--faint); font-weight: 600; }
+.ilist-views { flex: none; display: flex; gap: 2px; margin-left: auto; }
+.ilist-views .btn { color: var(--muted); }
+.ilist-views .btn[aria-pressed="true"] { background: var(--sel); color: var(--sel-ink); }
+/* The filters take the room the bar has; the 4px each side keeps a chip's focus ring from being cut. */
+.ilist-chips { flex: 1; min-width: 0; height: 100%; position: relative; display: flex; align-items: center; gap: 6px; margin: 0 -4px; padding: 0 4px; overflow: hidden; }
 .ilist-chips .chip { flex: none; }
 .ilist-chips .chip svg { margin-right: -2px; color: currentColor; opacity: 0.7; }
+/* Later and the Archive say what they hold in a line under the bar. */
+.ilist-note { flex: none; margin: 0; padding: 0 20px 14px; font-size: var(--t-sm); color: var(--muted); }
 .ilist-ruler { position: absolute; top: 0; left: 0; display: flex; gap: 6px; visibility: hidden; pointer-events: none; }
 
-.irows { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 6px 8px 24px; outline: none; }
+.irows { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 6px 8px 24px; border-top: 1px solid var(--line); outline: none; }
 /* The open row's grey: one highlight under the rows, in the open row's slot. It holds still while a settled row closes
    and the next rises into it, and slides when you move. Quiet, so the open item's title and its button lead. */
 .irow-hl { position: absolute; top: 0; left: 0; z-index: 0; border-radius: var(--r-card); background: var(--sunken); opacity: 0; pointer-events: none; }
@@ -221,10 +219,9 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 .d-thread .reader-head > svg { margin-left: 0; }
 .d-thread .reader-body { overflow: visible; padding: 22px 0 40px; }
 
-/* Nothing to list: one pane, its title, and a card with what this is for and one way on. */
+/* Nothing to list: one pane, the list's bar across its top, and a card with what this is for and one way on. */
 .ibx-one { height: 100%; display: flex; flex-direction: column; min-height: 0; }
-.ibx-one-head { padding-left: 24px; }
-.ibx-one .ilist-chips { padding-left: 24px; }
+.ibx-one .ilist-bar { padding-left: 24px; }
 .ibx-one-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; padding: 0 24px 48px; }
 /* The parts sheet's empty pattern, as page type: the Display title the heaviest mark, a line on what this is for, and
    the one action, in the upper third. No box: a dashed edge means "proposed" in this app. */
@@ -243,7 +240,6 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 .ibx-keys > div { display: contents; }
 .ibx-keys dt { display: flex; align-items: center; gap: 4px; color: var(--muted); }
 .ibx-keys dd { margin: 0; line-height: 1.4; text-wrap: pretty; }
-.ibx-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @container detail (max-width: 640px) {
   .ibx-detail, .d-bar, .d-body, .d-foot { --d-pad: 28px; }
