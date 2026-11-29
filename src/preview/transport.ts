@@ -392,6 +392,18 @@ export function previewTransport(): Transport {
     return [];
   }
 
+  /** Your words about every card of a run still asking for your answer, in the line the app writes before them: a
+   *  reply that answers none, like a question about one card. */
+  function askAboutCards({ runId, text }: Commands["ask_about_cards"]["args"]): Run {
+    const r = need(runId);
+    const named = r.cards.filter(isOpen).map((c) => `"${c.message}"`);
+    const last = named.pop();
+    if (!last) throw { code: "conflict", message: "Those cards were already answered." };
+    const line = named.length ? `About your cards ${named.join(", ")} and ${last}, which stay open until I answer them` : `About your card ${last}, which stays open until I answer it`;
+    const root = need(rootOf(r));
+    return respond(newRun(r.employeeId, { type: "reply", toRunId: root.id, label: root.title ?? "Report", task: startedByYou(root), card: false }, `${line}:\n\n${text}`, { aboutCard: true }));
+  }
+
   // ---------------------------------------------------------------- requests and people
 
   function request(id: string): HumanRequest {
@@ -641,6 +653,7 @@ export function previewTransport(): Transport {
       return respond(newRun(r.employeeId, r.kind, r.prompt, { allowOnce: always ? [] : rules, omegaWrote: true }), "Done. The draft campaign is ready to schedule for 30 January.");
     },
     answer_card: answerCard,
+    ask_about_cards: askAboutCards,
     card_file: ({ runId, card }) => {
       const path = need(runId).cards[card]?.file;
       const text = path ? w.textFiles[path] : undefined;
