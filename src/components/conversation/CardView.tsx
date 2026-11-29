@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { call } from "../../api/client";
 import type { Card, CardAnswer, CardItem, CardReply, EmployeeView, LabelledFile, Proposal, Run } from "../../api/types";
@@ -287,8 +287,14 @@ function Sending({ p, short = false }: { p: PendingAnswer; short?: boolean }) {
   );
 }
 
+/** A press on a line's disabled button (a second click while it sends) leaves the typing focus in the line; the
+ *  enabled ones put it back themselves. */
+export const keepFocus = (ev: PointerEvent) => { if (ev.target instanceof Element && ev.target.closest("button:disabled")) ev.preventDefault(); };
+
 /** A line under an open card: Enter answers it in your own words, this card only. Ask sends the words as a question,
- *  and Summarise asks for the card in three short lines; either way the card stays open for your answer. */
+ *  and Summarise asks for the card in three short lines; either way the card stays open for your answer. The line
+ *  keeps the focus while it sends: a key pressed outside it reaches the Inbox's shortcuts, where Enter answers the
+ *  cards. */
 export function CardText({ name, hint, text, setText, sending, onText, onAsk, autoFocus = false }: {
   name: string;
   autoFocus?: boolean;
@@ -301,19 +307,31 @@ export function CardText({ name, hint, text, setText, sending, onText, onAsk, au
   /** Resolves whether the question went. */
   onAsk: (text: string) => Promise<boolean>;
 }) {
+  const input = useRef<HTMLInputElement>(null);
+  const going = useRef(false);
   const said = text.trim();
+  const answer = () => {
+    input.current?.focus();
+    if (!going.current && !sending && said) onText(said);
+  };
+  const ask = async (words: string, clear: boolean) => {
+    input.current?.focus();
+    if (going.current || sending) return;
+    going.current = true;
+    try { if ((await onAsk(words)) && clear) setText(""); } finally { going.current = false; }
+  };
   return (
-    <div className="card-text">
+    <div className="card-text" onPointerDown={keepFocus}>
       <input
-        className="input" value={text} disabled={sending} placeholder={hint} aria-label={hint} data-card-reply autoFocus={autoFocus}
+        ref={input} className="input" value={text} readOnly={sending} placeholder={hint} aria-label={hint} data-card-reply autoFocus={autoFocus}
         onChange={(ev) => setText(ev.target.value)}
-        onKeyDown={(ev) => { if (ev.key === "Enter" && !ev.nativeEvent.isComposing && said) { ev.preventDefault(); onText(said); } }}
+        onKeyDown={(ev) => { if (ev.key === "Enter" && !ev.nativeEvent.isComposing && said) { ev.preventDefault(); answer(); } }}
       />
-      <button className="btn btn-sm" disabled={sending || !said} data-tip="Answers the card in your words (Enter)" onClick={() => onText(said)}>Send</button>
-      <button className="btn btn-ghost btn-sm" disabled={sending || !said} data-tip="Sends it as a question. The card stays open." onClick={async () => { if (await onAsk(said)) setText(""); }}>
+      <button className="btn btn-sm" disabled={sending || !said} data-tip="Answers the card in your words (Enter)" onClick={answer}>Send</button>
+      <button className="btn btn-ghost btn-sm" disabled={sending || !said} data-tip="Sends it as a question. The card stays open." onClick={() => void ask(said, true)}>
         <Icon name="ask" size={14} /> Ask
       </button>
-      <button className="btn btn-ghost btn-sm" disabled={sending} data-tip={`${name} sums it up in three short lines. The card stays open.`} onClick={() => void onAsk(SUMMARISE)}>
+      <button className="btn btn-ghost btn-sm" disabled={sending} data-tip={`${name} sums it up in three short lines. The card stays open.`} onClick={() => void ask(SUMMARISE, false)}>
         <Icon name="lines" size={14} /> Summarise
       </button>
     </div>

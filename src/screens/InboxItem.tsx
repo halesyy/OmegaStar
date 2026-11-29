@@ -19,7 +19,7 @@ import { ProposalActions, ProposalRecord, hireTitle } from "../components/Propos
 import { Avatar, tipWhenCut } from "../components/ui";
 import { CardImages } from "../components/conversation/CardImages";
 import { CardLink, webUrl } from "../components/conversation/CardLink";
-import { CardList, CardProposal, CardText, CardView, CardWork } from "../components/conversation/CardView";
+import { CardList, CardProposal, CardText, CardView, CardWork, keepFocus } from "../components/conversation/CardView";
 import { lines } from "../components/conversation/RowHistory";
 import { ThreadView, useRetry } from "../components/conversation/ThreadView";
 import { WhatIChanged } from "../components/conversation/WhatIChanged";
@@ -662,7 +662,7 @@ function EntryReply({ who, sending, onSend }: { who: string; sending: boolean; o
   const hint = `Ask ${who} about these, or tell them more`;
   return (
     <div className="d-q-words d-entry-reply enter-drop">
-      <div className="card-text">
+      <div className="card-text" onPointerDown={keepFocus}>
         <input
           ref={input} className="input" value={text} readOnly={sending} placeholder={hint} aria-label={hint} data-card-reply autoFocus
           onChange={(ev) => setText(ev.target.value)}
