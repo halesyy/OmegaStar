@@ -18,9 +18,9 @@ import { PhoneGroup } from "./settings/Phone";
 import { ProxyGroup } from "./settings/Proxy";
 import "./Settings.css";
 
-/** Every time zone this computer knows, with `current` too if it is not among them. */
+/** Every time zone this computer knows (none where the system is too old to list them), with `current` too if it is not among them. */
 function timeZones(current: string): string[] {
-  const known = (Intl as unknown as { supportedValuesOf(key: "timeZone"): string[] }).supportedValuesOf("timeZone");
+  const known = (Intl as unknown as { supportedValuesOf?(key: "timeZone"): string[] }).supportedValuesOf?.("timeZone") ?? [];
   return known.includes(current) ? known : [...known, current].sort();
 }
 
