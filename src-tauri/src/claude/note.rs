@@ -56,6 +56,8 @@ const NOTE_LINES: usize = 8;
 
 const ANSWER_LINES: usize = 10;
 
+const SEEN_LINES: usize = 10;
+
 fn ended(r: &Run) -> Ts {
     r.ended_at.unwrap_or(r.created_at)
 }
@@ -206,6 +208,9 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
 
     let news = o.news.iter().map(|(at, who, text)| format!("{who}, {}: {}", office_time(*at, tz), clip(&one_line(text), 1500))).collect();
     sections.push(("News from colleagues. It needs no reply:".into(), news));
+    let seen = o.news_seen.iter().map(|(at, who, text)| (*at, format!("{who}, {}, already seen in an earlier run: {}", office_time(*at, tz), clip(&one_line(text), 1500)))).collect();
+    let set = if run.check_id().is_some() { "check was set" } else { "routine last ran or was set" };
+    sections.push((format!("News from colleagues since this {set}. It may settle what this run would do or ask:"), newest_first(seen, SEEN_LINES)));
     let held = o
         .held
         .iter()
@@ -424,6 +429,22 @@ mod tests {
         assert!(text.contains(", so it is no longer in Pat's Inbox."), "{text}");
         assert!(text.find("News from colleagues").unwrap() < text.find("Reports from your team").unwrap(), "news comes first: {text}");
         assert!(!text.contains('\u{2014}'), "{text}");
+    }
+
+    #[test]
+    fn a_check_or_routine_hears_the_latest_news_already_seen_in_an_earlier_run() {
+        let now = chrono::Utc::now();
+        let seen = (0..12).map(|i| (now - chrono::Duration::minutes(i), "Ada".to_string(), format!("Order {i} is cancelled."))).collect();
+        let mut s = snap();
+        s.opening = Some(Opening { now, since: Some(now - chrono::Duration::hours(1)), news_seen: seen, ..Opening::default() });
+        let check = first_message(&s, &run(scheduled("check:c1", true)));
+        assert!(check.contains("\n\nNews from colleagues since this check was set. It may settle what this run would do or ask:\n- Ada, "), "{check}");
+        assert!(check.contains(", already seen in an earlier run: Order 0 is cancelled.\n"), "{check}");
+        assert!(check.contains(": Order 9 is cancelled.\n- (2 older entries left out)"), "newest first, at most 10: {check}");
+        assert!(!check.contains("Order 10"), "{check}");
+        let routine = first_message(&s, &run(scheduled("s1", true)));
+        assert!(routine.contains("\n\nNews from colleagues since this routine last ran or was set. It may settle what this run would do or ask:\n"), "{routine}");
+        assert!(!routine.contains('\u{2014}'), "{routine}");
     }
 
     #[test]

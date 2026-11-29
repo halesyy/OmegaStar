@@ -6,6 +6,7 @@ mod commands;
 mod error;
 #[cfg(test)]
 mod fixtures;
+mod gh;
 mod health;
 mod log;
 mod mcp;
@@ -403,6 +404,7 @@ pub fn run() {
             office.spawn_backup_monitor();
             office.spawn_tidy_monitor();
             office.spawn_watch_monitor();
+            office.spawn_pr_monitor();
             office.spawn_transcript_sweep();
             office.spawn_transcript_compaction();
             spawn_remote_status(app.handle().clone(), &remote);

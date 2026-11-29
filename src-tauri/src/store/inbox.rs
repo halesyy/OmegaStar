@@ -272,11 +272,27 @@ impl Store {
         Ok(v)
     }
 
+    /// News for an employee sent after `since`, read or not, oldest first.
+    pub fn news_since(&self, employee_id: &str, since: Ts) -> Result<Vec<News>> {
+        let mut st = self.conn.prepare("SELECT data FROM news WHERE employee_id = ? AND created_at > ? ORDER BY created_at, rowid")?;
+        let v = readable("news", st.query_map(params![employee_id, ms(since)], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
     /// Makes the news `run_id`'s opening note showed unread again, for a run that never started. Returns how many.
     pub fn unread_news_of(&self, run_id: &str) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE news SET read_at = NULL, data = json_remove(data, '$.readAt', '$.readIn') WHERE json_valid(data) AND json_extract(data, '$.readIn') = ?",
             [run_id],
         )?)
+    }
+
+    /// The news `run_id` sent an employee, read or not, oldest first.
+    pub fn news_sent_in(&self, employee_id: &str, run_id: &str) -> Result<Vec<News>> {
+        let mut st = self.conn.prepare(
+            "SELECT data FROM news WHERE employee_id = ?1 AND json_valid(data) AND json_extract(data, '$.sentIn') = ?2 ORDER BY created_at, rowid",
+        )?;
+        let v = readable("news", st.query_map(params![employee_id, run_id], |r| from_row(r, 0))?)?;
+        Ok(v)
     }
 }

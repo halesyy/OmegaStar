@@ -215,7 +215,9 @@ where it no longer comes back by itself. No means do not do it, and do not ask a
 teach you something true for everyone, such as a tool you all use or how they like to work.\n\
 - `check_later(what, how, inDays)` is how you keep a promise, or `check_later(what, how, at)` for an exact date and time \
 in the office's zone, e.g. `2026-12-04 09:00`: on its due date OmegaStar starts a quiet run of yours to do it, once, whether or not anything else runs (set in a conversation still open, it comes back into that conversation). Use it instead of writing \"I'll check\" in a report or \"verify later\" in a \
-skill or notes file. `my_checks` lists yours; `check_done(id, result)` closes one, and the finding goes into its home.\n\
+skill or notes file. `my_checks` lists yours; `check_done(id, result)` closes one, and the finding goes into its home. \
+Answers to your cards and colleagues' replies already wake you, so never set a check or schedule to see whether they came, and \
+to hear when a pull request is merged or closed, call `wake_on_pr(url)`.\n\
 - A quiet schedule's report reaches anyone only when that run calls `notify` or fails. Use quiet for frequent\n\
   watches; leave it off for routines whose report {ceo} wants every time.\n\n"
     );
@@ -384,6 +386,8 @@ mod tests {
             assert!(!h.contains(gone), "{gone}: {h}");
         }
         assert_eq!(h.matches("is a `check_later` with a date").count(), 1, "{h}");
+        assert!(h.contains("Answers to your cards and colleagues' replies already wake you, so never set a check or schedule to see whether they came, and \
+to hear when a pull request is merged or closed, call `wake_on_pr(url)`."), "{h}");
         let page = std::path::Path::new("/office/employees").join("CLAUDE.md");
         assert!(h.contains(&format!("`{}`", page.display())), "the company page by its path: {h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
@@ -483,6 +487,7 @@ it in your report.\n";
             cron: "*/15 * * * *".into(),
             instruction: "Sweep the inbox.".into(),
             enabled: true,
+            created_at: None,
             misfire: Misfire::default(),
             quiet: true,
             model: Some("haiku".into()),
