@@ -346,7 +346,7 @@ impl Office {
     /// never ends. Nothing is stored when it is watched already, gh cannot say how it stands, or it has already ended.
     pub async fn wake_on_pr_tool(&self, gh: &impl Gh, run_id: &str, caller: &Employee, url: &str) -> Result<Value> {
         let pr = PrLink::parse(url).ok_or_else(|| AppError::invalid("url must be the address of a pull request on GitHub, like https://github.com/acme/shop/pull/12"))?;
-        let watching = || -> Result<Option<Check>> { Ok(self.db().checks(&caller.id, Some(CheckState::Open))?.into_iter().find(|c| watches(c, &pr))) };
+        let watching = || -> Result<Option<Check>> { Ok(self.db().checks(&caller.id, Some(CheckState::Open))?.into_iter().find(|c| watches(c, &pr, now()))) };
         if let Some(c) = watching()? {
             return Ok(json!({ "check": c, "note": "You already have this pull request watched, so nothing was added." }));
         }
@@ -361,7 +361,7 @@ impl Office {
         let c = {
             let db = self.db();
             let open = db.checks(&caller.id, Some(CheckState::Open))?;
-            if let Some(c) = open.iter().find(|c| watches(c, &pr)) {
+            if let Some(c) = open.iter().find(|c| watches(c, &pr, now())) {
                 return Ok(json!({ "check": c, "note": "You already have this pull request watched, so nothing was added." }));
             }
             if open.len() >= MAX_OPEN_CHECKS {
@@ -467,9 +467,9 @@ fn turned(c: &Check, t: &Thread) -> bool {
     t.replies.iter().any(|r| r.check.as_deref() == Some(c.id.as_str()) && r.created_at >= c.due_at)
 }
 
-/// Whether `c` is a watch on `pr` that has not ended yet. Pure.
-fn watches(c: &Check, pr: &PrLink) -> bool {
-    c.pr.as_ref().is_some_and(|p| p.ended.is_none() && p.url.eq_ignore_ascii_case(&pr.url()))
+/// Whether `c` still watches `pr` at `at`: it has not ended, and has not come due as a plain check. Pure.
+fn watches(c: &Check, pr: &PrLink, at: Ts) -> bool {
+    c.due_at > at && c.pr.as_ref().is_some_and(|p| p.ended.is_none() && p.url.eq_ignore_ascii_case(&pr.url()))
 }
 
 /// Which pull request it was, how it ended and when, in a sentence. Pure.
@@ -1325,11 +1325,17 @@ mod tests {
         assert_eq!(again["note"], "You already have this pull request watched, so nothing was added.");
         assert_eq!((office.checks(&ada.id).unwrap().len(), open.asked()), (1, 1));
 
+        let waited_out = Check { due_at: now() - chrono::Duration::minutes(1), ..office.checks(&ada.id).unwrap().remove(0) };
+        office.db().save_check(&waited_out).unwrap();
+        let fresh = office.wake_on_pr_tool(&open, "run-3", &ada, PR).await.unwrap();
+        assert_ne!(fresh["check"]["id"], waited_out.id.as_str());
+        assert_eq!(office.db().pr_watches(now()).unwrap().len(), 1);
+
         let closed = FakeGh::says(Ok(Some(PrEnd { state: PrState::Closed, at: now() })));
         let done = office.wake_on_pr_tool(&closed, "run-1", &ada, "https://github.com/acme/shop/pull/13").await.unwrap();
         assert!(done["note"].as_str().unwrap().starts_with("Pull request acme/shop#13 was closed without merging on "), "{done}");
         assert!(done.get("check").is_none());
-        assert_eq!(office.checks(&ada.id).unwrap().len(), 1);
+        assert_eq!(office.checks(&ada.id).unwrap().len(), 2);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
