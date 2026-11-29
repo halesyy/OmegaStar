@@ -446,9 +446,10 @@ export function InboxScreen() {
           break;
         }
         case "r": {
-          const reply = q("[data-card-reply]") ?? q(".d-thread textarea");
+          const reply = q("[data-card-reply]") ?? q("[data-entry-reply]:not(:disabled)") ?? q(".d-thread textarea");
           if (!reply) return;
-          reply.focus();
+          if (reply.matches("[data-entry-reply]")) reply.click();
+          else reply.focus();
           break;
         }
         case "e": {
