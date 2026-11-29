@@ -19,6 +19,7 @@ import { ErrorNote, Popover, Skeleton } from "../ui";
 import { ChatSurface, type ChatSurfaceHandle } from "./ChatSurface";
 import { ReaderPane } from "./ReaderPane";
 import { Turn, Waiting, WhoLine } from "./ChatTurn";
+import { WhatIChanged } from "./WhatIChanged";
 import { WorkLine } from "./WorkLine";
 import type { LiveRun } from "../../lib/runs";
 import "./Chat.css";
@@ -241,6 +242,7 @@ function ReportTurn({ turn, e, blocked, retry, streak = false, earlier = false }
           <RunCards run={root} e={e} />
           {retry ? <div className="thread-retry"><RetryButton run={root} name={firstName(e.name)} /></div> : null}
           {blocked && root.denials.length > 0 ? <BlockedCard run={root} employee={e} /> : null}
+          <WhatIChanged run={root} />
         </div>
       </div>
     </div>

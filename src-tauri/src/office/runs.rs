@@ -2433,6 +2433,48 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_that_edits_a_skill_carries_what_it_changed_and_one_that_edits_none_carries_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_path("what-it-changed");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        let skill = office.skills_dir(&ada.id).join("supplier-orders").join("SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(&skill, "Order on Mondays.\n").unwrap();
+        let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done.", "permission_denials": [] });
+        let claude = dir.join("claude");
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+        let run_with = |script: String| {
+            fs::write(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n")).unwrap();
+            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+            let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+            let (started, _) = office.claim_runnable().unwrap();
+            assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![run.id.as_str()]);
+            (office.clone(), started[0].clone())
+        };
+
+        let (o, edits) = run_with(format!("printf 'Order on Mondays and Thursdays.\\n' > '{}'\n", skill.display()));
+        o.execute(edits.clone()).await;
+        let ran = office.run(&edits.id).unwrap();
+        assert_eq!(ran.state, RunState::Succeeded);
+        assert_eq!(ran.skill_changes, vec![SkillChange { skill: "supplier-orders".into(), file: "SKILL.md".into(), change: ChangeKind::Modified }]);
+        let history = office.skill_history(&ada.id).unwrap();
+        let diff: Vec<_> = history.iter().filter(|r| r.run_id.as_deref() == Some(edits.id.as_str())).map(|r| (r.before.as_deref(), r.after.as_deref())).collect();
+        assert_eq!(diff, vec![(Some("Order on Mondays.\n"), Some("Order on Mondays and Thursdays.\n"))], "its diff is on record under its id");
+
+        let (o, idle) = run_with(String::new());
+        o.execute(idle.clone()).await;
+        let ran = office.run(&idle.id).unwrap();
+        assert_eq!(ran.state, RunState::Succeeded);
+        assert!(ran.skill_changes.is_empty(), "{:?}", ran.skill_changes);
+        assert!(office.skill_history(&ada.id).unwrap().iter().all(|r| r.run_id.as_deref() != Some(idle.id.as_str())));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_run_cut_off_by_a_restart_carries_on_without_reporting_back() {
         let dir = temp_dir("restart");
