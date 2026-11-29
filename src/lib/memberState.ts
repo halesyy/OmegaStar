@@ -15,6 +15,9 @@ export function employeeState(e: EmployeeView, employees: EmployeeView[], people
     const word = e.lastRun.denials.length ? "Needs your OK" : e.lastRun.state === "lost" ? "Interrupted" : "Last run failed";
     return { tone: e.lastRun.denials.length ? "attn" : "fail", word, about: null, run: e.lastRun };
   }
+  if (e.lastRun?.looseEnds && e.lastRun.cards.some((c) => c.proposal?.type === "resume" && !c.answer)) {
+    return { tone: "attn", word: "Finished with loose ends", about: null, run: e.lastRun };
+  }
   if (e.nextFire) return { tone: "plain", word: `Next run ${whenInline(e.nextFire)}`, about: null, run: null };
   return { tone: "plain", word: "Works when asked", about: null, run: null };
 }

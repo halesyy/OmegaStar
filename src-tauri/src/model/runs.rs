@@ -370,6 +370,11 @@ pub struct Run {
     /// For an answered run: times it was queued again because an earlier attempt failed.
     #[serde(default)]
     pub redelivered: u32,
+    /// It succeeded, but Claude Code stopped helpers of it (sub-agents, monitors, shells) that were still working, so
+    /// it finished with loose ends: their names as Claude Code gave them, empty when it named none. None when it
+    /// stopped none.
+    #[serde(default)]
+    pub loose_ends: Option<Vec<String>>,
 }
 
 impl Run {
@@ -419,6 +424,7 @@ impl Run {
             reports: vec![],
             noted_in: None,
             redelivered: 0,
+            loose_ends: None,
         }
     }
 
@@ -764,8 +770,10 @@ mod tests {
         let mut run = serde_json::to_value(Run::new("e1", RunKind::Reply { to_run_id: "r1".into(), label: "Sweep".into(), task: false, card: true }, "Chose: Not now.".into(), Utc::now())).unwrap();
         run.as_object_mut().unwrap().remove("cards");
         run["kind"].as_object_mut().unwrap().remove("card");
+        run.as_object_mut().unwrap().remove("looseEnds");
         let run: Run = serde_json::from_value(run).unwrap();
         assert!(run.cards.is_empty());
+        assert_eq!(run.loose_ends, None, "an older run finished with nothing left");
         assert_eq!(run.kind, RunKind::Reply { to_run_id: "r1".into(), label: "Sweep".into(), task: false, card: false });
     }
 

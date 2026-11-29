@@ -604,6 +604,7 @@ mod tests {
             cron: cron.into(),
             instruction: "Go.".into(),
             enabled: true,
+            created_at: None,
             misfire: Misfire::CatchUp,
             quiet: !review,
             model: None,

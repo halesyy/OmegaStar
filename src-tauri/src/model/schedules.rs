@@ -43,6 +43,9 @@ pub struct Schedule {
     pub cron: String,
     pub instruction: String,
     pub enabled: bool,
+    /// When it was first saved, kept through edits; `None` for one an older build saved.
+    #[serde(default)]
+    pub created_at: Option<Ts>,
     /// Kept only so older builds, which require it, can read schedules this build saves. Always CatchUp; nothing reads it.
     #[serde(default)]
     pub misfire: Misfire,
