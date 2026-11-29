@@ -276,6 +276,7 @@ fn news_is_unread_until_marked() {
         created_at: Utc::now() - chrono::Duration::minutes(mins),
         read_at: None,
         read_in: None,
+        sent_in: None,
     };
     let (later, earlier) = (news("The till is counted.", 5), news("The shelf is counted.", 10));
     db.save_news(&later).unwrap();
@@ -290,6 +291,34 @@ fn news_is_unread_until_marked() {
     assert_eq!(db.unread_news_of("r2").unwrap(), 0);
     assert_eq!(db.unread_news_of("r1").unwrap(), 1);
     assert_eq!(db.unread_news(&bo.id).unwrap(), vec![earlier, later]);
+
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn news_since_an_instant_counts_read_and_unread() {
+    let dir = temp_dir();
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let (ada, bo) = (employee("Ada", None), employee("Bo", None));
+    let news = |text: &str, mins: i64| News {
+        id: uuid::Uuid::new_v4().to_string(),
+        employee_id: bo.id.clone(),
+        from: ada.id.clone(),
+        text: text.into(),
+        created_at: Utc::now() - chrono::Duration::minutes(mins),
+        read_at: None,
+        read_in: None,
+        sent_in: None,
+    };
+    let (old, read, unread) = (news("The shelf is counted.", 30), news("The till is counted.", 10), news("The door is locked.", 5));
+    db.save_news(&old).unwrap();
+    db.save_news(&unread).unwrap();
+    db.save_news(&News { read_at: Some(Utc::now()), read_in: Some("r1".into()), ..read.clone() }).unwrap();
+
+    let since: Vec<String> = db.news_since(&bo.id, Utc::now() - chrono::Duration::minutes(20)).unwrap().into_iter().map(|n| n.text).collect();
+    assert_eq!(since, vec!["The till is counted.", "The door is locked."], "read or not, oldest first, none from before");
+    assert!(db.news_since(&ada.id, Utc::now() - chrono::Duration::minutes(20)).unwrap().is_empty());
 
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
@@ -973,6 +1002,7 @@ fn the_latest_number_and_report_are_found() {
         cron: "0 7 * * 1".into(),
         instruction: "Go.".into(),
         enabled: true,
+        created_at: None,
         misfire: Misfire::CatchUp,
         quiet: !review,
         model: None,
