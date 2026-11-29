@@ -109,6 +109,10 @@ impl Office {
             return Err(AppError::invalid("the management key is the proxy's management secret, not one of its API keys"));
         }
         let prev = self.settings()?;
+        s.time_zone = match s.time_zone.as_deref().map(str::trim) {
+            None | Some("") => prev.time_zone.clone(),
+            Some(z) => Some(z.parse::<chrono_tz::Tz>().map_err(|_| AppError::invalid(format!("{z} is not a time zone")))?.name().to_string()),
+        };
         let old = prev.backup;
         // Only a changed folder, or turning backups on, is checked: an unusable default folder must
         // not block unrelated settings.
@@ -116,8 +120,20 @@ impl Office {
         if s.backup.dir != old.dir || enabling {
             backup::validate_dir(&s.backup.dir, self.data_dir())?;
         }
-        self.db().set_settings(&s)?;
+        {
+            let db = self.db();
+            db.set_settings(&s)?;
+            // Every schedule counts its slots from now in the new zone, so none fires for a slot it only now passed.
+            if s.time_zone != prev.time_zone {
+                for (schedule, _) in db.all_schedules()? {
+                    db.set_last_slot(&schedule.id, now())?;
+                }
+            }
+        }
         self.sink().settings_changed(&s);
+        if s.time_zone != prev.time_zone {
+            self.sink().org_changed();
+        }
         if s.backup != old {
             self.sink().backup_updated(&self.backup_status()?);
         }
@@ -685,6 +701,19 @@ mod tests {
         assert!(office.save_settings(with(1320, 1440)).is_err(), "midnight is minute 0");
         let saved = office.save_settings(with(1320, 480)).unwrap();
         assert_eq!(office.settings().unwrap().notifications, saved.notifications, "overnight, 10 pm to 8 am");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_office_time_zone_changes_only_to_a_zone_you_pick() {
+        let dir = temp_dir("zone");
+        let office = open_office(&dir).await;
+        let with = |zone: Option<&str>| AppSettings { time_zone: zone.map(String::from), ..office.settings().unwrap() };
+        office.save_settings(with(Some("Australia/Sydney"))).unwrap();
+        assert_eq!(office.save_settings(with(Some("Atlantis/Lost"))).unwrap_err().message, "Atlantis/Lost is not a time zone");
+        assert_eq!(office.save_settings(with(None)).unwrap().time_zone.as_deref(), Some("Australia/Sydney"), "leaving it out keeps it");
+        assert_eq!(office.save_settings(with(Some("Europe/London"))).unwrap().time_zone.as_deref(), Some("Europe/London"));
+        assert_eq!(office.settings().unwrap().zone(), chrono_tz::Europe::London);
         let _ = fs::remove_dir_all(&dir);
     }
 

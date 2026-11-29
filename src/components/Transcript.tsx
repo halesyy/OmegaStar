@@ -19,12 +19,16 @@ export type ToolItem = { id: string; tool: string; brief: string; result: { ok: 
 
 /** Fold raw events into display items: pair tool calls with results, group consecutive tools. A message you sent while
  *  the employee worked reads where they took it (its `heard`), as Claude Code shows a queued message once it goes in;
- *  until then it waits at the end. One from an older build, with no id, reads where it was sent. */
+ *  until then it waits at the end. One from an older build, with no id, reads where it was sent. A failed result is
+ *  kept only while it is how the reply stands: once Claude Code starts again, speaks, takes a step or ends again (a
+ *  limit turned an attempt away and the next one got through), it is left out. */
 export function toItems(events: RunEvent[]): TranscriptItem[] {
   const out: TranscriptItem[] = [];
   const toolIndex = new Map<string, ToolItem>();
   const sent = new Map(events.flatMap((ev) => (ev.type === "user" && ev.id ? [[ev.id, ev.text] as const] : [])));
   const heard = new Set(events.flatMap((ev) => (ev.type === "heard" ? [ev.id] : [])));
+  let stands = events.length - 1;
+  while (stands >= 0 && !["init", "text", "toolCall", "result"].includes(events[stands].type)) stands--;
   events.forEach((ev, i) => {
     const key = `e${i}`;
     switch (ev.type) {
@@ -51,7 +55,7 @@ export function toItems(events: RunEvent[]): TranscriptItem[] {
       case "requested": out.push({ kind: "requested", key, requestId: ev.requestId, personId: ev.personId, reqKind: ev.kind, message: ev.message }); break;
       case "proposedHire": out.push({ kind: "proposed", key, proposalId: ev.proposalId, name: ev.name, title: ev.title }); break;
       case "visual": out.push({ kind: "visual", key, id: ev.id, title: ev.title }); break;
-      case "result": out.push({ kind: "result", key, ok: ev.ok, text: ev.text }); break;
+      case "result": if (ev.ok || i === stands) out.push({ kind: "result", key, ok: ev.ok, text: ev.text }); break;
       // Sub-agents are the tasks applyEvents (lib/runs) keeps, not transcript items.
       case "taskStarted": case "taskProgress": case "taskEnded": break;
       default: { const never: never = ev; void never; }

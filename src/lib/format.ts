@@ -63,10 +63,27 @@ function clock(d: Date): string {
   return clockHM(d.getHours(), d.getMinutes());
 }
 
-/** "Mon 9:00 am", "Today 2:30 pm", "Tomorrow 8:00 am" */
-export function whenShort(isoStr: string | null, now = new Date()): string {
+/** `d`'s day and clock time in `zone` (an IANA name), as a Date on this computer's clock that reads the same; `d`
+ *  itself without a zone. */
+function onClockOf(d: Date, zone?: string): Date {
+  if (!zone) return d;
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(d);
+  const p = Object.fromEntries(parts.map((x) => [x.type, Number(x.value)]));
+  return new Date(p.year, p.month - 1, p.day, p.hour, p.minute);
+}
+
+/** The office's time zone and the city that names it ("Sydney" for Australia/Sydney), for labelling times read on
+ *  the office's clock; null when this computer is in that zone too, or none is set. */
+export function officeClock(zone: string | null | undefined): { zone: string; city: string } | null {
+  if (!zone || zone === Intl.DateTimeFormat().resolvedOptions().timeZone) return null;
+  return { zone, city: zone.slice(zone.lastIndexOf("/") + 1).replace(/_/g, " ") };
+}
+
+/** "Mon 9:00 am", "Today 2:30 pm", "Tomorrow 8:00 am"; on the clock of `zone` when one is given. */
+export function whenShort(isoStr: string | null, now = new Date(), zone?: string): string {
   if (!isoStr) return "";
-  const d = new Date(isoStr);
+  const d = onClockOf(new Date(isoStr), zone);
+  now = onClockOf(now, zone);
   const time = clock(d);
   const days = Math.round((startOfDay(d) - startOfDay(now)) / DAY_MS);
   if (days === 0) return `Today ${time}`;
@@ -77,8 +94,8 @@ export function whenShort(isoStr: string | null, now = new Date()): string {
 }
 
 /** whenShort for the middle of a sentence: "due today 2:30 pm", "next run Fri 8:00 am". */
-export function whenInline(isoStr: string | null, now = new Date()): string {
-  return whenShort(isoStr, now).replace(/^(Today|Tomorrow|Yesterday)/, (m) => m.toLowerCase());
+export function whenInline(isoStr: string | null, now = new Date(), zone?: string): string {
+  return whenShort(isoStr, now, zone).replace(/^(Today|Tomorrow|Yesterday)/, (m) => m.toLowerCase());
 }
 
 export function timeOrDay(isoStr: string, now = new Date()): string {

@@ -26,7 +26,7 @@ impl Office {
     pub fn team(&self, caller: &Employee) -> Result<Value> {
         let db = self.db();
         let now = now();
-        let today = day_start(now);
+        let today = day_start(now, &office_zone(&db)?);
         let reports: Vec<Value> = db
             .employees()?
             .iter()
@@ -108,11 +108,11 @@ impl Office {
     }
 
     pub fn my_requests(&self, caller: &Employee) -> Result<Value> {
-        let watch = self.settings()?.watch;
+        let settings = self.settings()?;
         let mut reqs = self.db().requests(&RequestFilter { employee_id: Some(caller.id.clone()), ..Default::default() })?;
         reqs.truncate(50);
         for r in &mut reqs {
-            Self::present_with(&watch, r);
+            Self::present_with(&settings, r);
         }
         Ok(json!({ "requests": reqs }))
     }
@@ -240,9 +240,11 @@ impl Office {
     }
 
     pub fn my_schedules(&self, caller: &Employee) -> Result<Value> {
+        let tz = self.settings()?.zone();
         Ok(json!({
             "schedules": self.schedules(&caller.id)?,
-            "localTime": Local::now().format("%Y-%m-%d %-I:%M %P (UTC%:z)").to_string(),
+            "officeTime": now().with_timezone(&tz).format("%Y-%m-%d %-I:%M %P").to_string(),
+            "timeZone": tz.name(),
         }))
     }
 
@@ -297,12 +299,13 @@ impl Office {
             return Err(AppError::invalid("instruction is required: what you do each time it fires"));
         }
         let s = self.save_schedule(d)?;
-        let when = match schedule::preview(&s.cron, now(), &Local) {
+        let tz = self.settings()?.zone();
+        let when = match schedule::preview(&s.cron, now(), &tz) {
             CronPreview::Ok { description, .. } => description,
             CronPreview::Err { error } => error,
         };
         let mut out = json!({ "schedule": s, "when": when });
-        if let Some(tip) = super::schedules::light_model_tip(&s) {
+        if let Some(tip) = super::schedules::light_model_tip(&s, &tz) {
             out["tip"] = tip.into();
         }
         Ok(out)
@@ -388,6 +391,17 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         Ok(json!({ "notified": notified, "note": note }))
     }
 
+    /// Whether run `run_id` is a turn of a conversation you sent a message in within LIVE of `at`, where its cards show
+    /// anyway.
+    pub(super) fn in_live_conversation(&self, run_id: &str, at: chrono::DateTime<chrono::Utc>) -> Result<bool> {
+        let db = self.db();
+        let root = db.run(run_id)?.and_then(|r| r.run.conversation_root().map(String::from));
+        Ok(match root.map(|id| db.run(&id)).transpose()?.flatten() {
+            Some(root) => root.run.replied_at.into_iter().chain([root.run.created_at]).max().is_some_and(|t| at - t < LIVE),
+            None => false,
+        })
+    }
+
     /// Raises `card` on `who`'s run `run_id` (`raise_card`) with a desktop notification, unless someone already asked you
     /// the same thing, or it shows quietly: an `edit` of their own open card about the same thing, a card raised again
     /// within QUIET_AFTER_CLOSE of their closing one about the same thing, or a turn of a conversation you sent a message
@@ -402,14 +416,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             Some(t) => self.db().withdrew_since(&who.id, t, since)? || lock(&self.0.active).values().any(|a| a.employee_id == who.id && a.cards.iter().any(closed)),
             None => false,
         };
-        let live = {
-            let db = self.db();
-            let root = db.run(run_id)?.and_then(|r| r.run.conversation_root().map(String::from));
-            match root.map(|id| db.run(&id)).transpose()?.flatten() {
-                Some(root) => root.run.replied_at.into_iter().chain([root.run.created_at]).max().is_some_and(|t| at - t < LIVE),
-                None => false,
-            }
-        };
+        let live = self.in_live_conversation(run_id, at)?;
         let message = card.message.clone();
         let first = self.raise_card(run_id, card)?;
         let notified = first && !edit && !reclosed && !live;
@@ -853,7 +860,7 @@ fn effort_arg(v: &str) -> Result<Option<Effort>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{open_office, saved_run, task};
+    use crate::fixtures::{open_office, saved_run, task, Told};
     use crate::office::fixtures::{employee, held_office, office, saved, standup, Office0};
 
     #[test]
@@ -929,19 +936,6 @@ mod tests {
             assert!(read.unwrap_err().message.starts_with("Nothing is at"));
         }
         drop(office);
-    }
-
-    /// A sink that keeps the desktop notifications, by body.
-    #[derive(Default)]
-    struct Told(std::sync::Mutex<Vec<String>>);
-    impl EventSink for Told {
-        fn org_changed(&self) {}
-        fn run_updated(&self, _run: &Run) {}
-        fn run_events(&self, _run_id: &str, _events: &[RunEvent]) {}
-        fn request_updated(&self, _request: &HumanRequest) {}
-        fn notify(&self, _title: &str, body: &str) {
-            self.0.lock().unwrap().push(body.to_string());
-        }
     }
 
     /// The Office on `o`'s store, held so nothing it queues starts, keeping its notifications in the sink it returns.

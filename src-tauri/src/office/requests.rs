@@ -8,10 +8,10 @@ const FAILURES_TO_NOTIFY: u32 = 3;
 
 impl Office {
     pub fn requests(&self, person_id: Option<String>, employee_id: Option<String>, state: Option<RequestState>) -> Result<Vec<HumanRequest>> {
-        let watch = self.settings()?.watch;
+        let settings = self.settings()?;
         let mut v = self.db().requests(&RequestFilter { person_id, employee_id, state })?;
         for r in &mut v {
-            Self::present_with(&watch, r);
+            Self::present_with(&settings, r);
         }
         Ok(v)
     }
@@ -139,16 +139,16 @@ has to start that work, hand it back with what they need to start it instead of 
 
     // ------------------------------------------------------------------ watching requests for replies
 
-    /// Fills a request's watch plan, which is derived and never stored.
-    pub(super) fn present_with(settings: &WatchSettings, r: &mut HumanRequest) {
-        let plan = watch::Facts::of(r).map(|f| watch::plan(&f, settings, &Local));
+    /// Fills a request's watch plan, which is derived and never stored, on the office's clock.
+    pub(super) fn present_with(settings: &AppSettings, r: &mut HumanRequest) {
+        let plan = watch::Facts::of(r).map(|f| watch::plan(&f, &settings.watch, &settings.zone()));
         if let Some(w) = watch_of(r) {
             w.plan = plan;
         }
     }
 
     pub(super) fn present(&self, mut r: HumanRequest) -> HumanRequest {
-        Self::present_with(&self.settings().map(|s| s.watch).unwrap_or_default(), &mut r);
+        Self::present_with(&self.settings().unwrap_or_default(), &mut r);
         r
     }
 
@@ -183,18 +183,18 @@ has to start that work, hand it back with what they need to start it instead of 
         Ok(db.employee(employee_id)?.map(|e| e.name).unwrap_or_else(|| "An employee".into()))
     }
 
-    /// What a run about a request starts from: who it went to, when, and the ask.
-    fn ask_brief(r: &HumanRequest, person: &str) -> String {
+    /// What a run about a request starts from: who it went to, when (in the office's zone `tz`), and the ask.
+    fn ask_brief(r: &HumanRequest, person: &str, tz: &chrono_tz::Tz) -> String {
         let sent = r.delivery.as_ref().map_or(r.created_at, |d| d.sent_at);
-        let due = r.due_at.map(|d| format!(", needed by {}", claude::local_time(d))).unwrap_or_default();
-        format!("Your {} to {person} (request `{}`), sent {}{due}:\n\n{}", r.kind.as_str(), r.id, claude::local_time(sent), r.message)
+        let due = r.due_at.map(|d| format!(", needed by {}", claude::office_time(d, tz))).unwrap_or_default();
+        format!("Your {} to {person} (request `{}`), sent {}{due}:\n\n{}", r.kind.as_str(), r.id, claude::office_time(sent, tz), r.message)
     }
 
     /// Queues a reply check or a nudge about a request, in a fresh session.
     fn queue_watch_run(db: &Store, r: &HumanRequest, nudge: bool, at: Ts) -> Result<Run> {
         let (request_id, person_id) = (r.id.clone(), r.person_id.clone());
         let kind = if nudge { RunKind::Nudge { request_id, person_id } } else { RunKind::ReplyCheck { request_id, person_id } };
-        let run = Run::new(&r.employee_id, kind, Self::ask_brief(r, &Self::person_name(db, &r.person_id)?), at);
+        let run = Run::new(&r.employee_id, kind, Self::ask_brief(r, &Self::person_name(db, &r.person_id)?, &office_zone(db)?), at);
         db.insert_run(&run, &run.id)?;
         Ok(run)
     }
@@ -223,7 +223,7 @@ has to start that work, hand it back with what they need to start it instead of 
             None
         } else {
             let kind = RunKind::Unanswered { request_id: r.id.clone(), person_id: r.person_id.clone() };
-            let mut run = Run::new(&r.employee_id, kind, Self::ask_brief(r, &person), at);
+            let mut run = Run::new(&r.employee_id, kind, Self::ask_brief(r, &person, &office_zone(db)?), at);
             let (session, quote) = Self::origin_session(db, r.run_id.as_deref(), &run.id)?;
             if let Some(q) = quote {
                 run.prompt += &format!("\n\nYou were talking with {}, whose message was:\n\n{q}", ceo_of(db)?);
@@ -265,8 +265,9 @@ has to start that work, hand it back with what they need to start it instead of 
         if settings.paused || self.0.sandbox {
             return Ok(());
         }
+        let tz = settings.zone();
         let s = settings.watch;
-        let model_may_run = watch::in_hours(at, &s.hours, &Local) && tidy::room_for_a_tidy(&self.usage_limits());
+        let model_may_run = watch::in_hours(at, &s.hours, &tz) && tidy::room_for_a_tidy(&self.usage_limits());
         let (mut changed, mut runs, mut notices, mut reads) = (vec![], vec![], vec![], vec![]);
         {
             let db = self.db();
@@ -276,7 +277,7 @@ has to start that work, hand it back with what they need to start it instead of 
                 if busy.contains(&r.employee_id) {
                     continue;
                 }
-                let plan = watch::plan(&f, &s, &Local);
+                let plan = watch::plan(&f, &s, &tz);
                 let due = plan.due(at);
                 let may_nudge = due == watch::Due::Nudge && model_may_run && !db.has_run_for(&r.id, RequestRun::Nudge)?;
                 let backing_off = f.failures > 0 && at < plan.next_check_at;
@@ -466,7 +467,7 @@ has to start that work, hand it back with what they need to start it instead of 
             let Some(newest) = j.replies.last() else { continue };
             let through = Seen { id: newest.id.clone(), at: newest.at };
             let words = j.replies.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
-            let response = watch::replies(&j.messages, d, None).iter().map(|m| format!("{}: {}", claude::local_time(m.at), m.text)).collect::<Vec<_>>().join("\n");
+            let response = watch::replies(&j.messages, d, None).iter().map(|m| format!("{}: {}", claude::office_time(m.at, &settings.zone()), m.text)).collect::<Vec<_>>().join("\n");
             let (applied, judged, r, notice) = {
                 let db = self.db();
                 let Some(mut r) = db.request(&j.id)? else { continue };
@@ -516,7 +517,7 @@ has to start that work, hand it back with what they need to start it instead of 
                     continue;
                 }
                 // What was just read (an acknowledgement, say) can move the nudge and the give-up.
-                match (it.after, watch::plan(&f, &settings.watch, &Local).due(at)) {
+                match (it.after, watch::plan(&f, &settings.watch, &settings.zone()).due(at)) {
                     (After::Nudge, watch::Due::Nudge) if !db.has_run_for(&r.id, RequestRun::Nudge)? => {
                         notices.push(Self::nudge_notice(&db, &r)?);
                         runs.push(Self::nudge(&db, &mut r, at)?);
@@ -701,5 +702,35 @@ mod tests {
         assert_eq!(quoted(&turn.id), ("fresh".to_string(), Some("Ask the supplier for a date.".to_string())));
         assert_eq!(quoted(&answered.id), ("fresh".to_string(), None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_watched_request_keeps_to_business_hours_on_the_office_clock() {
+        // Friday 6 November 2026 at 5:30 pm in Sydney, after hours there, though inside them in UTC.
+        let sent: Ts = "2026-11-06T06:30:00Z".parse().unwrap();
+        let locator = Locator::Other { text: "Asked in the supplier thread".into() };
+        let delivery = Delivery::new(watch::Sent { locator, sender_id: None, sent_at: sent, via: "send".into() }, DeliverySource::Employee, RequestKind::Question);
+        let r = HumanRequest {
+            id: "q1".into(),
+            person_id: "p1".into(),
+            employee_id: "e1".into(),
+            run_id: None,
+            kind: RequestKind::Question,
+            message: "When does the supplier order ship?".into(),
+            due_at: None,
+            channel_id: None,
+            state: RequestState::Open,
+            response: None,
+            created_at: sent,
+            resolved_at: None,
+            delivery: Some(delivery),
+        };
+        let next_check = |zone: &str| {
+            let mut r = r.clone();
+            Office::present_with(&AppSettings { time_zone: Some(zone.into()), ..AppSettings::default() }, &mut r);
+            r.delivery.and_then(|d| d.watch).and_then(|w| w.plan).unwrap().next_check_at
+        };
+        assert_eq!(next_check("Australia/Sydney"), "2026-11-08T22:00:00Z".parse::<Ts>().unwrap(), "9 am Monday in Sydney");
+        assert!(next_check("UTC") < "2026-11-06T17:00:00Z".parse::<Ts>().unwrap(), "the same afternoon in UTC");
     }
 }
