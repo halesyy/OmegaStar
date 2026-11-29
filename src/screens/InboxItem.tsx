@@ -19,7 +19,7 @@ import { ProposalActions, ProposalRecord, hireTitle } from "../components/Propos
 import { Avatar, tipWhenCut } from "../components/ui";
 import { CardImages } from "../components/conversation/CardImages";
 import { CardLink, webUrl } from "../components/conversation/CardLink";
-import { CardFile, CardList, CardProposal, CardText, CardView, keepFocus } from "../components/conversation/CardView";
+import { CardList, CardProposal, CardText, CardView, CardWork, keepFocus } from "../components/conversation/CardView";
 import { lines } from "../components/conversation/RowHistory";
 import { ThreadView, useRetry } from "../components/conversation/ThreadView";
 import { WhatIChanged } from "../components/conversation/WhatIChanged";
@@ -323,13 +323,13 @@ function From({ e, verb, about, at }: { e: { name: string; hue: number; image?: 
  *  card's brief. */
 const Title = ({ text, memo = false }: { text: string; memo?: boolean }) => <h2 className={`d-title ${text.length > 90 ? "d-title-sm" : memo ? "d-title-memo" : ""}`}>{text}</h2>;
 
-/** A card's brief: each fact once, in labelled rows, with the attachment a row shows under its text. */
-function Brief({ card, runId, index }: { card: Card; runId: string; index: number }) {
+/** A card's brief: each fact once, in labelled rows, with the attachment a row shows under its text. Its file is not
+ *  one: it leads the card, above the question (`CardWork`). */
+function Brief({ card }: { card: Card }) {
   const link = webUrl(card.link);
   const shown = (shows: BriefRow["shows"]): ReactNode => {
     switch (shows) {
       case "images": return card.images.length ? <div className="d-brief-pics"><CardImages paths={card.images.slice(0, 3)} /></div> : null;
-      case "file": return card.file ? <div className="cv-card d-brief-att"><CardFile runId={runId} index={index} path={card.file} /></div> : null;
       case "link": return link ? <div className="cv-card d-brief-att"><div className="card-about"><CardLink url={link} /></div></div> : null;
       default: return null;
     }
@@ -349,7 +349,7 @@ function Brief({ card, runId, index }: { card: Card; runId: string; index: numbe
 /** A card as the card under its brief shows it: without the attachments its brief's rows show already. */
 function unshown(card: Card): Card {
   const shows = new Set(card.brief.map((r) => r.shows));
-  return { ...card, images: shows.has("images") ? [] : card.images, file: shows.has("file") ? null : card.file, link: shows.has("link") ? null : card.link };
+  return { ...card, images: shows.has("images") ? [] : card.images, link: shows.has("link") ? null : card.link };
 }
 
 /** The report a decision came from, in full: the evidence for it, and under it the skills its run changed. */
@@ -451,7 +451,7 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
         const c = d.cards[0];
         body = (
           <>
-            {c.card.brief.length ? <Brief card={c.card} runId={c.run.id} index={c.index} /> : null}
+            {c.card.brief.length ? <Brief card={c.card} /> : null}
             <div className="d-card d-card-main"><CardView card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={slot} /></div>
             {also ? <p className="d-note">{also} {d.also.length === 1 ? "asks" : "ask"} the same. Your answer goes to everyone asking.</p> : null}
             {d.differ.length ? <OtherChoices cards={d.differ} employees={employees} act={act} /> : null}
@@ -498,6 +498,7 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
       {failures
         ? <From e={null} verb={<><b>{names(failures.map((f) => f.run.employeeId), employees)}</b> couldn't finish</>} about={null} at={since(d)} />
         : <From e={e} verb={verbOf(d)} about={d.type === "answered" ? null : topic(d.thread, employees, people)} at={since(d)} />}
+      {d.type === "card" && d.cards.length === 1 ? <CardWork card={d.cards[0].card} runId={d.cards[0].run.id} index={d.cards[0].index} name={who} /> : null}
       <Title text={d.type === "answered" ? topic(d.thread, employees, people) : title} memo={memo} />
       {why && !memo ? <p className="d-why">{why}</p> : null}
       {body}
@@ -583,8 +584,9 @@ function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeVie
           const a = c.card.ask;
           return (
             <li key={c.index} className="d-q">
+              <CardWork card={c.card} runId={c.run.id} index={c.index} name={who} />
               <div className="d-q-t">{c.card.message}</div>
-              {c.card.brief.length ? <Brief card={c.card} runId={c.run.id} index={c.index} /> : c.card.why ? <div className="d-q-why">{c.card.why}</div> : null}
+              {c.card.brief.length ? <Brief card={c.card} /> : c.card.why ? <div className="d-q-why">{c.card.why}</div> : null}
               {a.type === "choices" && isOpen(c.card) && !on(c) ? (<>
                 <CardProposal proposal={c.card.proposal} />
                 <div className="d-q-picks">
@@ -615,7 +617,7 @@ function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeVie
                     />
                   </div>
                 ) : null}
-                <CardContext card={unshown(c.card)} runId={c.run.id} index={c.index} />
+                <CardContext card={unshown(c.card)} />
               </>) : (
                 <div className="d-card"><CardView card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} /></div>
               )}
@@ -672,20 +674,17 @@ function EntryReply({ who, sending, onSend }: { who: string; sending: boolean; o
   );
 }
 
-/** What a choice card is about, above its choices: its link, up to three images and the file it is about (a draft),
- *  as the card shows them in a conversation. */
-function CardContext({ card, runId, index }: { card: Card; runId: string; index: number }) {
+/** What a choice card is about, under its choices: its link and up to three images, as the card shows them in a
+ *  conversation. Its file leads it, above its question. */
+function CardContext({ card }: { card: Card }) {
   const link = webUrl(card.link);
-  if (!link && !card.images.length && !card.file) return null;
+  if (!link && !card.images.length) return null;
   return (
     <div className="d-q-about">
-      {link || card.images.length ? (
-        <div className="card-about">
-          {link ? <CardLink url={link} /> : null}
-          {card.images.length ? <CardImages paths={card.images.slice(0, 3)} /> : null}
-        </div>
-      ) : null}
-      {card.file ? <CardFile runId={runId} index={index} path={card.file} /> : null}
+      <div className="card-about">
+        {link ? <CardLink url={link} /> : null}
+        {card.images.length ? <CardImages paths={card.images.slice(0, 3)} /> : null}
+      </div>
     </div>
   );
 }
@@ -724,7 +723,7 @@ function GroupMore({ d, group, who, act, actions }: { d: CardDecision<Item>; gro
   );
 }
 
-/** Others asking the same thing with choices of their own: each one's question and recommendation, answered here too.
+/** Others asking the same thing with choices of their own: each one's work, question and recommendation, answered here too.
  *  Whichever you answer goes to everyone asking. */
 function OtherChoices({ cards, employees, act }: { cards: OpenCard[]; employees: EmployeeView[]; act: ItemActions }) {
   return (
@@ -735,6 +734,7 @@ function OtherChoices({ cards, employees, act }: { cards: OpenCard[]; employees:
         return (
           <div key={`${c.run.id}:${c.index}`} className="d-other">
             <h3 className="d-sec-h">{firstName(e.name)} asks the same{c.card.ask.type === "choices" ? ", with other choices" : ""}</h3>
+            <CardWork card={c.card} runId={c.run.id} index={c.index} name={firstName(e.name)} />
             <p className="d-q-t">{c.card.message}</p>
             {c.card.why ? <p className="d-q-why">{c.card.why}</p> : null}
             <div className="d-card"><CardView card={c.card} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} /></div>
@@ -780,9 +780,10 @@ function ParkedBody({ run, ctx, slot }: { run: Run; ctx: DetailContext; slot: HT
   return (
     <>
       <From e={e} verb="asked, and you parked it" about={topic({ root: run, replies: [], related: [] }, ctx.employees, ctx.people)} at={run.endedAt ?? run.createdAt} />
+      {one ? <CardWork card={one.card} runId={run.id} index={one.index} name={who} /> : null}
       <Title text={one ? one.card.message : `${Count(cards.length)} parked questions`} memo={memo} />
       {one?.card.why && !memo ? <p className="d-why">{one.card.why}</p> : null}
-      {one && memo ? <Brief card={one.card} runId={run.id} index={one.index} /> : null}
+      {one && memo ? <Brief card={one.card} /> : null}
       <div className="d-card d-card-main">
         {one
           ? <CardView card={unshown(one.card)} runId={run.id} index={one.index} e={e} working={working} onAnswer={(reply) => answer(one.index, reply)} actionsSlot={slot} />

@@ -16,17 +16,21 @@ import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/thre
 import { toast } from "../lib/toasts";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
-  onDay, own, quietOffice, review, tool, type World,
+  onDay, own, quietOffice, review, reviewCardsOffice, tool, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
+import bars from "./clips/bars.mp4?url";
+import colours from "./clips/colours.mp4?url";
+import count from "./clips/count.mp4?url";
+import tone from "./clips/tone.m4a?url";
 
 /** What `?preview=` can be. */
 const STATES = [
   "full", "empty", "first-run", "first-run-no-claude", "first-run-signed-out", "loading", "loading-boot", "error", "error-boot",
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
-  "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "star-ask",
+  "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "star-ask", "review-cards",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -60,6 +64,7 @@ function worldFor(state: State): World {
     case "large-org": return largeOffice();
     case "inbox-more": return inboxMoreOffice();
     case "live-more": return liveMoreOffice();
+    case "review-cards": return reviewCardsOffice({ count, bars, colours, tone });
     default: {
       const w = fullOffice();
       if (state === "usage-limit") {
@@ -121,6 +126,16 @@ function nextFires([min, hour, dom, , dow]: string[]): string[] {
   return out;
 }
 
+/** The path at `slot` of a card (`file`, `files/<n>` or `item/<n>`), as Rust's `Card::file_at` finds it. */
+function fileAt(card: Card | undefined, slot: string): string | null {
+  const [where, n] = slot.split("/");
+  if (!card) return null;
+  if (where === "file" && n === undefined) return card.file;
+  if (where === "files") return card.files[Number(n)]?.path ?? null;
+  if (where === "item" && card.ask.type === "items") return card.ask.items[Number(n)]?.file ?? null;
+  return null;
+}
+
 export function previewTransport(): Transport {
   const params = new URLSearchParams(location.search);
   const state: State = STATES.find((s) => s === params.get("preview")) ?? "full";
@@ -139,7 +154,11 @@ export function previewTransport(): Transport {
   /** In the `star-ask` state, the sidebar's ask for a star on GitHub is due until either of its buttons answers it. */
   let starAsk = state === "star-ask";
 
-  installTauriShim();
+  installTauriShim((at) => {
+    const [runId, card, ...slot] = at.split("/");
+    const path = fileAt(w.runs.find((r) => r.id === runId)?.cards[Number(card)], slot.join("/"));
+    return (path && w.media[path]) || "";
+  });
   const theme = params.get("theme");
   if (theme === "light" || theme === "dark" || theme === "system") setTheme(theme, false);
   // The sidebar at every size: collapsed is the rail everywhere, expanded the full sidebar everywhere (src/lib/sidebar.ts).
@@ -654,11 +673,14 @@ export function previewTransport(): Transport {
     },
     answer_card: answerCard,
     ask_about_cards: askAboutCards,
-    card_file: ({ runId, card }) => {
-      const path = need(runId).cards[card]?.file;
+    card_file: ({ runId, card, slot }) => {
+      const path = fileAt(need(runId).cards[card], slot ?? "file");
       const text = path ? w.textFiles[path] : undefined;
       if (text === undefined) throw notFound("That file is no longer there.");
       return text;
+    },
+    card_media: () => {
+      throw notFound("The preview plays a card's file from its address.");
     },
     parked_runs: () => w.runs.filter((r) => r.cards.some((c) => c.parked)),
     open_asks: () => w.runs.filter((r) => r.kind.type === "asked" && (isLive(r) || (r.state === "succeeded" && !r.deliveredAt))).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),

@@ -1,16 +1,16 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { call, errorMessage } from "../../api/client";
-import type { Card, CardAnswer, CardItem, CardReply, EmployeeView, Proposal, Run } from "../../api/types";
+import { call } from "../../api/client";
+import type { Card, CardAnswer, CardItem, CardReply, EmployeeView, LabelledFile, Proposal, Run } from "../../api/types";
 import { answerCard, askAboutCard, backDay, onCard, undoAnswer, usePendingAnswers, type PendingAnswer } from "../../lib/cardAnswers";
 import { firstName, MOD } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { textFile } from "../../lib/reader";
 import { isLive, isOpen } from "../../lib/threads";
-import { toast } from "../../lib/toasts";
 import { Icon } from "../Icon";
 import { ID_PATTERN, Markdown } from "../Markdown";
 import { CardImages } from "./CardImages";
+import { CardMedia, mediaKind, openInApp } from "./CardMedia";
 import { CardLink, openWeb, webUrl } from "./CardLink";
 import { LaterMenu } from "./LaterMenu";
 import "./Cards.css";
@@ -59,8 +59,9 @@ export function RunCards({ run, e }: { run: Run; e: EmployeeView }) {
   return <CardList runId={run.id} cards={run.cards.map((card, index) => ({ card, index }))} e={e} working={isLive(run)} lead later={false} onAnswer={(i, reply) => answerCard(run, i, reply, name, { quiet: true })} />;
 }
 
-/** Cards of run `runId`, each with its question and the answer built in. `index`: the card's place in the run's cards.
- *  `working`: the run is still working, so they take no answer yet. */
+/** Cards of run `runId`, each with what it is about first (a draft, a video, files to compare), then its question and
+ *  the answer built in. `index`: the card's place in the run's cards. `working`: the run is still working, so they take
+ *  no answer yet. */
 export function CardList({ runId, cards, e, working, onAnswer, lead = false, later = true }: {
   runId: string;
   cards: { card: Card; index: number }[];
@@ -68,8 +69,8 @@ export function CardList({ runId, cards, e, working, onAnswer, lead = false, lat
   working: boolean;
   /** Resolves false when the answer did not go (taken back, or it failed). */
   onAnswer: (index: number, reply: CardReply) => Promise<void | boolean>;
-  /** Lead each open card with what it needs from you, in coral: the strongest mark in its turn (a thread). The file a
-   *  card is about (a draft) then sits above the lead, so the question sits directly over its options. */
+  /** Lead each open card with what it needs from you, in coral: the strongest mark in its turn (a thread), under the
+   *  work it is about, so the question sits directly over its options. */
   lead?: boolean;
   /** The card's own Later. A thread leaves it to the thread's Later in its header. */
   later?: boolean;
@@ -80,26 +81,25 @@ export function CardList({ runId, cards, e, working, onAnswer, lead = false, lat
     const needs = lead && open ? NEEDS[c.ask.type] : undefined;
     return (
       <div key={index} className={`card-ask cv-ask ${lead ? (open ? "cv-ask-open" : "cv-ask-done") : ""}`}>
-        {lead && c.file ? <div className="cv-file-above"><CardFile runId={runId} index={index} path={c.file} label={proposedVersion(c.proposal, firstName(e.name))} /></div> : null}
+        <CardWork card={c} runId={runId} index={index} name={firstName(e.name)} />
         {needs ? <div className="cv-needs"><span className="dot dot-attn" />{needs}</div> : null}
         <div className="card-q">{keepIds(c.message)}</div>
         {c.why ? <div className="card-why">{keepIds(c.why)}</div> : null}
-        <CardView card={c} runId={runId} index={index} e={e} working={working} later={later} fileAbove={lead} onAnswer={(reply) => onAnswer(index, reply)} />
+        <CardView card={c} runId={runId} index={index} e={e} working={working} later={later} onAnswer={(reply) => onAnswer(index, reply)} />
       </div>
     );
   });
 }
 
-/** A card's answer built in, under the link, images, proposal and file it is about if it has them: buttons for a
+/** A card's answer built in, under the link, images and proposal it is about if it has them (its files go above its
+ *  question, in `CardWork`): buttons for a
  *  decision, a tick list, I've done it for a to-do or a chore, your own words for a question, or Got it for news. Under
  *  every other, a line for your own words or a question (on news, a follow-up). An answer shows as on its way, with
  *  Undo, until it goes; once answered, one line on what you did. `index`: its place in run `runId`'s cards.
  *  `working`: the run is still working, so the card takes no answer until it finishes. */
-export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot, later: withLater = true, fileAbove = false }: {
+export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot, later: withLater = true }: {
   /** The card's own Later (off in a thread, whose header has one). */
   later?: boolean;
-  /** Its file is shown above the card (CardList in a thread), so not here. */
-  fileAbove?: boolean;
   card: Card;
   runId: string;
   index: number;
@@ -209,7 +209,7 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
           {inWords}
         </div>
       );
-      case "items": return <ItemsCard verb={ask.verb} items={ask.items} name={name} sending={busy} send={send} decline={<>{decline(`Don't ${ask.verb.toLowerCase()}`)}{inWords}</>} slot={actionsSlot} />;
+      case "items": return <ItemsCard runId={runId} index={index} verb={ask.verb} items={ask.items} name={name} sending={busy} send={send} decline={<>{decline(`Don't ${ask.verb.toLowerCase()}`)}{inWords}</>} slot={actionsSlot} />;
       case "task": return (
         <>
           {ask.steps.trim() ? <div className="card-steps"><Markdown text={ask.steps.trim()} breaks /></div> : null}
@@ -249,7 +249,6 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
     <div className="cv-card">
       {about}
       <CardProposal proposal={proposal} />
-      {card.file && !fileAbove ? <CardFile runId={runId} index={index} path={card.file} label={proposedVersion(proposal, name)} /> : null}
       {working ? <p className="card-wait">Waiting for {name} to finish</p> : null}
       {ask.type === "items" || split ? answerEl : toSlot(answerEl)}
       {words && !aimer ? <div className="enter-drop">{line(ask.type === "news" ? `Your reply to ${name}, or a question about it` : `Your answer for ${name}, or a question about it`, true)}</div> : null}
@@ -339,25 +338,58 @@ export function CardText({ name, hint, text, setText, sending, onText, onAsk, au
   );
 }
 
+/** The work a card is about, above its question, so you review it first: its file (a draft, a video or a recording),
+ *  or the files it compares. Nothing when it has neither. `name`: the employee's first name. */
+export function CardWork({ card, runId, index, name }: { card: Card; runId: string; index: number; name: string }) {
+  if (card.files.length) return <div className="cv-work"><CardFiles runId={runId} index={index} files={card.files} /></div>;
+  if (!card.file) return null;
+  return <div className="cv-work"><Attachment runId={runId} index={index} slot="file" path={card.file} label={proposedVersion(card.proposal, name)} /></div>;
+}
+
+/** The files a card compares, each under its label: two side by side, more one at a time with Previous and Next. */
+function CardFiles({ runId, index, files }: { runId: string; index: number; files: LabelledFile[] }) {
+  const [at, setAt] = useState(0);
+  if (files.length <= 2) {
+    return <div className="card-compare">{files.map((f, n) => <Attachment key={n} runId={runId} index={index} slot={`files/${n}`} path={f.path} label={f.label} />)}</div>;
+  }
+  const n = Math.min(at, files.length - 1);
+  return (
+    <div className="card-stepper">
+      <div className="card-step" role="group" aria-label="Files to compare">
+        <button className="btn btn-ghost btn-sm" disabled={n === 0} onClick={() => setAt(n - 1)}><Icon name="arrowLeft" size={13} /> Previous</button>
+        <span className="card-step-count num" aria-live="polite">{n + 1} of {files.length}</span>
+        <button className="btn btn-ghost btn-sm" disabled={n === files.length - 1} onClick={() => setAt(n + 1)}>Next <Icon name="arrowRight" size={13} /></button>
+      </div>
+      <Attachment key={n} runId={runId} index={index} slot={`files/${n}`} path={files[n].path} label={files[n].label} />
+    </div>
+  );
+}
+
+/** One of a card's files as it shows: a video or recording plays, any other is read as text. */
+function Attachment(p: { runId: string; index: number; slot: string; path: string; label?: string }) {
+  // Keyed by its path, so a card changed in place to another video gets a fresh player.
+  return mediaKind(p.path) ? <CardMedia key={p.path} {...p} /> : <CardFile {...p} />;
+}
+
 /** The file a card is about, e.g. a draft, read as it is now so you see what would go out: its first lines, and the
  *  rest on Show all. Read again whenever a run changes, so a draft the employee reworked shows the new version.
- *  `label`: what it is, in place of its name, such as the version a proposal would put in place. */
-export function CardFile({ runId, index, path, label }: { runId: string; index: number; path: string; label?: string }) {
-  const file = useQuery(() => call("card_file", { runId, card: index }), [runId, index, path], ["run:updated"]);
+ *  `slot`: which of the card's files (`file`, `files/<n>` or `item/<n>`). `label`: what it is, in place of its name,
+ *  such as "Before" or the version a proposal would put in place. */
+export function CardFile({ runId, index, path, label, slot = "file" }: { runId: string; index: number; path: string; label?: string; slot?: string }) {
+  const file = useQuery(() => call("card_file", { runId, card: index, slot }), [runId, index, slot, path], ["run:updated"]);
   const [all, setAll] = useState(false);
   const [long, setLong] = useState(false);
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (body.current && !all) setLong(body.current.scrollHeight > body.current.clientHeight + 1);
   }, [file.data, all]);
-  const open = () => call("open_report_path", { path }).catch((err) => toast(errorMessage(err), "err"));
   return (
     <div className="card-file">
       <div className="card-file-head">
         <Icon name="file" size={13} />
         <span className={label ? "card-file-label" : "card-file-name"} title={path}>{label ?? path.split("/").pop()}</span>
         <span className="grow" />
-        <button className="btn btn-ghost btn-sm" title="Open in its app" onClick={() => void open()}><Icon name="external" size={12} /> Open</button>
+        <button className="btn btn-ghost btn-sm" title="Open in its app" onClick={() => void openInApp(path)}><Icon name="external" size={12} /> Open</button>
       </div>
       {file.error ? <p className="card-file-note">{file.error}</p> : file.data === undefined ? null : (
         <>
@@ -378,8 +410,11 @@ export function FileText({ path, text }: { path: string; text: string }) {
 
 /** A list to approve one by one, what the employee recommends ticked already: a note on any item, then Send.
  *  On a focused item, arrows move, Space ticks, Enter shows it all and N adds a note; Cmd or Ctrl + Enter sends. */
-function ItemsCard({ verb, items, name, sending, send, decline, slot }: {
+function ItemsCard({ runId, index, verb, items, name, sending, send, decline, slot }: {
   slot?: HTMLElement | null;
+  runId: string;
+  /** The card's place in the run's cards, for each item's own file. */
+  index: number;
   verb: string;
   items: CardItem[];
   name: string;
@@ -402,7 +437,7 @@ function ItemsCard({ verb, items, name, sending, send, decline, slot }: {
       <ul ref={list}>
         {items.map((i, n) => (
           <ItemRow
-            key={i.id} item={i} verb={verb} name={name} sending={sending} ticked={!!ticks[i.id]} note={notes[i.id]}
+            key={i.id} item={i} file={i.file ? <Attachment runId={runId} index={index} slot={`item/${n}`} path={i.file} /> : null} verb={verb} name={name} sending={sending} ticked={!!ticks[i.id]} note={notes[i.id]}
             onTick={() => { setTicks((t) => ({ ...t, [i.id]: !t[i.id] })); setTouched(true); }}
             onNote={(note) => setNotes((x) => ({ ...x, [i.id]: note }))}
             onMove={(by) => (list.current?.children[n + by] as HTMLElement | undefined)?.focus()}
@@ -425,10 +460,12 @@ function ItemsCard({ verb, items, name, sending, send, decline, slot }: {
   );
 }
 
-/** One item: its id and what it is about, then the text that would go out, three lines until Show all. Note shows
- *  on hover or focus. `note`: undefined until you add one. */
-function ItemRow({ item, verb, name, sending, ticked, note, onTick, onNote, onMove }: {
+/** One item: its id and what it is about, then the text that would go out, three lines until Show all, then its own
+ *  file. Note shows on hover or focus. `note`: undefined until you add one. */
+function ItemRow({ item, file, verb, name, sending, ticked, note, onTick, onNote, onMove }: {
   item: CardItem;
+  /** The item's own file, shown inside it, so you watch and tick in one place. */
+  file: ReactNode;
   verb: string;
   name: string;
   sending: boolean;
@@ -474,6 +511,7 @@ function ItemRow({ item, verb, name, sending, ticked, note, onTick, onNote, onMo
             {open ? "Show less" : "Show all"} <Icon name="chevronDown" size={12} />
           </button>
         ) : null}
+        {file ? <div className="card-item-file">{file}</div> : null}
         {note !== undefined ? (
           <input
             ref={noteInput} className="input" autoFocus maxLength={300} placeholder={`Note for ${name} (optional)`} value={note} disabled={sending}

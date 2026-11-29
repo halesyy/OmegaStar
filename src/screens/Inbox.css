@@ -128,6 +128,8 @@
 .d-about { flex: none; }
 .d-at { flex: none; }
 .d-sep { flex: none; margin: 0 8px; color: var(--faint); }
+/* The work a card is about leads it, under who asks. */
+.d-from + .cv-work { margin: 14px 0 24px; }
 .d-title { margin: 14px 0 0; font-size: 34px; font-variation-settings: var(--display); font-weight: 700; letter-spacing: -0.04em; line-height: 1.12; color: var(--ink); text-wrap: balance; overflow-wrap: anywhere; }
 .d-title-sm { font-size: 26px; letter-spacing: -0.035em; line-height: 1.2; }
 .d-title-memo { max-width: 20em; font-size: 28px; letter-spacing: -0.035em; line-height: 1.18; }
@@ -196,6 +198,8 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 .d-other + .d-other { margin-top: 24px; }
 .d-other .d-q-t { margin: 14px 0 0; }
 .d-other .d-card { margin-top: 12px; }
+/* Their work sits clear of the heading's rule. */
+.d-other .cv-work { margin-top: 12px; }
 
 /* A run's several questions: each with its choices, the employee's pick already chosen. */
 .d-qs { list-style: none; margin: 28px 0 0; padding: 0; display: flex; flex-direction: column; gap: 24px; }
@@ -209,7 +213,6 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 .d-q .d-card, .d-q .card-proposal { margin-top: 12px; }
 .d-q-about { margin-top: 12px; }
 .d-q-about .card-about { margin: 0 0 8px; }
-.d-q-about .card-file { margin: 0; }
 
 /* The open item's thread, in the column. */
 .d-thread { margin-top: 24px; }

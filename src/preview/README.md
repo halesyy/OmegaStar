@@ -60,6 +60,7 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `live-ends` | `full`; everything live finishes in turn (the sub-agent at 2.5 s, `billing-1` at 4 s, `plan-2` at 6.5 s, the runs waiting to start by 8 s), so nothing is live after that |
 | `phone-paired` | `full` with a phone paired and connected (Maren's iPhone). In every other state no phone is paired, and Connect phone shows a code |
 | `star-ask` | `full` with no update waiting and the one-time ask for a GitHub star due: the sidebar's star card (a star button on the rail); either of its buttons answers it, and it goes |
+| `review-cards` | `full` plus Theo's cards to review in place: a video to approve (`video-1`), two cuts side by side (`cut-1`), three clips to tick, each with its own video (`clips-1`), and three voiceovers to step through (`voice-1`). The clips are tiny test patterns in `clips/` |
 
 ### Routes
 

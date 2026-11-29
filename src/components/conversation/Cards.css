@@ -60,18 +60,18 @@
 :is(.cv-card, .cv-slot, .d-q) .card-proposal-head { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
 :is(.cv-card, .cv-slot, .d-q) .card-proposal-head b { font-weight: 650; color: var(--ink-2); }
 :is(.cv-card, .cv-slot, .d-q) .card-proposal-line { color: var(--ink); }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file { margin: 0; border: 0; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line-strong); background: var(--surface); overflow: hidden; }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file-head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); font-size: var(--t-sm); color: var(--muted); }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file-head > svg { flex: none; }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-2); }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--ink-2); }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file-body { padding: 14px 16px; }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file-body .md { font-size: 14px; }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file-clip { max-height: 260px; overflow: hidden; }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file-fade { -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); mask-image: linear-gradient(to bottom, #000 70%, transparent); }
-:is(.cv-card, .cv-slot, .cv-file-above, .reader-body) .card-file-text { margin: 0; font: inherit; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file-note { margin: 0; padding: 12px 16px; font-size: var(--t-sm); color: var(--muted); }
-:is(.cv-card, .cv-slot, .cv-file-above) .card-file-more { margin: 0 8px 8px; }
+:is(.cv-card, .cv-slot, .cv-work) .card-file { margin: 0; border: 0; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line-strong); background: var(--surface); overflow: hidden; }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); font-size: var(--t-sm); color: var(--muted); }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-head > svg { flex: none; }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-2); }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--ink-2); }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-body { padding: 14px 16px; }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-body .md { font-size: 14px; }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-clip { max-height: 260px; overflow: hidden; }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-fade { -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+:is(.cv-card, .cv-slot, .cv-work, .reader-body) .card-file-text { margin: 0; font: inherit; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-note { margin: 0; padding: 12px 16px; font-size: var(--t-sm); color: var(--muted); }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-more { margin: 0 8px 8px; }
 
 /* A list to approve item by item: the employee's picks ticked, the text that would go out under each. */
 :is(.cv-card, .cv-slot) .card-items { margin: 0; border: 0; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line-strong); background: var(--surface); overflow: hidden; }
@@ -119,8 +119,31 @@
 /* "Reply in words" keeps its pressed look while its line is open. */
 :is(.cv-card, .cv-slot) .card-choices .btn[aria-expanded="true"], .card-items-foot .btn[aria-expanded="true"] { background: var(--sunken); color: var(--ink); }
 
-/* The draft a card is about sits above its lead, so each question sits directly over its options. */
-.cv-file-above { margin-bottom: 14px; }
+/* The work a card is about (a draft, a video, files to compare) leads it, so each question sits directly over its options. */
+.cv-work { margin-bottom: 14px; }
+/* A video or recording plays in the file's frame, under its head. A video keeps the question in view on a small window. */
+:is(.cv-card, .cv-work) .card-media-video { display: block; width: 100%; max-height: 360px; background: #000; }
+:is(.cv-card, .cv-work) .card-media-audio { display: block; width: calc(100% - 24px); margin: 12px; }
+/* Two to compare side by side, each under its label; on a narrow column one above the other. */
+.cv-work .card-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; align-items: start; }
+/* More than two: one at a time, Previous and Next over it. */
+.cv-work .card-stepper { display: flex; flex-direction: column; gap: 8px; }
+.cv-work .card-step { display: flex; align-items: center; gap: 4px; }
+.cv-work .card-step-count { min-width: 52px; text-align: center; font-size: var(--t-sm); color: var(--muted); }
+/* An item's own file, inside the item, under the text that would go out. */
+:is(.cv-card, .cv-slot) .card-item-file { max-width: 440px; margin-top: 6px; }
+/* The item is already the frame, so its file drops its own: a quiet head line over the file itself. */
+:is(.cv-card, .cv-slot) .card-item-file .card-file { box-shadow: none; background: none; border-radius: 0; overflow: visible; }
+:is(.cv-card, .cv-slot) .card-item-file .card-file-head { min-height: 32px; padding: 0; border-bottom: 0; }
+/* With no frame, the head's icon and Open line up with the edges of the file under them. */
+:is(.cv-card, .cv-slot) .card-item-file .card-file-head > svg { margin-left: -4px; }
+:is(.cv-card, .cv-slot) .card-item-file .card-file-head > .btn:last-child { margin-right: -11px; }
+:is(.cv-card, .cv-slot) .card-item-file :is(.card-file-body, .card-file-note) { padding: 4px 0 0; }
+:is(.cv-card, .cv-slot) .card-item-file .card-media-video { border-radius: var(--r-card); }
+:is(.cv-card, .cv-slot) .card-item-file .card-media-audio { width: 100%; margin: 4px 0 0; }
+/* Full-window: the video fills the window as far as it keeps its shape. */
+.card-media-sheet { width: 100%; height: 100%; }
+.card-media-full { width: 100%; height: 100%; background: #000; }
 
 /* Answered: the card stays the record. The option you chose is filled and ticked; the others stay, quiet. */
 :is(.cv-card, .cv-slot) .card-record { gap: 6px; }

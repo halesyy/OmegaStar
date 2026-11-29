@@ -317,9 +317,18 @@ pub async fn ask_about_cards(office: O<'_>, run_id: String, text: String) -> Res
     office.ask_about_cards(&run_id, &text)
 }
 
+/// The text of a card's file as it is now: its one file, or with `slot` one it compares or a list item's
+/// (`Card::file_at`).
 #[tauri::command]
-pub async fn card_file(office: O<'_>, run_id: String, card: usize) -> Result<String> {
-    office.card_file(&run_id, card)
+pub async fn card_file(office: O<'_>, run_id: String, card: usize, slot: Option<String>) -> Result<String> {
+    office.card_file_at(&run_id, card, slot.as_deref().unwrap_or("file"))
+}
+
+/// A card's whole video or recording, as bytes, for the Linux webview: it cannot play from `omega-media`, so the
+/// player there is handed the file itself (`Office::card_media_whole`).
+#[tauri::command]
+pub async fn card_media(office: O<'_>, run_id: String, card: usize, slot: String) -> Result<tauri::ipc::Response> {
+    Ok(tauri::ipc::Response::new(office.card_media_whole(&run_id, card, &slot)?))
 }
 
 #[tauri::command]

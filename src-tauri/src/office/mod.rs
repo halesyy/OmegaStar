@@ -7,6 +7,7 @@ mod guarded;
 mod fixtures;
 mod handoffs;
 mod inbox;
+mod media;
 mod members;
 mod phone;
 mod requests;
@@ -579,10 +580,17 @@ impl Office {
             let since = r.started_at.unwrap_or(r.created_at);
             let changes = settle(&mut r, left, lost);
             let slug = employee.as_ref().map_or_else(|| r.employee_id.clone(), |e| e.slug.clone());
-            // A card's file and images as notify checks them, so a card read back from the transcript shows them only if they pass.
+            // A card's files and images as notify checks them, so a card read back from the transcript shows them only if they pass.
             let workspaces = employee.map(|e| e.workspaces).unwrap_or_default();
+            let shown = |f: &str| tools::card_file_path(&home, &workspaces, f).ok().map(|p| p.to_string_lossy().into_owned());
             for c in &mut r.cards {
-                c.file = c.file.take().and_then(|f| tools::card_file_path(&home, &workspaces, &f).ok()).map(|p| p.to_string_lossy().into_owned());
+                c.file = c.file.take().and_then(|f| shown(&f));
+                c.files = std::mem::take(&mut c.files).into_iter().filter_map(|f| Some(LabelledFile { path: shown(&f.path)?, ..f })).collect();
+                if let CardAsk::Items { items, .. } = &mut c.ask {
+                    for i in items {
+                        i.file = i.file.take().and_then(|f| shown(&f));
+                    }
+                }
                 c.images = c.images.iter().filter_map(|i| tools::card_image_path(&home, &workspaces, i).ok()).map(|p| p.to_string_lossy().into_owned()).collect();
             }
             db.tx(|| {

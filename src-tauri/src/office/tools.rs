@@ -324,8 +324,15 @@ impl Office {
     pub fn notify_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let mut card = cards::card(args)?;
         let home = self.employee_dir(&caller.id);
-        if let Some(raw) = &card.file {
-            card.file = Some(card_file_path(&home, &caller.workspaces, raw)?.to_string_lossy().into_owned());
+        let at = |raw: &str| Ok::<_, AppError>(card_file_path(&home, &caller.workspaces, raw)?.to_string_lossy().into_owned());
+        card.file = card.file.as_deref().map(at).transpose()?;
+        for f in &mut card.files {
+            f.path = at(&f.path)?;
+        }
+        if let CardAsk::Items { items, .. } = &mut card.ask {
+            for i in items {
+                i.file = i.file.as_deref().map(at).transpose()?;
+            }
         }
         card.images = card.images.iter().map(|raw| Ok(card_image_path(&home, &caller.workspaces, raw)?.to_string_lossy().into_owned())).collect::<Result<_>>()?;
         let ceo = {
@@ -354,7 +361,11 @@ impl Office {
             }
             _ => None,
         };
-        let tip = cards::wants_attachment(&card).then(|| format!("Attach what it is about (file for a draft, link for a pull request) so {ceo} can read it on the card."));
+        let tip = cards::wants_attachment(&card).then(|| {
+            format!(
+                "Attach what it is about so {ceo} can review it on the card: file for a draft, the video or recording itself or the form filled in as text, link for a pull request or a form on the web. Never directions for finding or filling it in."
+            )
+        });
         let news = card.ask == CardAsk::News;
         let chore = matches!(card.ask, CardAsk::Chore { .. });
         let (first, notified) = self.ask_card(caller_run, caller, card, !mine.is_empty())?;
@@ -770,10 +781,15 @@ you as a new run. Never create the hire any other way."
     }
 }
 
-/// Where the file a card shows is, as a full path (`in_folders`). It must be plain text of at most `cards::FILE_BYTES`,
-/// so the card can show it.
+/// Where a file a card shows is, as a full path (`in_folders`). A text file must be plain text of at most
+/// `cards::FILE_BYTES`, so the card can show it; a video or recording plays from the file, whatever its size.
 pub(super) fn card_file_path(employee_dir: &Path, workspaces: &[String], raw: &str) -> Result<PathBuf> {
     let path = in_folders(employee_dir, workspaces, raw)?;
+    match cards::file_kind(&path.to_string_lossy()) {
+        Some(cards::FileKind::Text) => {}
+        Some(_) => return Ok(path),
+        None => return Err(AppError::invalid(format!("'{raw}' leads to a kind of file a card cannot show."))),
+    }
     let len = fs::metadata(&path)?.len();
     if len > cards::FILE_BYTES {
         return Err(AppError::invalid(format!(
@@ -893,7 +909,54 @@ mod tests {
         {
             std::os::unix::fs::symlink(o.dir.join("outside.md"), home.join("link.md")).unwrap();
             assert!(at("link.md").unwrap_err().message.contains("file must be in your folder"), "judged by where a link leads");
+            std::os::unix::fs::symlink(home.join("workspace/drafts/reply.md"), home.join("clip.mp4")).unwrap();
+            assert_eq!(at("clip.mp4").unwrap(), real(home.join("workspace/drafts/reply.md")), "a link to text is shown as text, by where it leads");
+            fs::write(home.join("secret.db"), "x").unwrap();
+            std::os::unix::fs::symlink(home.join("secret.db"), home.join("trailer.mp4")).unwrap();
+            assert!(at("trailer.mp4").unwrap_err().message.contains("leads to a kind of file a card cannot show"));
         }
+    }
+
+    #[test]
+    fn a_card_plays_a_video_or_recording_of_any_size_in_the_employees_folders() {
+        let o = office();
+        let home = o.dir.join("employees").join("e1");
+        fs::create_dir_all(home.join("workspace/clips")).unwrap();
+        fs::write(home.join("workspace/clips/long.mp4"), vec![0xffu8; cards::FILE_BYTES as usize + 1]).unwrap();
+        fs::write(home.join("workspace/clips/voice.m4a"), [0x00, 0xff]).unwrap();
+        fs::write(o.dir.join("outside.mp4"), [0x00]).unwrap();
+        let at = |raw: &str| card_file_path(&home, &[], raw);
+        assert!(at("workspace/clips/long.mp4").is_ok(), "no size or text limit on what plays");
+        assert!(at("workspace/clips/voice.m4a").is_ok());
+        assert!(at("../../outside.mp4").unwrap_err().message.contains("file must be in your folder"));
+    }
+
+    #[tokio::test]
+    async fn every_file_a_card_carries_is_kept_by_the_same_guard() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let r = saved_run(&o.db, &ada, RunKind::Manual, "Cut the clips.", RunState::Succeeded, 5, None);
+        let office = open_office(&o.dir).await;
+        let clips = office.employee_dir(&ada.id).join("workspace/clips");
+        fs::create_dir_all(&clips).unwrap();
+        for name in ["old.mp4", "new.mp4", "c1.mp4"] {
+            fs::write(clips.join(name), [0x00]).unwrap();
+        }
+        fs::write(o.dir.join("outside.mp4"), [0x00]).unwrap();
+        let go = json!([{ "label": "Use it", "recommended": true }]);
+        let pair = |second: &str| json!([{ "label": "Before", "path": "workspace/clips/old.mp4" }, { "label": "After", "path": second }]);
+        let compare = |second: &str| json!({ "message": "Which cut?", "key": "cut", "choices": go, "files": pair(second) });
+        let list = |file: &str| json!({ "message": "Post these?", "key": "clips", "items": [{ "id": "c1", "text": "Morning.", "file": file }] });
+        assert!(office.notify_tool(&r.id, &ada, &compare("../../outside.mp4")).unwrap_err().message.contains("file must be in your folder"));
+        assert!(office.notify_tool(&r.id, &ada, &list("../../outside.mp4")).unwrap_err().message.contains("file must be in your folder"));
+        assert!(office.notify_tool(&r.id, &ada, &list("workspace/clips/gone.mp4")).unwrap_err().message.starts_with("No file at"));
+        office.notify_tool(&r.id, &ada, &compare("workspace/clips/new.mp4")).unwrap();
+        office.notify_tool(&r.id, &ada, &list("workspace/clips/c1.mp4")).unwrap();
+        let cards = o.db.run(&r.id).unwrap().unwrap().run.cards;
+        let full = |name: &str| fs::canonicalize(clips.join(name)).unwrap().to_string_lossy().into_owned();
+        assert_eq!((cards[0].files[0].path.clone(), cards[0].files[1].label.as_str()), (full("old.mp4"), "After"), "kept as full paths");
+        assert_eq!(cards[1].file_at("item/0"), Some(full("c1.mp4").as_str()));
+        drop(office);
     }
 
     #[tokio::test]
@@ -1012,7 +1075,7 @@ mod tests {
             args
         };
         let v = office.notify_tool(&r.id, &ada, &merge(json!({ "images": ["workspace/shots/before.png"] }))).unwrap();
-        assert_eq!(v["tip"], "Attach what it is about (file for a draft, link for a pull request) so Pat can read it on the card.");
+        assert_eq!(v["tip"], "Attach what it is about so Pat can review it on the card: file for a draft, the video or recording itself or the form filled in as text, link for a pull request or a form on the web. Never directions for finding or filling it in.");
         let shot = fs::canonicalize(home.join("workspace/shots/before.png")).unwrap().to_string_lossy().into_owned();
         assert_eq!(saved(&o.db, &r.id).cards[0].images, vec![shot], "kept as a full path");
         let v = office.notify_tool(&r.id, &ada, &merge(json!({ "link": "https://example.com/acme/site/pull/12" }))).unwrap();
@@ -1076,14 +1139,23 @@ mod tests {
             json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": key, "name": "mcp__omega__notify", "input": input }] } }).to_string()
         };
         let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 2, "duration_ms": 900, "result": "Drafted.", "permission_denials": [] });
-        let transcript = [ask("ours", "workspace/reply.md"), ask("theirs", "../../outside.md"), done.to_string()].join("\n");
+        fs::write(home.join("workspace/clip.mp4"), [0x00]).unwrap();
+        fs::write(o.dir.join("outside.mp4"), [0x00]).unwrap();
+        let compare = json!({ "message": "Which cut?", "key": "cut", "choices": [{ "label": "Use it", "recommended": true }],
+            "files": [{ "label": "Ours", "path": "workspace/clip.mp4" }, { "label": "Theirs", "path": "../../outside.mp4" }] });
+        let list = json!({ "message": "Post these?", "key": "clips", "items": [{ "id": "c1", "text": "Ours.", "file": "workspace/clip.mp4" }, { "id": "c2", "text": "Theirs.", "file": "../../outside.mp4" }] });
+        let raw = |id: &str, input: Value| json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "mcp__omega__notify", "input": input }] } }).to_string();
+        let transcript = [ask("ours", "workspace/reply.md"), ask("theirs", "../../outside.md"), raw("cut", compare), raw("clips", list), done.to_string()].join("\n");
         fs::create_dir_all(o.dir.join("runs").join(&r.id)).unwrap();
         fs::write(o.dir.join("runs").join(&r.id).join("transcript.jsonl"), transcript).unwrap();
 
         let office = open_office(&o.dir).await;
         let cards = o.db.run(&r.id).unwrap().unwrap().run.cards;
         let files: Vec<_> = cards.iter().map(|c| c.file.clone()).collect();
-        assert_eq!(files, vec![Some(fs::canonicalize(home.join("workspace/reply.md")).unwrap().to_string_lossy().into_owned()), None]);
+        assert_eq!(files[..2], [Some(fs::canonicalize(home.join("workspace/reply.md")).unwrap().to_string_lossy().into_owned()), None]);
+        let clip = fs::canonicalize(home.join("workspace/clip.mp4")).unwrap().to_string_lossy().into_owned();
+        assert_eq!(cards[2].files, vec![LabelledFile { label: "Ours".into(), path: clip.clone() }], "only the files notify would have kept");
+        assert_eq!((cards[3].file_at("item/0"), cards[3].file_at("item/1")), (Some(clip.as_str()), None));
         drop(office);
     }
 

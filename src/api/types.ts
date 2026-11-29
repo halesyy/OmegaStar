@@ -173,7 +173,9 @@ export type Denial = { tool: string; brief: string; suggestedRule: string };
 export type SkillChangeKind = "added" | "modified" | "removed";
 export type SkillChange = { skill: string; file: string; change: SkillChangeKind };
 /** What a run asks you with the answer built in. A run can ask several; each message is also in needsYou. */
-export type CardItem = { id: string; text: string; about: string | null; recommended: boolean };   // text: what goes out; about: one line on what it answers
+/** One thing on a list to tick. text: what goes out; about: one line on what it answers; file: its own draft, video or
+ *  recording, shown inside it (`card_file` or `omega-media` at slot `item/<its index>`). */
+export type CardItem = { id: string; text: string; about: string | null; recommended: boolean; file: string | null };
 export type CardAsk =
   | { type: "choices"; choices: string[]; recommended: number }   // recommended: the index of the one they recommend
   | { type: "items"; verb: string; items: CardItem[] }            // verb: what a tick means, e.g. "Post"
@@ -191,17 +193,20 @@ export type Proposal =
   | { type: "companyLine"; section: string; line: string } | { type: "owns" } | { type: "companyPage" }
   | { type: "resume"; helpers: string[] };
 /** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
- *  so the same question from anyone is one Inbox item; null on cards asked before keys. file: the markdown or text
- *  file it is about, e.g. a draft, as a full path; `card_file` reads it. link: a web address it is about, such as a
+ *  so the same question from anyone is one Inbox item; null on cards asked before keys. file: the file it is about, as
+ *  a full path: a draft (`card_file` reads it) or a video or recording (it plays from `omega-media`). files: two to four
+ *  labelled files to compare, in place of file (slot `files/<n>`). link: a web address it is about, such as a
  *  pull request. images: up to 3 full local image paths. backAt: when a card you put off comes back; timesBack: how
  *  often it has; parked: you put it off again once it came back, so it waits in Later, marked parked, and never comes back by itself. */
 export type Card = {
-  message: string; why: string | null; key: string | null; file: string | null; ask: CardAsk; answer: CardAnswer | null;
+  message: string; why: string | null; key: string | null; file: string | null; files: LabelledFile[]; ask: CardAsk; answer: CardAnswer | null;
   link: string | null; images: string[];
   backAt: string | null; timesBack: number; parked: boolean;
   proposal: Proposal | null;
   brief: BriefRow[];
 };
+/** One of the files a card compares: a short label (Before, After) and its full path. */
+export type LabelledFile = { label: string; path: string };
 /** A row of a card's brief: a short label, its text (simple markdown), and which of the card's attachments it shows
  *  under the text. A card with a brief shows it in place of its why and the run's report. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
@@ -484,8 +489,10 @@ export type Commands = {
   /** Your words about every card of a run still asking for your answer, a question or more to go on. Like a question about one card it
    *  answers nothing and every card stays open. Returns the reply that carries it. */
   ask_about_cards: { args: { runId: string; text: string }; ret: Run };
-  /** The text of the file a run's card shows (`card`: its index in `cards`), as it is now. */
-  card_file: { args: { runId: string; card: number }; ret: string };
+  /** The text of the file a run's card shows (`card`: its index in `cards`), as it is now. `slot`: which of its files
+   *  (`file`, `files/<n>` or `item/<n>`); `file` when not given. */
+  card_file: { args: { runId: string; card: number; slot?: string }; ret: string };
+  card_media: { args: { runId: string; card: number; slot: string }; ret: ArrayBuffer };
   /** Runs with a card you parked: put off again after it came back, so it never comes back by itself. */
   parked_runs: { args: Record<string, never>; ret: Run[] };
   /** Colleague asks still in flight (queued, running, or answered and not yet collected), oldest first. */
