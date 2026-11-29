@@ -86,7 +86,7 @@ You teach an employee by talking to them, the way you'd teach a new hire. Each l
 **You need:** Claude Code installed and signed in (`claude auth status` shows `loggedIn: true`).
 
 1. **Download and install** the app for your computer from the [latest release](https://github.com/itsfutsy/OmegaStar/releases/latest):
-   - **macOS:** the `.dmg`, for Apple Silicon Macs only.
+   - **macOS:** the `_aarch64.dmg` for Apple Silicon Macs (M1 and later), or the `_x64.dmg` for Intel Macs.
    - **Windows:** the `-setup.exe`. It isn't signed yet, so Edge may say it "isn't commonly downloaded". Point at that download, click the **...** that appears, choose **Keep**, then click the arrow next to **Delete** and choose **Keep anyway**. If "Windows protected your PC" appears instead, click **More info**, then **Run anyway**.
    - **Linux:** the `.AppImage` (tested on Ubuntu 24.04).
 2. **Open your office.** Setup checks Claude Code and asks for your company, name and title. Turn on "Keep OmegaStar running in the background" so it starts at login. Closing the window leaves it in the tray, where schedules keep running.
