@@ -300,9 +300,12 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
                 p.context = Some(size);
             }
             p.throttled = v["error"] == "rate_limit" || turned_away_status(&v);
+            // What Claude Code writes when a limit turns the request away is not the employee's words: a failed
+            // result carries them.
+            let turned_away = m["model"] == "<synthetic>" && p.throttled;
             for b in v["message"]["content"].as_array().into_iter().flatten() {
                 match b["type"].as_str() {
-                    Some("text") if !str_at(b, "text").trim().is_empty() => p.events.push(RunEvent::Text { text: str_at(b, "text") }),
+                    Some("text") if !turned_away && !str_at(b, "text").trim().is_empty() => p.events.push(RunEvent::Text { text: str_at(b, "text") }),
                     Some("tool_use") => p.events.push(RunEvent::ToolCall {
                         id: str_at(b, "id"),
                         tool: str_at(b, "name"),
@@ -855,6 +858,16 @@ mod tests {
         let p = parse_line(INIT, home());
         assert_eq!(p.events, vec![RunEvent::Init { model: "claude-sonnet-4-5".into(), skills: vec!["notes".into(), "weekly-report".into()] }]);
         assert_eq!(p.claude_version.as_deref(), Some("2.1.296"));
+    }
+
+    #[test]
+    fn a_limit_notice_reads_once_as_the_failed_result() {
+        for (transcript, said, notice) in [(LIMIT, "Starting on the inbox.", "You have hit your limit."), (COOLING, "Checking the order totals.", "API Error: Server is temporarily limiting requests. Every account in the pool is cooling down.")] {
+            let events = replay(transcript, home());
+            let texts: Vec<&str> = events.iter().filter_map(|e| if let RunEvent::Text { text } = e { Some(text.as_str()) } else { None }).collect();
+            assert_eq!(texts, [said]);
+            assert!(matches!(events.last(), Some(RunEvent::Result { ok: false, text, .. }) if text == notice));
+        }
     }
 
     #[test]
