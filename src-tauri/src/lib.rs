@@ -503,6 +503,7 @@ pub fn run() {
             commands::approve_blocked,
             commands::answer_card,
             commands::card_file,
+            commands::card_media,
             commands::parked_runs,
             commands::open_asks,
             commands::week_reviews,

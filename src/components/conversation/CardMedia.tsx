@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { call, errorMessage } from "../../api/client";
 import { toast } from "../../lib/toasts";
@@ -11,14 +11,20 @@ export const mediaKind = (path: string): "video" | "audio" | null => {
   return ["mp4", "mov", "m4v", "webm"].includes(ext) ? "video" : ["mp3", "m4a", "wav", "ogg"].includes(ext) ? "audio" : null;
 };
 
+/**
+ * Whether this is the Linux app. Its webview cannot play from the app's own scheme, so a card there reads its file
+ * whole and plays it from memory.
+ */
+const FROM_MEMORY = "__TAURI_INTERNALS__" in window && /Linux/.test(navigator.platform);
+
 /** Opens a card's file in its own app. */
 export const openInApp = (path: string) => call("open_report_path", { path }).catch((err) => toast(errorMessage(err), "err"));
 
 /**
- * A card's video or recording, played in place with the player's own controls, never on its own. It is served a part
- * at a time by the card and its slot (`card_media` in Rust), so only a file the card was allowed to carry plays. A
- * video has Expand, which plays it full-window from where it was. Where it cannot play, it shows a note and Open.
- * Nothing here answers the card.
+ * A card's video or recording, played in place with the player's own controls, never on its own. It is served by the
+ * card and its slot (`card_media` in Rust), a part at a time or on Linux whole, so only a file the card was allowed
+ * to carry plays. A video has Expand, which plays it full-window from where it was. Where it cannot play, it shows a
+ * note and Open. Nothing here answers the card.
  */
 export function CardMedia({ runId, index, slot, path, label }: {
   /** The run that raised the card. */
@@ -32,14 +38,30 @@ export function CardMedia({ runId, index, slot, path, label }: {
   /** What it is, such as "Before", in place of its name. */
   label?: string;
 }) {
-  const src = convertFileSrc(`${runId}/${index}/${slot}`, "omega-media");
+  const [broken, setBroken] = useState(false);
+  // The file read whole and held in memory, where the webview plays it from there.
+  const [held, setHeld] = useState<string | null>(null);
+  useEffect(() => {
+    if (!FROM_MEMORY) return;
+    let url = "";
+    let gone = false;
+    call("card_media", { runId, card: index, slot }).then((bytes) => {
+      if (gone) return;
+      url = URL.createObjectURL(new Blob([bytes]));
+      setHeld(url);
+    }, () => setBroken(true));
+    return () => {
+      gone = true;
+      URL.revokeObjectURL(url);
+    };
+  }, [runId, index, slot]);
+  const src = FROM_MEMORY ? held : convertFileSrc(`${runId}/${index}/${slot}`, "omega-media");
   // On the card it starts just past the start, so WebKit (the Mac's and Linux's webview) shows the first frame, not black.
   const first = `${src}#t=0.001`;
   const video = mediaKind(path) === "video";
   const name = label ?? path.split(/[\\/]/).pop()!;
   const player = useRef<HTMLVideoElement>(null);
   const sheet = useRef<HTMLVideoElement>(null);
-  const [broken, setBroken] = useState(false);
   // Where the full-window player starts, and whether it carries on playing, taken from the one on the card.
   const [open, setOpen] = useState<{ at: number; playing: boolean } | null>(null);
   const expand = () => {
@@ -61,9 +83,10 @@ export function CardMedia({ runId, index, slot, path, label }: {
         <button className="btn btn-ghost btn-sm" title="Open in its app" onClick={() => void openInApp(path)}><Icon name="external" size={12} /> Open</button>
       </div>
       {broken ? <p className="card-file-note">It can't play here. Open plays it in its own app.</p>
+        : !src ? null
         : video ? <video ref={player} className="card-media-video" src={first} controls preload="metadata" playsInline aria-label={name} onError={() => setBroken(true)} />
         : <audio className="card-media-audio" src={src} controls preload="metadata" aria-label={name} onError={() => setBroken(true)} />}
-      {open ? (
+      {open && src ? (
         <Overlay label={name} onClose={close}>
           <div className="lightbox card-media-sheet">
             <video

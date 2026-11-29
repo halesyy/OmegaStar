@@ -319,6 +319,13 @@ pub async fn card_file(office: O<'_>, run_id: String, card: usize, slot: Option<
     office.card_file_at(&run_id, card, slot.as_deref().unwrap_or("file"))
 }
 
+/// A card's whole video or recording, as bytes, for the Linux webview: it cannot play from `omega-media`, so the
+/// player there is handed the file itself (`Office::card_media_whole`).
+#[tauri::command]
+pub async fn card_media(office: O<'_>, run_id: String, card: usize, slot: String) -> Result<tauri::ipc::Response> {
+    Ok(tauri::ipc::Response::new(office.card_media_whole(&run_id, card, &slot)?))
+}
+
 #[tauri::command]
 pub async fn parked_runs(office: O<'_>) -> Result<Vec<Run>> {
     office.parked_runs()

@@ -666,6 +666,9 @@ export function previewTransport(): Transport {
       if (text === undefined) throw notFound("That file is no longer there.");
       return text;
     },
+    card_media: () => {
+      throw notFound("The preview plays a card's file from its address.");
+    },
     parked_runs: () => w.runs.filter((r) => r.cards.some((c) => c.parked)),
     open_asks: () => w.runs.filter((r) => r.kind.type === "asked" && (isLive(r) || (r.state === "succeeded" && !r.deliveredAt))).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     week_reviews: () => w.runs.filter((r) => r.kind.type === "scheduled" && r.kind.review && Date.parse(r.createdAt) > Date.now() - 8 * DAY).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),

@@ -1,5 +1,6 @@
 //! The videos and recordings cards play, served on the `omega-media` scheme a part at a time as the player asks
-//! (HTTP Range), so seeking works and no file is ever read whole.
+//! (HTTP Range), so seeking works and no file is read whole. Linux's webview cannot play from the scheme, so there the
+//! player is handed the whole file instead (`Office::card_media_whole`).
 
 use super::*;
 use crate::cards::{self, FileKind};
@@ -7,6 +8,9 @@ use std::io::{Read, Seek, SeekFrom};
 
 /// Most one answer carries; the player asks for the rest as it plays.
 const PART_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The largest file handed over whole. A longer one is opened in its own app.
+const WHOLE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A part of a card's video or recording: `bytes`, from `start` of a file `total` bytes long. Empty, with `start` at
 /// `total`, when the part asked for starts past the end.
@@ -23,19 +27,37 @@ impl Office {
     /// of card `card` on a run (`Card::file_at`), at most `PART_BYTES`. The path comes from the card itself, never
     /// from the asker, and must still be that file, not a link put in its place since.
     pub fn card_media(&self, run_id: &str, card: usize, slot: &str, range: Option<&str>) -> Result<MediaPart> {
+        let (mime, mut file, total) = self.media_file(run_id, card, slot)?;
+        let (start, end) = span(range, total);
+        let mut bytes = Vec::with_capacity((end - start) as usize);
+        file.seek(SeekFrom::Start(start))?;
+        file.take(end - start).read_to_end(&mut bytes)?;
+        Ok(MediaPart { mime, start, total, bytes })
+    }
+
+    /// The whole video or recording at `slot` of card `card` on a run, found as `card_media` finds it, when it is at
+    /// most `WHOLE_BYTES`.
+    pub fn card_media_whole(&self, run_id: &str, card: usize, slot: &str) -> Result<Vec<u8>> {
+        let (_, mut file, total) = self.media_file(run_id, card, slot)?;
+        if total > WHOLE_BYTES {
+            return Err(AppError::invalid(format!("It is over {} MB, too long to play here. Open it instead.", WHOLE_BYTES / (1024 * 1024))));
+        }
+        let mut bytes = Vec::with_capacity(total as usize);
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// The video or recording at `slot` of card `card` on a run, opened, with its type and its length.
+    fn media_file(&self, run_id: &str, card: usize, slot: &str) -> Result<(&'static str, fs::File, u64)> {
         let run = self.db().run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
         let path = run.cards.get(card).and_then(|c| c.file_at(slot)).map(String::from).ok_or_else(|| AppError::not_found("That card has no such file."))?;
         let mime = media_mime(&path).ok_or_else(|| AppError::invalid("That file is not a video or a recording."))?;
         if fs::canonicalize(&path).ok().as_deref() != Some(Path::new(&path)) {
             return Err(AppError::not_found(format!("Nothing is at {path} any more.")));
         }
-        let mut file = super::visuals::open_file(Path::new(&path))?;
+        let file = super::visuals::open_file(Path::new(&path))?;
         let total = file.metadata()?.len();
-        let (start, end) = span(range, total);
-        let mut bytes = Vec::with_capacity((end - start) as usize);
-        file.seek(SeekFrom::Start(start))?;
-        file.take(end - start).read_to_end(&mut bytes)?;
-        Ok(MediaPart { mime, start, total, bytes })
+        Ok((mime, file, total))
     }
 }
 
@@ -129,6 +151,8 @@ mod tests {
         assert_eq!((part.mime, part.start, part.total), ("video/mp4", 100, 3000));
         assert_eq!(part.bytes, clip[100..200]);
         assert_eq!(office.card_media(&r.id, 1, "item/0", None).unwrap().mime, "video/quicktime");
+        assert_eq!(office.card_media_whole(&r.id, 0, "files/1").unwrap(), clip, "the whole file, for a webview that cannot ask for parts");
+        assert_eq!(office.card_media_whole(&r.id, 0, "files/2").unwrap_err().message, "That card has no such file.");
         assert_eq!(office.card_media(&r.id, 0, "files/0", Some("bytes=3000-")).unwrap().bytes.len(), 0, "past the end");
         for (card, slot) in [(0, "files/2"), (0, "file"), (1, "item/1"), (3, "file")] {
             assert_eq!(office.card_media(&r.id, card, slot, None).unwrap_err().message, "That card has no such file.", "{card} {slot}");

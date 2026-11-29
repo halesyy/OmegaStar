@@ -489,6 +489,7 @@ export type Commands = {
   /** The text of the file a run's card shows (`card`: its index in `cards`), as it is now. `slot`: which of its files
    *  (`file`, `files/<n>` or `item/<n>`); `file` when not given. */
   card_file: { args: { runId: string; card: number; slot?: string }; ret: string };
+  card_media: { args: { runId: string; card: number; slot: string }; ret: ArrayBuffer };
   /** Runs with a card you parked: put off again after it came back, so it never comes back by itself. */
   parked_runs: { args: Record<string, never>; ret: Run[] };
   /** Colleague asks still in flight (queued, running, or answered and not yet collected), oldest first. */
