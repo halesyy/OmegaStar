@@ -11,12 +11,6 @@ export const mediaKind = (path: string): "video" | "audio" | null => {
   return ["mp4", "mov", "m4v", "webm"].includes(ext) ? "video" : ["mp3", "m4a", "wav", "ogg"].includes(ext) ? "audio" : null;
 };
 
-/**
- * Whether this is the Linux app. Its webview comes with no media parts, and building a player there takes the whole
- * page down, so a card there never builds one: it shows the file with Open.
- */
-const NO_PLAYER = "__TAURI_INTERNALS__" in window && /Linux/.test(navigator.platform);
-
 /** Opens a card's file in its own app. */
 export const openInApp = (path: string) => call("open_report_path", { path }).catch((err) => toast(errorMessage(err), "err"));
 
@@ -45,7 +39,7 @@ export function CardMedia({ runId, index, slot, path, label }: {
   const name = label ?? path.split(/[\\/]/).pop()!;
   const player = useRef<HTMLVideoElement>(null);
   const sheet = useRef<HTMLVideoElement>(null);
-  const [broken, setBroken] = useState(NO_PLAYER);
+  const [broken, setBroken] = useState(false);
   // Where the full-window player starts, and whether it carries on playing, taken from the one on the card.
   const [open, setOpen] = useState<{ at: number; playing: boolean } | null>(null);
   const expand = () => {
