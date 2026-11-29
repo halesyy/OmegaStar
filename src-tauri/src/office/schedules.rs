@@ -1,11 +1,15 @@
 //! Schedules and the checks employees leave themselves for later.
 
 use super::*;
+use crate::gh::{Gh, GhError, PrLink};
 
 /// Checks an employee may hold open at once; more means they are using the tool as a notebook.
 const MAX_OPEN_CHECKS: usize = 20;
 /// The soonest a check comes due: a check waits for something to show, it does not poll for it.
 const MIN_CHECK_HOURS: i64 = 6;
+/// Days a pull request watch waits before it comes due as a plain check: a pull request nobody merged or closed in a
+/// month is one to look at yourself.
+const PR_WATCH_DAYS: i64 = 30;
 /// What the schedule tool tells an employee whose routine runs more often than hourly on a heavier model.
 const LIGHT_MODEL_TIP: &str = "This routine runs more often than hourly. If each run is a simple check, set model \"haiku\" and effort \"low\" on it: it costs a fraction and finishes sooner.";
 
@@ -286,6 +290,7 @@ impl Office {
                         run_id: Some(run_id.to_string()),
                         closed_at: None,
                         result: None,
+                        pr: None,
                     };
                     db.save_check(&c)?;
                     (c, false)
@@ -337,6 +342,95 @@ impl Office {
         self.sink().org_changed();
         Ok(json!({ "check": c, "note": "Now write what you found into the skill it belongs to, with today's date, so it is not lost." }))
     }
+
+    /// `wake_on_pr`: watches a pull request with gh and brings `caller` back once, as soon as it is merged or closed.
+    /// A watch is an open check that carries the pull request (`Check::pr`), due in `PR_WATCH_DAYS` days in case it
+    /// never ends. Nothing is stored when it is watched already, gh cannot say how it stands, or it has already ended.
+    pub async fn wake_on_pr_tool(&self, gh: &impl Gh, run_id: &str, caller: &Employee, url: &str) -> Result<Value> {
+        let pr = PrLink::parse(url).ok_or_else(|| AppError::invalid("url must be the address of a pull request on GitHub, like https://github.com/acme/shop/pull/12"))?;
+        let watching = || -> Result<Option<Check>> { Ok(self.db().checks(&caller.id, Some(CheckState::Open))?.into_iter().find(|c| watches(c, &pr, now()))) };
+        if let Some(c) = watching()? {
+            return Ok(json!({ "check": c, "note": "You already have this pull request watched, so nothing was added." }));
+        }
+        let cannot = |why: &str| AppError::invalid(format!("The GitHub CLI (gh) {why}, so OmegaStar cannot watch {}. Set a check_later to look at it yourself instead.", pr.name()));
+        match gh.ended(&pr.url()).await {
+            Err(GhError::Missing) => return Err(cannot("is not installed on this computer")),
+            Err(GhError::SignedOut) => return Err(cannot("is installed but not signed in to GitHub")),
+            Err(GhError::Failed(said)) => return Err(AppError::invalid(format!("gh could not read {}: {said}. No watch was set.", pr.name()))),
+            Ok(Some(end)) => return Ok(json!({ "note": format!("{} No watch was set: carry on with the work that waited on it now.", pr_ended(&pr, &end)) })),
+            Ok(None) => {}
+        }
+        let c = {
+            let db = self.db();
+            let open = db.checks(&caller.id, Some(CheckState::Open))?;
+            if let Some(c) = open.iter().find(|c| watches(c, &pr, now())) {
+                return Ok(json!({ "check": c, "note": "You already have this pull request watched, so nothing was added." }));
+            }
+            if open.len() >= MAX_OPEN_CHECKS {
+                return Err(AppError::conflict(format!("you already hold {MAX_OPEN_CHECKS} open checks: close some with check_done before adding more")));
+            }
+            let at = now();
+            let c = Check {
+                id: uuid::Uuid::new_v4().to_string(),
+                employee_id: caller.id.clone(),
+                what: format!("Was pull request {} merged or closed?", pr.name()),
+                how: format!("OmegaStar watches {} with the GitHub CLI and brings this back as soon as it is merged or closed. If neither has happened by now, look at it yourself.", pr.url()),
+                due_at: at + chrono::Duration::days(PR_WATCH_DAYS),
+                state: CheckState::Open,
+                created_at: at,
+                run_id: Some(run_id.to_string()),
+                closed_at: None,
+                result: None,
+                pr: Some(PrWatch { url: pr.url(), ended: None }),
+            };
+            db.save_check(&c)?;
+            c
+        };
+        self.sink().org_changed();
+        let every = PR_EVERY.as_secs() / 60;
+        Ok(json!({ "check": c, "note": format!("OmegaStar asks GitHub about it every {every} minutes and brings this back once, as soon as it is merged or closed: into this conversation if you set it in one that is still open, or else as a quiet run of yours. Do not also set a check_later for it.") }))
+    }
+
+    /// One pass over the pull requests employees are waiting on, one gh call each with the store unlocked. One that
+    /// was merged or closed ends its watch (`end_pr_watch`); a gh error is logged and asked again next pass.
+    pub async fn pr_tick(&self, gh: &impl Gh, at: Ts) -> Result<()> {
+        if self.settings()?.paused || self.0.sandbox {
+            return Ok(());
+        }
+        let watched = self.db().pr_watches(at)?;
+        let mut ended = false;
+        for c in watched {
+            let Some(url) = c.pr.as_ref().map(|p| p.url.clone()) else { continue };
+            match gh.ended(&url).await {
+                Ok(None) => {}
+                Ok(Some(end)) => ended |= self.end_pr_watch(&c.id, end, at)?,
+                Err(e) => log!("asking gh about {url} failed, asking again next time: {e}"),
+            }
+        }
+        if ended {
+            self.sink().org_changed();
+        }
+        Ok(())
+    }
+
+    /// Ends the watch on check `id` as `end` says, in one write: the end is recorded and the check comes due at `at`,
+    /// its what and how saying which pull request it was, how it ended and when. The next scheduler pass starts its
+    /// one run, claimed as any due check's is. False when the watch already ended or the check is closed or due.
+    fn end_pr_watch(&self, id: &str, end: PrEnd, at: Ts) -> Result<bool> {
+        let db = self.db();
+        let Some(mut c) = db.check(id)? else { return Ok(false) };
+        if c.state != CheckState::Open || c.due_at <= at {
+            return Ok(false);
+        }
+        let Some(watch) = c.pr.as_mut().filter(|p| p.ended.is_none()) else { return Ok(false) };
+        let Some(pr) = PrLink::parse(&watch.url) else { return Ok(false) };
+        c.what = pr_ended(&pr, &end);
+        c.how = format!("OmegaStar saw it on {} with the GitHub CLI. Carry on with the work that waited on it.", pr.url());
+        watch.ended = Some(end);
+        c.due_at = at;
+        db.save_check(&c)?;
+        Ok(true)
+    }
 }
 
 /// The runs for due checks, oldest first: at most one per employee per pass, and none for someone who
@@ -373,6 +467,20 @@ fn into_turn(run: Run, t: &Thread) -> Run {
 /// `c` already came back into `t` for its due date: that turn is its claim, as a check's own run is. Pure.
 fn turned(c: &Check, t: &Thread) -> bool {
     t.replies.iter().any(|r| r.check.as_deref() == Some(c.id.as_str()) && r.created_at >= c.due_at)
+}
+
+/// Whether `c` still watches `pr` at `at`: it has not ended, and has not come due as a plain check. Pure.
+fn watches(c: &Check, pr: &PrLink, at: Ts) -> bool {
+    c.due_at > at && c.pr.as_ref().is_some_and(|p| p.ended.is_none() && p.url.eq_ignore_ascii_case(&pr.url()))
+}
+
+/// Which pull request it was, how it ended and when, in a sentence. Pure.
+fn pr_ended(pr: &PrLink, end: &PrEnd) -> String {
+    let how = match end.state {
+        PrState::Closed => "closed without merging",
+        PrState::Merged => "merged",
+    };
+    format!("Pull request {} was {how} on {}.", pr.name(), end.at.with_timezone(&Local).format("%A %-d %B at %-I:%M %P"))
 }
 
 /// Two checks are about the same thing when their `what` reads the same, whatever the case and spacing. Pure.
@@ -594,6 +702,7 @@ mod tests {
             run_id: None,
             closed_at: None,
             result: None,
+            pr: None,
         }
     }
 
@@ -1100,6 +1209,139 @@ mod tests {
         assert_eq!(next_slot(&every_minute, &hours, friday_evening, &Utc), Some("2026-11-09T09:00:00Z".parse().unwrap()));
         let yearly = Schedule { cron: "0 3 1 1 *".into(), active_hours: false, ..s.clone() };
         assert_eq!(next_slot(&yearly, &hours, friday_evening, &Utc), Some("2027-01-01T03:00:00Z".parse().unwrap()), "any time, however far");
+    }
+
+    /// A GitHub CLI that gives one answer about every pull request and counts how often it was asked.
+    struct FakeGh(std::result::Result<Option<PrEnd>, GhError>, std::sync::atomic::AtomicUsize);
+
+    impl FakeGh {
+        fn says(answer: std::result::Result<Option<PrEnd>, GhError>) -> FakeGh {
+            FakeGh(answer, Default::default())
+        }
+        fn asked(&self) -> usize {
+            self.1.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Gh for FakeGh {
+        async fn ended(&self, _url: &str) -> std::result::Result<Option<PrEnd>, GhError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.clone()
+        }
+    }
+
+    const PR: &str = "https://github.com/acme/shop/pull/12";
+
+    /// An office of Pat's at Acme with `e` on it, held so nothing a tick queues starts, and its folder.
+    async fn held_office_with(e: &Employee) -> (Office, PathBuf) {
+        let dir = temp_dir("pr-watch");
+        {
+            let db = Store::open(&dir.join("office.db")).unwrap();
+            db.set_company(&acme()).unwrap();
+            db.save_employee(e).unwrap();
+            db.set_held_until(Some(now() + chrono::Duration::days(1))).unwrap();
+        }
+        (open_office(&dir).await, dir)
+    }
+
+    #[tokio::test]
+    async fn a_merged_pull_request_starts_exactly_one_follow_up_run_and_ends_the_watch() {
+        let ada = employee_named("ada");
+        let (office, dir) = held_office_with(&ada).await;
+        let open = FakeGh::says(Ok(None));
+        let set = office.wake_on_pr_tool(&open, "run-1", &ada, &format!("{PR}/files")).await.unwrap();
+        let watch: Check = serde_json::from_value(set["check"].clone()).unwrap();
+        assert_eq!(watch.pr, Some(PrWatch { url: PR.into(), ended: None }));
+        assert_eq!(watch.due_at - watch.created_at, chrono::Duration::days(PR_WATCH_DAYS));
+        assert!(set["note"].as_str().unwrap().starts_with("OmegaStar asks GitHub about it every 10 minutes and brings this back once"));
+
+        let merged_at: Ts = "2026-11-28T20:43:36Z".parse().unwrap();
+        let merged = FakeGh::says(Ok(Some(PrEnd { state: PrState::Merged, at: merged_at })));
+        office.pr_tick(&merged, now()).await.unwrap();
+        let ended = office.db().check(&watch.id).unwrap().unwrap();
+        assert_eq!(ended.pr.unwrap().ended, Some(PrEnd { state: PrState::Merged, at: merged_at }), "ended in the same write that made it due");
+        assert!(ended.due_at <= now() && ended.state == CheckState::Open);
+        assert!(office.db().pr_watches(now()).unwrap().is_empty());
+
+        // The app restarts before the scheduler's next pass: the due check is still there to run.
+        drop(office);
+        let office = open_office(&dir).await;
+        office.tick(now()).unwrap();
+        // A pass that overlapped the first also saw it merged, after its run was queued: the watch is already over.
+        assert!(!office.end_pr_watch(&watch.id, PrEnd { state: PrState::Merged, at: merged_at }, now()).unwrap());
+        office.tick(now()).unwrap();
+        let runs = office.db().active_runs_of(&ada.id).unwrap();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].kind.check_id(), Some(watch.id.as_str()));
+        let when = merged_at.with_timezone(&Local).format("%A %-d %B at %-I:%M %P").to_string();
+        assert!(runs[0].prompt.contains(&format!("Pull request acme/shop#12 was merged on {when}.")), "{}", runs[0].prompt);
+        assert!(runs[0].prompt.contains(PR), "{}", runs[0].prompt);
+
+        office.pr_tick(&merged, now()).await.unwrap();
+        assert_eq!(merged.asked(), 1, "gh is not asked about it again");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_open_pull_request_or_a_gh_error_starts_nothing_and_keeps_the_watch() {
+        let ada = employee_named("ada");
+        let (office, dir) = held_office_with(&ada).await;
+        let open = FakeGh::says(Ok(None));
+        office.wake_on_pr_tool(&open, "run-1", &ada, PR).await.unwrap();
+        let offline = FakeGh::says(Err(GhError::Failed("error connecting to api.github.com".into())));
+        for _ in 0..2 {
+            office.pr_tick(&open, now()).await.unwrap();
+            office.pr_tick(&offline, now()).await.unwrap();
+            office.tick(now()).unwrap();
+        }
+        assert_eq!((open.asked(), offline.asked()), (3, 2));
+        assert!(office.db().active_runs_of(&ada.id).unwrap().is_empty());
+        assert_eq!(office.db().pr_watches(now()).unwrap().len(), 1);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn without_gh_signed_in_no_watch_is_set_and_the_tool_says_which_is_missing() {
+        let ada = employee_named("ada");
+        let (office, dir) = held_office_with(&ada).await;
+        let missing = FakeGh::says(Err(GhError::Missing));
+        let err = office.wake_on_pr_tool(&missing, "run-1", &ada, PR).await.unwrap_err();
+        assert_eq!(err.message, "The GitHub CLI (gh) is not installed on this computer, so OmegaStar cannot watch acme/shop#12. Set a check_later to look at it yourself instead.");
+        let signed_out = FakeGh::says(Err(GhError::SignedOut));
+        let err = office.wake_on_pr_tool(&signed_out, "run-1", &ada, PR).await.unwrap_err();
+        assert_eq!(err.message, "The GitHub CLI (gh) is installed but not signed in to GitHub, so OmegaStar cannot watch acme/shop#12. Set a check_later to look at it yourself instead.");
+        assert!(office.checks(&ada.id).unwrap().is_empty());
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_is_watched_once_and_anything_else_is_refused() {
+        let ada = employee_named("ada");
+        let (office, dir) = held_office_with(&ada).await;
+        let open = FakeGh::says(Ok(None));
+        let err = office.wake_on_pr_tool(&open, "run-1", &ada, "https://github.com/acme/shop/issues/12").await.unwrap_err();
+        assert_eq!(err.message, "url must be the address of a pull request on GitHub, like https://github.com/acme/shop/pull/12");
+        office.wake_on_pr_tool(&open, "run-1", &ada, PR).await.unwrap();
+        let again = office.wake_on_pr_tool(&open, "run-2", &ada, "https://www.github.com/ACME/shop/pull/12#top").await.unwrap();
+        assert_eq!(again["note"], "You already have this pull request watched, so nothing was added.");
+        assert_eq!((office.checks(&ada.id).unwrap().len(), open.asked()), (1, 1));
+
+        let waited_out = Check { due_at: now() - chrono::Duration::minutes(1), ..office.checks(&ada.id).unwrap().remove(0) };
+        office.db().save_check(&waited_out).unwrap();
+        let fresh = office.wake_on_pr_tool(&open, "run-3", &ada, PR).await.unwrap();
+        assert_ne!(fresh["check"]["id"], waited_out.id.as_str());
+        assert_eq!(office.db().pr_watches(now()).unwrap().len(), 1);
+
+        let closed = FakeGh::says(Ok(Some(PrEnd { state: PrState::Closed, at: now() })));
+        let done = office.wake_on_pr_tool(&closed, "run-1", &ada, "https://github.com/acme/shop/pull/13").await.unwrap();
+        assert!(done["note"].as_str().unwrap().starts_with("Pull request acme/shop#13 was closed without merging on "), "{done}");
+        assert!(done.get("check").is_none());
+        assert_eq!(office.checks(&ada.id).unwrap().len(), 2);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1426,6 +1426,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let check = Check {
             id: "c1".into(),
             employee_id: ben.id.clone(),
+            pr: None,
             what: "Chase the supplier order".into(),
             how: "Ask the supplier when it ships.".into(),
             due_at: now(),
@@ -1465,6 +1466,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let check = Check {
             id: "c1".into(),
             employee_id: ben.id.clone(),
+            pr: None,
             what: "Chase the supplier order".into(),
             how: "Ask the supplier when it ships.".into(),
             due_at: now(),
