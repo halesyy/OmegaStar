@@ -9,7 +9,7 @@ import { Icon } from "../Icon";
 import { ErrorNote, Skeleton } from "../ui";
 import "./Chat.css";
 
-/** The skills a finished run changed, each once, in the order it changed them. The employee's notes, the company page
+/** The skills a finished run changed, each once, in the order the run recorded them. The employee's notes, the company page
  *  and what they own are recorded like skills but are not skills they learned, so they are left out. */
 const changedSkills = (run: Run): string[] =>
   isLive(run) ? [] : [...new Set(run.skillChanges.map((c) => c.skill))].filter((s) => recordedName(s) === s);
@@ -27,7 +27,7 @@ export function WhatIChanged({ run }: { run: Run }) {
     <details className="wic" onToggle={(ev) => setOpen(ev.currentTarget.open)}>
       <summary>
         <span className="wic-mark" aria-hidden><Icon name="teach" size={14} /></span>
-        <span className="wic-label">What I changed</span>
+        <span className="wic-label">What I changed</span>{" "}
         <span className="wic-names">{listNames(skills)}</span>
         <Icon name="chevronDown" size={13} className="wic-chev" />
       </summary>
