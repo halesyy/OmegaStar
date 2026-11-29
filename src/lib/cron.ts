@@ -4,13 +4,14 @@ import { clockHM } from "./format";
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const pad = (n: number) => String(n).padStart(2, "0");
 
-/** Plain words for the common patterns (the presets and a few more); null for anything else. */
-export function describeCron(expr: string): string | null {
+/** Plain words for the common patterns (the presets and a few more); null for anything else. A clock time is
+ *  labelled with `city` when one is given: "Every day at 9:00 am Sydney time". */
+export function describeCron(expr: string, city?: string): string | null {
   const p = expr.trim().split(/\s+/);
   if (p.length !== 5) return null;
   const [mi, h, dom, mon, dow] = p;
   const simpleTime = /^\d+$/.test(mi) && /^\d+$/.test(h);
-  const time = simpleTime ? clockHM(Number(h), Number(mi)) : "";
+  const time = simpleTime ? `${clockHM(Number(h), Number(mi))}${city ? ` ${city} time` : ""}` : "";
   if (dom === "*" && mon === "*") {
     if (h === "*" && /^\d+$/.test(mi)) return mi === "0" ? "Every hour" : `Every hour at :${pad(Number(mi))}`;
     if (/^\*\/\d+$/.test(mi) && h === "*") return `Every ${mi.slice(2)} minutes`;

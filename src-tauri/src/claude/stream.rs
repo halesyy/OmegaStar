@@ -300,9 +300,12 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
                 p.context = Some(size);
             }
             p.throttled = v["error"] == "rate_limit" || turned_away_status(&v);
+            // What Claude Code writes when a limit turns the request away is not the employee's words: a failed
+            // result carries them.
+            let turned_away = m["model"] == "<synthetic>" && p.throttled;
             for b in v["message"]["content"].as_array().into_iter().flatten() {
                 match b["type"].as_str() {
-                    Some("text") if !str_at(b, "text").trim().is_empty() => p.events.push(RunEvent::Text { text: str_at(b, "text") }),
+                    Some("text") if !turned_away && !str_at(b, "text").trim().is_empty() => p.events.push(RunEvent::Text { text: str_at(b, "text") }),
                     Some("tool_use") => p.events.push(RunEvent::ToolCall {
                         id: str_at(b, "id"),
                         tool: str_at(b, "name"),
@@ -634,20 +637,29 @@ fn note_image(o: &mut serde_json::Map<String, Value>, kind: &str, data: &str) ->
     true
 }
 
-/// The line a run's report gets when Claude Code stopped helpers of the run (sub-agents, monitors, shells) that
-/// were still working when its turn ended, naming each one stderr names. `None` when it stopped none.
-pub fn stopped_helpers(stderr: &str) -> Option<String> {
+/// The helpers of a run (sub-agents, monitors, shells) Claude Code stopped because they were still working when its
+/// turn ended, by the names stderr gives them, each on one line and clipped. Empty when it stopped some but named
+/// none, as older versions did; `None` when it stopped none.
+pub fn stopped_helper_names(stderr: &str) -> Option<Vec<String>> {
     let lines: Vec<&str> = stderr.lines().filter(|l| l.contains("Background tasks still running")).collect();
     if lines.is_empty() {
         return None;
     }
     // "... after the last turn (subagent \"Check the totals\", shell \"npm test\"); stopping them."
-    let names: Vec<String> = lines
-        .iter()
-        .filter_map(|l| l.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')).map(|(inside, _)| inside))
-        .flat_map(|inside| inside.split('"').skip(1).step_by(2))
-        .map(|n| format!("\"{}\"", clip(&one_line(n), 80)))
-        .collect();
+    Some(
+        lines
+            .iter()
+            .filter_map(|l| l.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')).map(|(inside, _)| inside))
+            .flat_map(|inside| inside.split('"').skip(1).step_by(2))
+            .map(|n| clip(&one_line(n), 80))
+            .collect(),
+    )
+}
+
+/// The line a run's report gets when Claude Code stopped helpers of the run (sub-agents, monitors, shells) that
+/// were still working when its turn ended, naming each one stderr names. `None` when it stopped none.
+pub fn stopped_helpers(stderr: &str) -> Option<String> {
+    let names: Vec<String> = stopped_helper_names(stderr)?.iter().map(|n| format!("\"{n}\"")).collect();
     Some(match names.len() {
         0 => "Claude Code stopped helpers that had not finished when the run ended.".to_string(),
         1 => format!("Claude Code stopped a helper that had not finished when the run ended: {}.", names[0]),
@@ -855,6 +867,16 @@ mod tests {
         let p = parse_line(INIT, home());
         assert_eq!(p.events, vec![RunEvent::Init { model: "claude-sonnet-4-5".into(), skills: vec!["notes".into(), "weekly-report".into()] }]);
         assert_eq!(p.claude_version.as_deref(), Some("2.1.296"));
+    }
+
+    #[test]
+    fn a_limit_notice_reads_once_as_the_failed_result() {
+        for (transcript, said, notice) in [(LIMIT, "Starting on the inbox.", "You have hit your limit."), (COOLING, "Checking the order totals.", "API Error: Server is temporarily limiting requests. Every account in the pool is cooling down.")] {
+            let events = replay(transcript, home());
+            let texts: Vec<&str> = events.iter().filter_map(|e| if let RunEvent::Text { text } = e { Some(text.as_str()) } else { None }).collect();
+            assert_eq!(texts, [said]);
+            assert!(matches!(events.last(), Some(RunEvent::Result { ok: false, text, .. }) if text == notice));
+        }
     }
 
     #[test]
@@ -1260,5 +1282,8 @@ mod tests {
         let older = "Background tasks still running after 600s; terminating. Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely.";
         assert_eq!(stopped_helpers(older).as_deref(), Some("Claude Code stopped helpers that had not finished when the run ended."));
         assert_eq!(stopped_helpers("warning: a slow disk"), None);
+        assert_eq!(stopped_helper_names(&two), Some(vec!["Draft the memo (short)".to_string(), "npm test".to_string()]));
+        assert_eq!(stopped_helper_names(older), Some(vec![]), "stopped, though the older warning names none");
+        assert_eq!(stopped_helper_names("warning: a slow disk"), None);
     }
 }

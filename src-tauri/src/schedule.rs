@@ -66,4 +66,24 @@ mod tests {
         assert_eq!(due_slot(&cron, now - chrono::Duration::hours(3), now, &Utc), Some(latest));
         assert_eq!(due_slot(&cron, latest, now, &Utc), None, "the six missed slots fire once");
     }
+
+    #[test]
+    fn a_daily_9am_in_sydney_stays_at_9am_across_the_clock_changes() {
+        let at = |s: &str| s.parse::<Ts>().unwrap();
+        let daily = parse("0 9 * * *").unwrap();
+        let spring: Vec<Ts> = slots_after(&daily, at("2026-10-02T00:00:00Z"), &chrono_tz::Australia::Sydney).take(3).collect();
+        assert_eq!(spring, [at("2026-10-02T23:00:00Z"), at("2026-10-03T22:00:00Z"), at("2026-10-04T22:00:00Z")], "an hour earlier in UTC from 4 October");
+        let autumn: Vec<Ts> = slots_after(&daily, at("2026-04-03T00:00:00Z"), &chrono_tz::Australia::Sydney).take(3).collect();
+        assert_eq!(autumn, [at("2026-04-03T22:00:00Z"), at("2026-04-04T23:00:00Z"), at("2026-04-05T23:00:00Z")], "an hour later in UTC from 5 April");
+    }
+
+    #[test]
+    fn a_time_the_clocks_skip_runs_once_after_the_gap_and_one_they_pass_twice_runs_once_the_first_time() {
+        let at = |s: &str| s.parse::<Ts>().unwrap();
+        let half_two = parse("30 2 * * *").unwrap();
+        let skipped: Vec<Ts> = slots_after(&half_two, at("2026-10-03T12:00:00Z"), &chrono_tz::Australia::Sydney).take(2).collect();
+        assert_eq!(skipped, [at("2026-10-03T16:00:00Z"), at("2026-10-04T15:30:00Z")], "3 am on 4 October, when the clocks jump past 2:30");
+        let twice: Vec<Ts> = slots_after(&half_two, at("2026-04-04T12:00:00Z"), &chrono_tz::Australia::Sydney).take(2).collect();
+        assert_eq!(twice, [at("2026-04-04T15:30:00Z"), at("2026-04-05T16:30:00Z")], "the first 2:30 on 5 April, not the second");
+    }
 }

@@ -91,6 +91,18 @@ function cronHas(field: string, n: number): boolean {
   });
 }
 
+/** `at`, set on this browser's clock like every preview time, moved to the same clock time in the office's zone
+ *  `zone`, the clock the office's schedules keep to. */
+function onOfficeClock(at: string, zone: string | null): string {
+  if (!zone || zone === Intl.DateTimeFormat().resolvedOptions().timeZone) return at;
+  const d = new Date(at);
+  const wall = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes());
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(new Date(wall));
+  const p = Object.fromEntries(parts.map((x) => [x.type, Number(x.value)]));
+  const offset = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - wall;
+  return new Date(wall - offset).toISOString();
+}
+
 /** The next three times a five-part schedule fires, from now: minute and hour as numbers (or every hour at a minute),
  *  day of the month and weekday as cron reads them (either matching when both are given). Anything fancier gets three
  *  hourly times, which is enough for a preview. */
@@ -472,7 +484,7 @@ export function previewTransport(): Transport {
       changed();
       return null;
     },
-    schedules: ({ employeeId }) => w.schedules.filter((s) => s.employeeId === employeeId),
+    schedules: ({ employeeId }) => w.schedules.filter((s) => s.employeeId === employeeId).map((s) => ({ ...s, nextFire: s.nextFire && onOfficeClock(s.nextFire, w.settings.timeZone) })),
     save_schedule: ({ draft }) => {
       const old = w.schedules.find((s) => s.id === draft.id);
       const s = { ...old, ...draft, id: draft.id ?? nextId("schedule"), nextFire: draft.enabled ? onDay(1, 9) : null };
@@ -488,7 +500,7 @@ export function previewTransport(): Transport {
     cron_preview: ({ cron }) => {
       const p = cron.trim().split(/\s+/);
       if (p.length !== 5) return { ok: false, error: "A schedule has five parts: minute, hour, day of the month, month and weekday." };
-      return { ok: true, description: describeCron(cron) ?? "A custom schedule", next: nextFires(p) };
+      return { ok: true, description: describeCron(cron) ?? "A custom schedule", next: nextFires(p).map((at) => onOfficeClock(at, w.settings.timeZone)) };
     },
     run_now: ({ employeeId, instruction }) => respond(newRun(employeeId, { type: "manual" }, instruction ?? DEFAULT_PROMPT), "Done. Nothing urgent turned up; the details are in my notes."),
     cancel_run: ({ runId }) => {

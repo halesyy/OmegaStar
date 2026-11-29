@@ -107,6 +107,7 @@ const SETTINGS: AppSettings = {
   proxy: { url: "", apiKey: "", managementKey: "" },
   transcriptDays: 90,
   notifications: { mode: "batched", quiet: { startMinute: 22 * 60, endMinute: 7 * 60 } },
+  timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
 };
 
 const CATALOG: SkillInfo[] = [
@@ -515,6 +516,20 @@ export function fullOffice(): World {
   add(mk("followup-1", "mae", { type: "followUp", requestId: "req-kofi-old", personId: "kofi" }, "Kofi replied to your request.", {
     end: onDay(-2, 14, 40), mins: 4, summary: "Kofi sent the new screenshots. Updated 3 help articles.", omegaWrote: true,
   }));
+  // Finished, but Claude Code cut off two of her helpers: the run says so, and one card offers to finish their work.
+  const cutOff = ["Rewrite the waitlist article", "Check the help-centre links"];
+  add(mk("loose-1", "mae", { type: "manual" }, "Update the help centre for waitlists: the article, the FAQ and the links to them.", {
+    end: ago(18), mins: 11, looseEnds: cutOff,
+    summary: "The FAQ answers waitlists now, and the settings page links to it.\n\nClaude Code stopped 2 helpers that had not finished when the run ended: \"Rewrite the waitlist article\", \"Check the help-centre links\".",
+    cards: [card("Mae's helpers were cut off. Resume what's left?", { type: "choices", choices: ["Resume what's left"], recommended: 0 }, {
+      why: "Resume has Mae finish only that work, checking first what is already done.", key: "loose-ends:loose-1",
+      proposal: { type: "resume", helpers: cutOff },
+      brief: [
+        { label: "Cut off", text: `Claude Code stopped these before they finished: ${cutOff.map((n) => `"${n}"`).join(", ")}.`, shows: null },
+        { label: "Resume", text: "Mae finishes only that work, and checks first what is already done, so nothing is sent, merged or paid twice.", shows: null },
+      ],
+    })],
+  }));
 
   // ---- Theo: blocked, two newsletter questions, a pair of pricing-page decisions, a chore, a hire proposal
   const mailSummary = "I wrote the campaign and picked the Studio customers segment (212 studios), but I couldn't create the draft: I'm not allowed to use the newsletter tool yet.";
@@ -632,8 +647,8 @@ export function fullOffice(): World {
   w.runs = runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   // ---- where each thread is
-  w.open = ["plan-1", "slow-1", "refund-1", "pg-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
-  w.inbox = ["pg-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.inbox = ["pg-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
   w.related = { "recon-3": ["recon-2", "recon-1"], "review-juniper": ["review-otto", "review-rafi", "review-mae", "review-theo", "review-ines"] };
   w.archive = ["monday-1", "review-juniper", "certs-1", "welcome-1", "followup-1", "hired-ines"];
 

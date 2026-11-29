@@ -132,4 +132,15 @@ impl Store {
         let v = readable("checks", st.query_map([ms(now)], |r| from_row(r, 0))?)?;
         Ok(v)
     }
+
+    /// Open checks watching a pull request that has not ended yet, and not due by `now`: the ones `pr_tick` asks gh about.
+    pub fn pr_watches(&self, now: Ts) -> Result<Vec<Check>> {
+        let mut st = self.conn.prepare(
+            "SELECT data FROM checks WHERE state = 'open' AND due_at > ?1 AND json_valid(data)
+               AND json_extract(data, '$.pr.url') IS NOT NULL AND json_extract(data, '$.pr.ended') IS NULL
+             ORDER BY created_at",
+        )?;
+        let v = readable("checks", st.query_map([ms(now)], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
 }

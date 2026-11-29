@@ -44,7 +44,7 @@ function answered(c: Card, a: CardAnswer): string {
     case "tapped": return a.held ? `${a.text} Sends when the rest are answered.` : `Sent: ${a.text}`;
     // A dismissed chore sends nothing and does not come back.
     case "dismissed": return `Not now${a.text ? " (back in a day)" : ""}${tail}`;
-    case "rejected": return `${c.ask.type === "task" ? "Can't" : "No"}${tail}`;
+    case "rejected": return `${c.ask.type === "task" ? "Can't" : c.proposal?.type === "resume" ? "Dismissed" : "No"}${tail}`;
     case "replaced": return "A newer card replaced this one";
     case "typed": return a.held ? `"${a.text}" Sends when the rest are answered.` : `Sent: "${a.text}"`;
     case "withdrawn": return a.text ? `Withdrawn: ${a.text}` : "They withdrew it";
@@ -151,11 +151,11 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
   };
   // A parked card had its Later: it takes any other answer.
   const later = card.parked || !withLater ? null : <LaterMenu timesBack={card.timesBack} disabled={busy} onLater={(until) => void send({ type: "later", until: until.toISOString() })} />;
-  /** Later, and No in the card's own words. */
-  const decline = (no: string) => (
+  /** Later, and No in the card's own words, with what it does as its tip. */
+  const decline = (no: string, does = "They drop it and don't ask again") => (
     <>
       {later}
-      <button className="btn btn-ghost btn-sm" data-card-no title="They drop it and don't ask again" disabled={busy} onClick={() => void send({ type: "reject" })}>
+      <button className="btn btn-ghost btn-sm" data-card-no title={does} disabled={busy} onClick={() => void send({ type: "reject" })}>
         {no}
       </button>
     </>
@@ -191,6 +191,7 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
   );
   const inWords = ask.type === "question" ? null : wordsButton("Reply in words");
   const toSlot = (node: ReactNode) => (actionsSlot ? createPortal(node, actionsSlot) : node);
+  const resume = card.proposal?.type === "resume";
   const answer = (): ReactNode => {
     switch (ask.type) {
       // No option looks chosen before you choose: the employee's pick is outlined and labelled, not filled.
@@ -201,10 +202,10 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
               key={i} className={`btn btn-sm ${i === ask.recommended ? "card-pick" : ""}`} disabled={busy}
               data-card-choice={i} data-card-recommended={i === ask.recommended || undefined} onClick={() => void send({ type: "choice", index: i })}
             >
-              {c}{i === ask.recommended ? <span className="card-rec">{name}'s pick</span> : null}
+              {c}{i === ask.recommended && !resume ? <span className="card-rec">{name}'s pick</span> : null}
             </button>
           ))}
-          {decline("No")}
+          {resume ? decline("Dismiss", "Nothing more runs") : decline("No")}
           {inWords}
         </div>
       );

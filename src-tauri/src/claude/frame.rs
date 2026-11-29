@@ -16,7 +16,7 @@ fn watch_frame(s: &Snapshot, run: &Run, autonomous: &str) -> String {
     let request = s.watched.as_ref().map(|w| &w.request);
     let delivery = request.and_then(|r| r.delivery.as_ref());
     let kind = request.map(|r| r.kind.as_str()).unwrap_or("request");
-    let sent = delivery.map(|d| local_time(d.sent_at)).unwrap_or_else(|| "earlier".into());
+    let sent = delivery.map(|d| office_time(d.sent_at, &s.zone)).unwrap_or_else(|| "earlier".into());
     let locator = delivery.map(locator_text).unwrap_or_else(|| "the thread you used".into());
     match &run.kind {
         RunKind::ReplyCheck { .. } => {
@@ -381,7 +381,7 @@ fn tidy_frame(s: &Snapshot, reason: TidyReason, plan: Option<&str>) -> String {
             b += "Nothing new.\n\n";
         } else {
             for (at, text) in &brief.taught {
-                b += &format!("- {}: {}\n", at.with_timezone(&chrono::Local).format("%Y-%m-%d"), clip(&one_line(text), 500));
+                b += &format!("- {}: {}\n", at.with_timezone(&s.zone).format("%Y-%m-%d"), clip(&one_line(text), 500));
             }
             b += "\n";
         }

@@ -282,6 +282,8 @@ pub struct Snapshot {
     /// `true` when the session already exists and must be resumed.
     pub resume: bool,
     pub session: String,
+    /// The office's time zone: every time a run is told reads in it.
+    pub zone: chrono_tz::Tz,
 }
 
 /// What changed around the employee that a run should know before it starts: what waits, what they
@@ -312,6 +314,9 @@ pub struct Opening {
     pub parents: HashSet<String>,
     /// News colleagues sent since the employee's last run: (when, who, what), oldest first.
     pub news: Vec<(Ts, String, String)>,
+    /// For a check, news colleagues sent since it was set; for a routine, since it last ran or was set. Only news an
+    /// earlier run already read, as `news` holds the rest: (when, who, what), oldest first.
+    pub news_seen: Vec<(Ts, String, String)>,
     /// Reports from the employee's team held for this run: (who, the task, the report), oldest first.
     pub held: Vec<(String, String, String)>,
     /// The employee's cards a newer card replaced since their last run, with when, oldest first.
@@ -484,6 +489,7 @@ pub(crate) fn test_snapshot(company: Company, employee: Employee, opening: Optio
         proxy_env: vec![],
         resume,
         session: "s1".into(),
+        zone: chrono_tz::UTC,
         employee,
     }
 }

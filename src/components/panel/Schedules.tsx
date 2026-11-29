@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { call, errorMessage } from "../../api/client";
 import type { CronPreview, EmployeeView, Schedule, ScheduleDraft } from "../../api/types";
 import { CRON_PRESETS, describeCron, matchPreset, presetCron, type CronPresetId } from "../../lib/cron";
-import { firstName, whenInline, whenShort } from "../../lib/format";
+import { firstName, officeClock, whenInline, whenShort } from "../../lib/format";
 import { refreshOrg, useDebounced, useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
 import { navigate } from "../../lib/router";
@@ -21,6 +21,7 @@ export function Schedules({ e, onEdit }: { e: EmployeeView; onEdit: (d: Schedule
   const q = useQuery(() => call("schedules", { employeeId: e.id }), [e.id], ["org:changed"]);
   const settings = useQuery(() => call("settings"), [], ["org:changed"]);
   const name = firstName(e.name);
+  const office = officeClock(settings.data?.timeZone);
 
   const toggle = async (s: Schedule, enabled: boolean) => {
     q.set((q.data ?? []).map((x) => (x.id === s.id ? { ...x, enabled } : x)));
@@ -57,12 +58,12 @@ export function Schedules({ e, onEdit }: { e: EmployeeView; onEdit: (d: Schedule
               <button className="sched-main" onClick={() => onEdit({ ...s })}>
                 <span className="sched-label">{s.label}</span>
                 <span className="sched-when">
-                  {describeCron(s.cron) ?? <span className="mono">{s.cron}</span>}
+                  {describeCron(s.cron, office?.city) ?? <span className="mono">{s.cron}</span>}
                   {s.activeHours ? <> · business hours only</> : null}
                   {s.quiet ? <> · reports only when needed</> : null}
                   {s.model || s.effort ? <> · runs on {runsOn(s)}</> : null}
                 </span>
-                <span className="sched-next num">{s.enabled && s.nextFire ? <>Next run {whenInline(s.nextFire)}</> : s.enabled ? "Paused" : "Off"}</span>
+                <span className="sched-next num">{s.enabled && s.nextFire ? <>Next run {whenInline(s.nextFire, undefined, office?.zone)}{office ? ` ${office.city} time` : null}</> : s.enabled ? "Paused" : "Off"}</span>
               </button>
               <Switch checked={s.enabled} onChange={(v) => void toggle(s, v)} label={`${s.label} on`} />
             </div>
@@ -79,6 +80,8 @@ export function ScheduleEditor({ e, initial, onDone }: { e: EmployeeView; initia
   const [preset, setPreset] = useState<CronPresetId>(initial.id ? matched.id : "weekdays");
   const [time, setTime] = useState(matched.time === "09:00" && !initial.id ? "08:00" : matched.time);
   const [preview, setPreview] = useState<CronPreview | null>(null);
+  const settings = useQuery(() => call("settings"), []);
+  const office = officeClock(settings.data?.timeZone);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // The editor scrolls above its fixed foot; the edge hiding more fades rather than slicing a row.
@@ -156,9 +159,9 @@ export function ScheduleEditor({ e, initial, onDone }: { e: EmployeeView; initia
               {!preview ? <Skeleton h={14} w="60%" /> : preview.ok ? (
                 <>
                   {/* The same words as the schedule's row for a pattern the app knows, else the Office's own description. */}
-                  <span className="sched-preview-desc">{describeCron(debounced) ?? preview.description}</span>
+                  <span className="sched-preview-desc">{describeCron(debounced, office?.city) ?? preview.description}</span>
                   <span className="sched-preview-next num">
-                    {preview.next.map((n) => <span key={n}>{whenShort(n)}</span>)}
+                    {preview.next.map((n) => <span key={n}>{whenShort(n, undefined, office?.zone)}</span>)}
                   </span>
                 </>
               ) : <span><Icon name="alert" size={12} /> {preview.error}</span>}

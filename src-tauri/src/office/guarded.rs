@@ -131,7 +131,8 @@ impl Office {
             Some(Proposal::Owns) => {
                 record(db, &self.employee_dir(&run.employee_id), &run.employee_id, own_skills::OWN, own_skills::OWN_FILE, Some(&saved()?))?;
             }
-            None => {}
+            // Its reply run, which `answer_card` starts with the rest of the answers, is all it does.
+            Some(Proposal::Resume { .. }) | None => {}
         }
         Ok(())
     }

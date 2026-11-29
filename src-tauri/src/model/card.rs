@@ -24,7 +24,7 @@ pub struct Card {
     pub why: Option<String>,
     /// What it is about, so the same question from anyone is one Inbox item and asking again replaces it:
     /// `ask:<what the employee named it>`, `chore:<subject>`, or for a proposal OmegaStar raised `company:`,
-    /// `owns:` or `company-page:` and what it is about. None on cards asked before keys.
+    /// `owns:` or `company-page:` and what it is about, or `loose-ends:<run id>`. None on cards asked before keys.
     #[serde(default)]
     pub key: Option<String>,
     /// The file it is about, e.g. a draft to approve, which the card shows as it is now: a full path in the
@@ -168,6 +168,8 @@ pub enum Proposal {
     Owns,
     /// Writes the employee's version of the company page, saved as the card's file, into the page.
     CompanyPage,
+    /// Starts one run that finishes only what `helpers` were doing when Claude Code stopped them (`Run::loose_ends`).
+    Resume { helpers: Vec<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -291,9 +293,13 @@ pub struct News {
     pub created_at: Ts,
     #[serde(default)]
     pub read_at: Option<Ts>,
-    /// The run whose opening note showed it, so a run that never started gives it back for the next one.
+    /// The run whose opening note showed it, so a run that never started gives it back for the next one. The run
+    /// that sent it (`sent_in`) when it came inside that run's report instead.
     #[serde(default)]
     pub read_in: Option<String>,
+    /// The run that sent it. None for news an older build saved.
+    #[serde(default)]
+    pub sent_in: Option<String>,
 }
 
 #[cfg(test)]
@@ -334,6 +340,9 @@ mod tests {
         assert_eq!(serde_json::to_value(&line).unwrap(), json!({ "type": "companyLine", "section": "Who to ask", "line": "Bo signs off refunds." }));
         assert_eq!(serde_json::to_value(Proposal::Owns).unwrap(), json!({ "type": "owns" }));
         assert_eq!(serde_json::to_value(Proposal::CompanyPage).unwrap(), json!({ "type": "companyPage" }));
+        let resume = Proposal::Resume { helpers: vec!["Check the totals".into()] };
+        assert_eq!(serde_json::to_value(&resume).unwrap(), json!({ "type": "resume", "helpers": ["Check the totals"] }));
+        assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "resume", "helpers": ["Check the totals"] })).unwrap(), resume);
         let reply = |v: Value| serde_json::from_value::<CardReply>(v).unwrap();
         let until: Ts = "2026-11-02T09:00:00Z".parse().unwrap();
         assert_eq!(reply(json!({ "type": "later", "until": "2026-11-02T09:00:00Z" })), CardReply::Later { until });
@@ -371,5 +380,11 @@ mod tests {
         assert!(run.cards[0].pending() && !run.cards[0].is_open());
         run.cards[0].answer = Some(CardAnswer { at: Utc::now(), how: AnswerHow::Tapped, text: String::new(), held: false });
         assert!(!run.has_news());
+    }
+
+    #[test]
+    fn colleague_news_an_older_build_saved_loads_with_no_sending_run() {
+        let old: News = serde_json::from_value(json!({ "id": "n1", "employeeId": "e2", "from": "e1", "text": "The till is counted.", "createdAt": "2026-11-02T09:00:00Z" })).unwrap();
+        assert_eq!((old.read_at, old.read_in, old.sent_in), (None, None, None));
     }
 }
