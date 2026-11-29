@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { call, errorMessage } from "../../api/client";
 import { toast } from "../../lib/toasts";
@@ -16,6 +16,22 @@ export const mediaKind = (path: string): "video" | "audio" | null => {
  * whole and plays it from memory.
  */
 const FROM_MEMORY = "__TAURI_INTERNALS__" in window && /Linux/.test(navigator.platform);
+
+/**
+ * The Linux app's player starts its sound late by as long as it sat loaded before the click. So there, a player's
+ * first play loads the file afresh and starts from where it was.
+ */
+const playFresh = (e: SyntheticEvent<HTMLMediaElement>) => {
+  const el = e.currentTarget;
+  if (!FROM_MEMORY || el.dataset.fresh === el.src) return;
+  el.dataset.fresh = el.src;
+  const at = el.currentTime;
+  el.load();
+  el.addEventListener("loadedmetadata", () => {
+    el.currentTime = at;
+    void el.play().catch(() => {});
+  }, { once: true });
+};
 
 /** Opens a card's file in its own app. */
 export const openInApp = (path: string) => call("open_report_path", { path }).catch((err) => toast(errorMessage(err), "err"));
@@ -84,13 +100,13 @@ export function CardMedia({ runId, index, slot, path, label }: {
       </div>
       {broken ? <p className="card-file-note">It can't play here. Open plays it in its own app.</p>
         : !src ? null
-        : video ? <video ref={player} className="card-media-video" src={first} controls preload="metadata" playsInline aria-label={name} onError={() => setBroken(true)} />
-        : <audio className="card-media-audio" src={src} controls preload="metadata" aria-label={name} onError={() => setBroken(true)} />}
+        : video ? <video ref={player} className="card-media-video" src={first} controls preload="metadata" playsInline aria-label={name} onPlay={playFresh} onError={() => setBroken(true)} />
+        : <audio className="card-media-audio" src={src} controls preload="metadata" aria-label={name} onPlay={playFresh} onError={() => setBroken(true)} />}
       {open && src ? (
         <Overlay label={name} onClose={close}>
           <div className="lightbox card-media-sheet">
             <video
-              ref={sheet} className="lightbox-img card-media-full" src={src} controls playsInline aria-label={name}
+              ref={sheet} className="lightbox-img card-media-full" src={src} controls playsInline aria-label={name} onPlay={playFresh}
               onLoadedMetadata={(e) => { e.currentTarget.currentTime = open.at; if (open.playing) void e.currentTarget.play().catch(() => {}); }}
             />
             <div className="lightbox-bar">
