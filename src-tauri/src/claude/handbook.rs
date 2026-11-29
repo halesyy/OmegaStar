@@ -482,6 +482,7 @@ it in your report.\n";
             cron: "*/15 * * * *".into(),
             instruction: "Sweep the inbox.".into(),
             enabled: true,
+            created_at: None,
             misfire: Misfire::default(),
             quiet: true,
             model: Some("haiku".into()),

@@ -381,7 +381,7 @@ fn own_work(kind: &RunKind) -> bool {
 /// What came in for the employee since their last run, for this run's opening note: news from colleagues, now
 /// read in this run (`News::read_in`); when the run is their own work (`own_work`), the reports held for them, which
 /// it brings in place of their queued run (`Run::noted_in`); and their cards a newer card replaced. A tidy takes in
-/// none of it.
+/// none of it. A check or a routine also hears the news an earlier run read since `heard_since` (`news_seen`).
 pub(super) fn catch_up(db: &Store, employees: &[Employee], run: &Run, o: &mut claude::Opening) -> Result<()> {
     if !catches_up(&run.kind) {
         return Ok(());
@@ -393,6 +393,10 @@ pub(super) fn catch_up(db: &Store, employees: &[Employee], run: &Run, o: &mut cl
             n.read_at = Some(o.now);
             n.read_in = Some(run.id.clone());
             db.save_news(&n)?;
+        }
+        if let Some(since) = heard_since(db, run)? {
+            let seen = db.news_since(&run.employee_id, since)?.into_iter().filter(|n| n.read_in.as_deref() != Some(run.id.as_str()));
+            o.news_seen = seen.map(|n| (n.created_at, name(&n.from), n.text)).collect();
         }
         let batch = db.active_runs_of(&run.employee_id)?.into_iter().find(|r| r.id != run.id && untouched(r) && !r.reports.is_empty());
         if let Some(batch) = batch.filter(|_| own_work(&run.kind)) {
@@ -421,6 +425,20 @@ pub(super) fn catch_up(db: &Store, employees: &[Employee], run: &Run, o: &mut cl
 /// A run of this kind hears what came in since the last such run.
 fn catches_up(kind: &RunKind) -> bool {
     runs::takes_opening(kind) && !matches!(kind, RunKind::Tidy { .. })
+}
+
+/// Since when a check or routine run hears colleague news, read or not: when its check was set (a moved check keeps
+/// that), or when its routine's last run started, or was set if it has not run. `None` for any other run, and for a
+/// routine an older build set that has not run since.
+fn heard_since(db: &Store, run: &Run) -> Result<Option<Ts>> {
+    if let Some(id) = run.check_id() {
+        return Ok(db.check(id)?.map(|c| c.created_at));
+    }
+    let RunKind::Scheduled { schedule_id, .. } = &run.kind else { return Ok(None) };
+    if let Some(last) = db.previous_finished(schedule_id, run.created_at)? {
+        return Ok(Some(last.started_at.unwrap_or(last.created_at)));
+    }
+    Ok(db.schedule(schedule_id)?.and_then(|(s, _)| s.created_at))
 }
 
 /// The answers and reports `ended` lets through: its finished Asked and Delegated children, and itself
@@ -1348,6 +1366,128 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(o.db.unread_news_of(&next.id).unwrap(), 2);
         let again = Run::new(&bo.id, RunKind::Manual, "Go.".into(), now());
         assert_eq!(caught_up(&o.db, &employees, &again).news.len(), 2);
+    }
+
+    /// News from `from` to `to`, sent `ago` minutes back.
+    fn sent(db: &Store, from: &Employee, to: &Employee, text: &str, ago: i64) {
+        let at = now() - chrono::Duration::minutes(ago);
+        db.save_news(&News { id: uuid::Uuid::new_v4().to_string(), employee_id: to.id.clone(), from: from.id.clone(), text: text.into(), created_at: at, read_at: None, read_in: None }).unwrap();
+    }
+
+    /// The colleague news an opening lists as already seen in an earlier run: (who, what).
+    fn seen(o: &claude::Opening) -> Vec<(String, String)> {
+        o.news_seen.iter().map(|(_, who, text)| (who.clone(), text.clone())).collect()
+    }
+
+    #[test]
+    fn a_check_hears_the_news_since_it_was_set_even_when_another_run_read_it() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let ben = employee(&o.db, "Ben", None);
+        let employees = vec![ada.clone(), ben.clone()];
+        let ago = |mins: i64| now() - chrono::Duration::minutes(mins);
+        sent(&o.db, &ada, &ben, "The supplier now delivers on Tuesdays.", 50);
+        // T0: Ben sets a check to chase the supplier order.
+        let check = Check {
+            id: "c1".into(),
+            employee_id: ben.id.clone(),
+            what: "Chase the supplier order".into(),
+            how: "Ask the supplier when it ships.".into(),
+            due_at: now(),
+            state: CheckState::Open,
+            created_at: ago(40),
+            run_id: None,
+            closed_at: None,
+            result: None,
+        };
+        o.db.save_check(&check).unwrap();
+        // T1: Ada tells Ben the order is cancelled.
+        sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 30);
+        // T2: Ben's unrelated task reads both.
+        let unrelated = Run::new(&ben.id, task("Update the price list."), "Go.".into(), ago(20));
+        let read = caught_up(&o.db, &employees, &unrelated);
+        assert_eq!(read.news.len(), 2);
+        assert!(read.news_seen.is_empty());
+        // T3: the check runs, and hears the T1 news but not the one from before T0.
+        let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}c1"), slot: now(), label: "Check: Chase the supplier order".into(), quiet: true, model: None, effort: None, review: false };
+        let due = caught_up(&o.db, &employees, &Run::new(&ben.id, kind, "Check.".into(), now()));
+        assert!(due.news.is_empty(), "nothing it hears for the first time");
+        assert_eq!(seen(&due), vec![("Ada".into(), "The supplier order is cancelled.".into())]);
+        // The same check, come back into the conversation it was set in, hears it too.
+        let reply = RunKind::Reply { to_run_id: unrelated.id.clone(), label: "Update the price list.".into(), task: true, card: false };
+        let turn = Run { check: Some("c1".into()), ..Run::new(&ben.id, reply, "Check.".into(), now()) };
+        assert_eq!(seen(&caught_up(&o.db, &employees, &turn)), vec![("Ada".into(), "The supplier order is cancelled.".into())]);
+        let manual = caught_up(&o.db, &employees, &Run::new(&ben.id, RunKind::Manual, "Go.".into(), now()));
+        assert!(manual.news.is_empty() && manual.news_seen.is_empty());
+    }
+
+    #[test]
+    fn news_a_check_hears_for_the_first_time_shows_once() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let ben = employee(&o.db, "Ben", None);
+        let employees = vec![ada.clone(), ben.clone()];
+        let check = Check {
+            id: "c1".into(),
+            employee_id: ben.id.clone(),
+            what: "Chase the supplier order".into(),
+            how: "Ask the supplier when it ships.".into(),
+            due_at: now(),
+            state: CheckState::Open,
+            created_at: now() - chrono::Duration::minutes(40),
+            run_id: None,
+            closed_at: None,
+            result: None,
+        };
+        o.db.save_check(&check).unwrap();
+        sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 30);
+        let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}c1"), slot: now(), label: "Check: Chase the supplier order".into(), quiet: true, model: None, effort: None, review: false };
+        let due = caught_up(&o.db, &employees, &Run::new(&ben.id, kind, "Check.".into(), now()));
+        assert_eq!(due.news.len(), 1, "in today's place");
+        assert!(due.news_seen.is_empty(), "not twice");
+    }
+
+    #[tokio::test]
+    async fn a_routine_hears_the_news_since_it_was_set_or_last_ran_even_when_another_run_read_it() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let ben = employee(&o.db, "Ben", None);
+        let employees = vec![ada.clone(), ben.clone()];
+        let ago = |mins: i64| now() - chrono::Duration::minutes(mins);
+        let office = held_office(&o).await;
+        let draft = ScheduleDraft {
+            id: None,
+            employee_id: ben.id.clone(),
+            label: "Supplier sweep".into(),
+            cron: "0 9 * * *".into(),
+            instruction: "Chase open supplier orders.".into(),
+            enabled: true,
+            quiet: true,
+            model: None,
+            effort: None,
+            active_hours: false,
+        };
+        let s = office.save_schedule(draft.clone()).unwrap();
+        let set = s.created_at.expect("a new schedule keeps when it was set");
+        let edited = office.save_schedule(ScheduleDraft { id: Some(s.id.clone()), instruction: "Chase every supplier order.".into(), ..draft }).unwrap();
+        assert_eq!(edited.created_at, Some(set), "an edit keeps it");
+        drop(office);
+        let (mut s, last) = o.db.schedule(&s.id).unwrap().unwrap();
+        // T0: the routine was set.
+        s.created_at = Some(ago(60));
+        o.db.save_schedule(&s, last).unwrap();
+        sent(&o.db, &ada, &ben, "The supplier now delivers on Tuesdays.", 70);
+        // T1: Ada tells Ben the order is cancelled; T2: Ben's unrelated task reads it.
+        sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 50);
+        assert_eq!(caught_up(&o.db, &employees, &Run::new(&ben.id, task("Update the price list."), "Go.".into(), ago(40))).news.len(), 2);
+        // T3: its first firing hears the T1 news, not the one from before it was set.
+        let first = saved_run(&o.db, &ben, standup(&s.id), "Sweep.", RunState::Succeeded, 30, None);
+        assert_eq!(seen(&caught_up(&o.db, &employees, &first)), vec![("Ada".into(), "The supplier order is cancelled.".into())]);
+        // The next firing hears only what came after the last one.
+        sent(&o.db, &ada, &ben, "The new supplier starts in March.", 20);
+        assert_eq!(caught_up(&o.db, &employees, &Run::new(&ben.id, task("Book the van."), "Go.".into(), ago(10))).news.len(), 1);
+        let next = caught_up(&o.db, &employees, &Run::new(&ben.id, standup(&s.id), "Sweep.".into(), now()));
+        assert_eq!(seen(&next), vec![("Ada".into(), "The new supplier starts in March.".into())]);
     }
 
     #[test]

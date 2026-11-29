@@ -1559,6 +1559,7 @@ fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session:
         notes: vec![],
         parents: db.parents_since(window_start.min(team_since) - day)?,
         news: vec![],
+        news_seen: vec![],
         held: vec![],
         replaced: vec![],
         answers: db.answered_cards(&e.id, now - week, session)?,
