@@ -1406,7 +1406,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
     /// News from `from` to `to`, sent `ago` minutes back.
     fn sent(db: &Store, from: &Employee, to: &Employee, text: &str, ago: i64) {
         let at = now() - chrono::Duration::minutes(ago);
-        db.save_news(&News { id: uuid::Uuid::new_v4().to_string(), employee_id: to.id.clone(), from: from.id.clone(), text: text.into(), created_at: at, read_at: None, read_in: None }).unwrap();
+        db.save_news(&News { id: uuid::Uuid::new_v4().to_string(), employee_id: to.id.clone(), from: from.id.clone(), text: text.into(), created_at: at, read_at: None, read_in: None, sent_in: None }).unwrap();
     }
 
     /// The colleague news an opening lists as already seen in an earlier run: (who, what).

@@ -309,6 +309,7 @@ fn news_since_an_instant_counts_read_and_unread() {
         created_at: Utc::now() - chrono::Duration::minutes(mins),
         read_at: None,
         read_in: None,
+        sent_in: None,
     };
     let (old, read, unread) = (news("The shelf is counted.", 30), news("The till is counted.", 10), news("The door is locked.", 5));
     db.save_news(&old).unwrap();
