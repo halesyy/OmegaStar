@@ -126,6 +126,7 @@ const SHOTS = [
   S("org", "chart", "error", "#/org"),
   S("org", "chart", "quiet", "#/org"),
   S("org", "chart", "large-org", "#/org"),
+  S("org", "chart-moved", "large-org", "#/org", { act: (p) => p.locator(".orgscroll").evaluate((el) => el.scrollBy(120, 60)) }),
   S("org", "person-requests", "large-org", "#/org/kofi"),
   S("org", "panel-new-hire", "large-org", "#/org/wren/work"),
   S("org", "panel-work", "full", "#/org/otto/work"),
@@ -192,6 +193,11 @@ const SHOTS = [
   S("activity", "runs", "empty", "#/activity"),
   S("activity", "runs", "loading", "#/activity"),
   S("activity", "runs", "error", "#/activity"),
+
+  S("analytics", "analytics", "full", "#/analytics"),
+  S("analytics", "analytics", "empty", "#/analytics"),
+  S("analytics", "analytics", "loading", "#/analytics"),
+  S("analytics", "analytics", "error", "#/analytics"),
 
   S("settings", "settings", "full", "#/settings"),
   S("settings", "settings-end", "full", "#/settings", { act: scrollToEnd }),
