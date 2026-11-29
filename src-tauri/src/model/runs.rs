@@ -292,8 +292,9 @@ pub struct Run {
     /// it is.
     #[serde(default)]
     pub steered: bool,
-    /// For a reply: your question about one of the thread's cards (`CardReply::Ask`). Your own words, but it leaves the
-    /// thread as it was: it never makes it a conversation you are in (`threads::talking`), so a later tap still files it.
+    /// For a reply: your question about one of the thread's cards (`CardReply::Ask`), or about all a run still waits on
+    /// (`Office::ask_about_cards`). Your own words, but it leaves the thread as it was: it never makes it a conversation
+    /// you are in (`threads::talking`), so a later tap still files it.
     #[serde(default)]
     pub about_card: bool,
     /// For an Asked or Delegated run: when its answer or report reached whoever handed it over, through

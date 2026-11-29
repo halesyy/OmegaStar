@@ -2,7 +2,7 @@ import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "rea
 import { createPortal } from "react-dom";
 import { call, errorMessage } from "../api/client";
 import type { BriefRow, Card, CardReply, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, SkillInfo, Thread } from "../api/types";
-import { askAboutCard, usePendingAnswers } from "../lib/cardAnswers";
+import { askAboutCard, askAboutCards, usePendingAnswers } from "../lib/cardAnswers";
 import type { CardDecision, Decision, Group } from "../lib/decisions";
 import { dateLong, firstName, listNames, plural, shortAge, taskLabel, threadTitle, whenInline } from "../lib/format";
 import { useThread } from "../lib/hooks";
@@ -544,7 +544,8 @@ function recommends(card: Card): string | null {
  * A run's several questions, one under another. A choice shows its choices, and No, with the employee's pick already
  * chosen; change any, then one Send answers them all, after an Undo window. Reply in words answers a choice in your own words
  * instead, or asks about it first. A question that needs words, a list or a to-do is answered on its own card, and Send
- * waits for it. While the run is still working nothing is answered yet.
+ * waits for it. Reply to the employee, beside Send, opens a line under them all: your words about every card at once (a
+ * question, or more to go on), sent now and answering none. While the run is still working nothing is answered yet.
  */
 function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeView; act: ItemActions; actions: Portal }) {
   const who = firstName(e.name);
@@ -564,6 +565,12 @@ function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeVie
   const askAbout = (c: OpenCard) => async (text: string) => {
     setAsking(true);
     try { return await askAboutCard(c.run.id, c.index, who, text); } finally { setAsking(false); }
+  };
+  const [replying, setReplying] = useState(false);
+  const asks = d.cards.some((c) => isOpen(c.card));
+  const askAll = async (text: string) => {
+    setAsking(true);
+    try { return await askAboutCards(d.run.id, who, text); } finally { setAsking(false); }
   };
   const n = choices.length;
   const reply = (pick: number | "no" = 0): CardReply => (pick === "no" ? { type: "reject" } : { type: "choice", index: pick });
@@ -616,14 +623,52 @@ function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeVie
           );
         })}
       </ol>
-      {n ? actions(
-        <Main
-          label={label} icon="send" disabled={working || waiting.length > 0}
-          title={working ? `Waiting for ${who} to finish` : waiting.length ? `Answer ${who}'s other ${waiting.length === 1 ? "question" : "questions"} first` : undefined}
-          onClick={send}
-        />,
+      {replying && asks ? <EntryReply who={who} sending={working || asking} onSend={askAll} /> : null}
+      {asks ? actions(
+        <>
+          {n ? (
+            <Main
+              label={label} icon="send" disabled={working || waiting.length > 0}
+              title={working ? `Waiting for ${who} to finish` : waiting.length ? `Answer ${who}'s other ${waiting.length === 1 ? "question" : "questions"} first` : undefined}
+              onClick={send}
+            />
+          ) : null}
+          <button type="button" className="btn" aria-expanded={replying} disabled={working} data-entry-reply onClick={() => setReplying((r) => !r)}>
+            <Icon name="reply" size={14} /> Reply to {who}
+          </button>
+        </>,
       ) : null}
     </>
+  );
+}
+
+/** The line under a run's several questions for words about all of them: a question, or more to go on. It answers
+ *  none, so Send (or Enter) sends it to the employee straight away and every card stays as it is; the line clears once
+ *  it went. It keeps the focus while it sends and after: a key pressed outside it reaches the Inbox's shortcuts, where
+ *  Enter answers every card. `onSend` resolves whether it went. */
+function EntryReply({ who, sending, onSend }: { who: string; sending: boolean; onSend: (text: string) => Promise<boolean> }) {
+  const [text, setText] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const going = useRef(false);
+  const said = text.trim();
+  const go = async () => {
+    if (going.current || sending || !said) return;
+    going.current = true;
+    input.current?.focus();
+    try { if (await onSend(said)) setText(""); } finally { going.current = false; }
+  };
+  const hint = `Ask ${who} about these, or tell them more`;
+  return (
+    <div className="d-q-words d-entry-reply enter-drop">
+      <div className="card-text">
+        <input
+          ref={input} className="input" value={text} readOnly={sending} placeholder={hint} aria-label={hint} data-card-reply autoFocus
+          onChange={(ev) => setText(ev.target.value)}
+          onKeyDown={(ev) => { if (ev.key === "Enter" && !ev.nativeEvent.isComposing && said) { ev.preventDefault(); void go(); } }}
+        />
+        <button className="btn btn-sm" disabled={sending || !said} data-tip={`Goes to ${who} now (Enter). Nothing is answered.`} onClick={() => void go()}>Send</button>
+      </div>
+    </div>
   );
 }
 

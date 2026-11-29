@@ -29,14 +29,14 @@ export function latestFinished(t: Thread): Run {
  *  from `run` on. A reply that asks again holds the card itself, so it is its own first question. */
 export const askedAbout = (t: Thread, run: Run): Run[] => t.replies.filter((r) => r.aboutCard && r.createdAt >= run.createdAt);
 
-/** The end of the line Rust `ask_about_card` writes before your question, naming the card it is about. */
-const ASKED = '", which stays open until I answer it:\n\n';
+/** The end of the line Rust `asked_about` writes before your question, naming the card, or the cards, it is about. */
+const ASKED = /", which (?:stays open until I answer it|stay open until I answer them):\n\n/g;
 
-/** What you typed in a question about a card: its prompt from after that line on. A reply that could not resume its
- *  session quotes the report first, so the line is not always at the start, and the last one is yours. */
+/** What you typed in a question about a run's cards: its prompt from after that line on. A reply that could not resume
+ *  its session quotes the report first, so the line is not always at the start, and the last one is yours. */
 export function askedText(r: Run): string {
-  const at = r.prompt.lastIndexOf(ASKED);
-  return at < 0 ? r.prompt : r.prompt.slice(at + ASKED.length);
+  const last = [...r.prompt.matchAll(ASKED)].pop();
+  return last?.index === undefined ? r.prompt : r.prompt.slice(last.index + last[0].length);
 }
 
 /** A conversation you started begins with `r`: a task, or an older build's chat message an answer came back into,

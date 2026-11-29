@@ -123,3 +123,17 @@ export async function askAboutCard(runId: string, index: number, name: string, t
     return false;
   }
 }
+
+/** Your words about every card run `runId` still waits on, a question or more to go on. Like `askAboutCard` it answers
+ *  nothing, so it goes straight to them and every card stays where it is. Resolves whether it went, having said why
+ *  when it did not. */
+export async function askAboutCards(runId: string, name: string, text: string): Promise<boolean> {
+  try {
+    await call("ask_about_cards", { runId, text });
+    toast(`Sent to ${name}. Nothing is answered yet.`, "ok");
+    return true;
+  } catch (err) {
+    toast(errorMessage(err), "err");
+    return false;
+  }
+}
