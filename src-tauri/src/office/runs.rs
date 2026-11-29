@@ -1645,7 +1645,7 @@ pub(super) fn stderr_tail(stderr: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path, Told};
+    use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path};
 
     fn outcome(ok: bool, subtype: &str, text: &str, limit: Option<Limit>) -> Outcome {
         Outcome { ok, text: text.into(), subtype: subtype.into(), turns: 2, duration_ms: 10, denials: vec![], limit, notice: false }
@@ -2856,7 +2856,7 @@ mod tests {
         let ada = fixtures::employee();
         fs::create_dir_all(&dir).unwrap();
         Store::open(&dir.join("office.db")).unwrap().save_employee(&ada).unwrap();
-        let told = Arc::new(Told::default());
+        let told = Arc::new(fixtures::Told::default());
         let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
         *lock(&office.0.account) = Some((now(), None));
         let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
