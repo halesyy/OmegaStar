@@ -348,7 +348,8 @@ function CardFiles({ runId, index, files }: { runId: string; index: number; file
 
 /** One of a card's files as it shows: a video or recording plays, any other is read as text. */
 function Attachment(p: { runId: string; index: number; slot: string; path: string; label?: string }) {
-  return mediaKind(p.path) ? <CardMedia {...p} /> : <CardFile {...p} />;
+  // Keyed by its path, so a card changed in place to another video gets a fresh player.
+  return mediaKind(p.path) ? <CardMedia key={p.path} {...p} /> : <CardFile {...p} />;
 }
 
 /** The file a card is about, e.g. a draft, read as it is now so you see what would go out: its first lines, and the

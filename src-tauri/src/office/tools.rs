@@ -360,7 +360,7 @@ impl Office {
         };
         let tip = cards::wants_attachment(&card).then(|| {
             format!(
-                "Attach what it is about so {ceo} can review it on the card: file for a draft, the video or recording itself or the form filled in, link for a pull request. Never directions for finding or filling it in."
+                "Attach what it is about so {ceo} can review it on the card: file for a draft, the video or recording itself or the form filled in as text, link for a pull request or a form on the web. Never directions for finding or filling it in."
             )
         });
         let news = card.ask == CardAsk::News;
@@ -1081,7 +1081,7 @@ mod tests {
             args
         };
         let v = office.notify_tool(&r.id, &ada, &merge(json!({ "images": ["workspace/shots/before.png"] }))).unwrap();
-        assert_eq!(v["tip"], "Attach what it is about so Pat can review it on the card: file for a draft, the video or recording itself or the form filled in, link for a pull request. Never directions for finding or filling it in.");
+        assert_eq!(v["tip"], "Attach what it is about so Pat can review it on the card: file for a draft, the video or recording itself or the form filled in as text, link for a pull request or a form on the web. Never directions for finding or filling it in.");
         let shot = fs::canonicalize(home.join("workspace/shots/before.png")).unwrap().to_string_lossy().into_owned();
         assert_eq!(saved(&o.db, &r.id).cards[0].images, vec![shot], "kept as a full path");
         let v = office.notify_tool(&r.id, &ada, &merge(json!({ "link": "https://example.com/acme/site/pull/12" }))).unwrap();

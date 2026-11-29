@@ -148,6 +148,10 @@ mod tests {
         {
             std::os::unix::fs::symlink(o.dir.join("office.db"), &old).unwrap();
             assert!(office.card_media(&r.id, 0, "files/0", None).unwrap_err().message.starts_with("Nothing is at"), "a link put in its place is not followed");
+            let aside = clips.with_file_name("elsewhere");
+            fs::rename(&clips, &aside).unwrap();
+            std::os::unix::fs::symlink(&aside, &clips).unwrap();
+            assert!(office.card_media(&r.id, 0, "files/1", None).unwrap_err().message.starts_with("Nothing is at"), "nor is a folder above it swapped for a link");
         }
         drop(office);
     }

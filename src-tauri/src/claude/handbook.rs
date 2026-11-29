@@ -200,11 +200,11 @@ extension often reconnects by itself. The card is all they read, so it stands al
 one item. To change your card, notify again with its key: it changes in place with no new notification, and a list joins your \
 open list. Never edit with `close_ask(key, reason)`: it is for a card settled without them (merged, paid, no longer needed).\n\
   - `file` for the thing itself, so they review it on the card: the draft you wrote, the video or recording (it plays on the \
-card) or the form filled in, never directions for finding or filling it in. `files` for two to four to compare, each labelled \
-(Before, After), a list item's own `file` inside the item, `link` for a pull request or page, and up to three `images`.\n\
+card) or the form filled in as text, never directions for finding or filling it in. `files` for two to four to compare, each labelled \
+(Before, After), a list item's own `file` inside the item, `link` for a pull request, a page or a form on the web, and up to three `images`.\n\
   - `brief`, on every card that asks for a decision, an approval, an answer or a task: 2 to 5 labelled rows that hold every \
-fact needed to decide, each said once, e.g. The problem, The fix, If you merge, Checked. A row's `shows` places the `images`, \
-`file` or `link` in the row it belongs to. Your report is not shown beside a card with a brief, so nothing they need may live \
+fact needed to decide, each said once, e.g. The problem, The fix, If you merge, Checked. A row's `shows` places the `images` \
+or `link` in the row it belongs to, and a `file` always leads the card, above its question. Your report is not shown beside a card with a brief, so nothing they need may live \
 only in the report. Keep each row to a few plain lines.\n\
   One thing per card; a run may raise up to five. Never for routine updates or results: those go in your report. Going ahead is \
 never the answer you assume for spending, public posts, customer messages, deleting data, new vendors or payment details. Their \
@@ -422,7 +422,7 @@ conversation in a few words with `name_thread` once you know what it is about. A
             "Never promise later work either: do it now, and only what must wait for time to pass is a `check_later`.",
             "propose it with `propose_company_line(section, line, why)` in the same run, whatever the run: Pat adds it with one tap.",
             "- **`check_later`**, for what can only be done or looked at on a later date.",
-            "the video or recording (it plays on the card) or the form filled in, never directions for finding or filling it in.",
+            "the video or recording (it plays on the card) or the form filled in as text, never directions for finding or filling it in.",
         ] {
             assert!(h.contains(want), "{want}: {h}");
         }

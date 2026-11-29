@@ -20,11 +20,13 @@ export const openInApp = (path: string) => call("open_report_path", { path }).ca
  * video has Expand, which plays it full-window from where it was. Nothing here answers the card.
  */
 export function CardMedia({ runId, index, slot, path, label }: {
+  /** The run that raised the card. */
   runId: string;
   /** The card's place in the run's cards. */
   index: number;
   /** Which of the card's files: `file`, `files/<n>` or `item/<n>`. */
   slot: string;
+  /** Where the file is, for its kind, its name and Open. It plays by its slot, never by this. */
   path: string;
   /** What it is, such as "Before", in place of its name. */
   label?: string;

@@ -674,7 +674,7 @@ function GroupMore({ d, group, who, act, actions }: { d: CardDecision<Item>; gro
   );
 }
 
-/** Others asking the same thing with choices of their own: each one's question and recommendation, answered here too.
+/** Others asking the same thing with choices of their own: each one's work, question and recommendation, answered here too.
  *  Whichever you answer goes to everyone asking. */
 function OtherChoices({ cards, employees, act }: { cards: OpenCard[]; employees: EmployeeView[]; act: ItemActions }) {
   return (
@@ -685,6 +685,7 @@ function OtherChoices({ cards, employees, act }: { cards: OpenCard[]; employees:
         return (
           <div key={`${c.run.id}:${c.index}`} className="d-other">
             <h3 className="d-sec-h">{firstName(e.name)} asks the same{c.card.ask.type === "choices" ? ", with other choices" : ""}</h3>
+            <CardWork card={c.card} runId={c.run.id} index={c.index} name={firstName(e.name)} />
             <p className="d-q-t">{c.card.message}</p>
             {c.card.why ? <p className="d-q-why">{c.card.why}</p> : null}
             <div className="d-card"><CardView card={c.card} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} /></div>
