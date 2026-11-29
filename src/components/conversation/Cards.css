@@ -135,6 +135,9 @@
 /* The item is already the frame, so its file drops its own: a quiet head line over the file itself. */
 :is(.cv-card, .cv-slot) .card-item-file .card-file { box-shadow: none; background: none; border-radius: 0; overflow: visible; }
 :is(.cv-card, .cv-slot) .card-item-file .card-file-head { min-height: 32px; padding: 0; border-bottom: 0; }
+/* With no frame, the head's icon and Open line up with the edges of the file under them. */
+:is(.cv-card, .cv-slot) .card-item-file .card-file-head > svg { margin-left: -4px; }
+:is(.cv-card, .cv-slot) .card-item-file .card-file-head > .btn:last-child { margin-right: -11px; }
 :is(.cv-card, .cv-slot) .card-item-file :is(.card-file-body, .card-file-note) { padding: 4px 0 0; }
 :is(.cv-card, .cv-slot) .card-item-file .card-media-video { border-radius: var(--r-card); }
 :is(.cv-card, .cv-slot) .card-item-file .card-media-audio { width: 100%; margin: 4px 0 0; }

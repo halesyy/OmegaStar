@@ -130,6 +130,8 @@
 .d-about { flex: none; }
 .d-at { flex: none; }
 .d-sep { flex: none; margin: 0 8px; color: var(--faint); }
+/* The work a card is about leads it, under who asks. */
+.d-from + .cv-work { margin: 14px 0 24px; }
 .d-title { margin: 14px 0 0; font-size: 34px; font-variation-settings: var(--display); font-weight: 700; letter-spacing: -0.04em; line-height: 1.12; color: var(--ink); text-wrap: balance; overflow-wrap: anywhere; }
 .d-title-sm { font-size: 26px; letter-spacing: -0.035em; line-height: 1.2; }
 .d-title-memo { max-width: 20em; font-size: 28px; letter-spacing: -0.035em; line-height: 1.18; }

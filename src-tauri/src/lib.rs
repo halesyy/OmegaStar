@@ -346,7 +346,7 @@ fn card_media(app: &AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri::ht
     };
     let res = tauri::http::Response::builder().header("Accept-Ranges", "bytes");
     match part {
-        Ok(p) if p.start >= p.total => res.status(416).header("Content-Range", format!("bytes */{}", p.total)).body(vec![]),
+        Ok(p) if p.bytes.is_empty() => res.status(416).header("Content-Range", format!("bytes */{}", p.total)).body(vec![]),
         Ok(p) => res
             .status(206)
             .header("Content-Type", p.mime)
