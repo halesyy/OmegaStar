@@ -579,12 +579,13 @@ fn report_of(r: &Run) -> String {
     }
 }
 
-/// What a finished run reports back to `to`: its report (`report_of`), then the news it sent them while it ran
-/// (`sent_news`), marked as such.
+/// What a finished run reports back to `to`: the news it sent them while it ran (`sent_news`), marked as such and each
+/// cut like a news line, then its report (`report_of`). The news leads because every reader cuts a long report at its
+/// end, which must not cut the news with it.
 fn report_to(db: &Store, handed: &Run, to: &str, at: Ts) -> Result<String> {
-    let sent = sent_news(db, handed, to, at)?;
+    let sent: Vec<String> = sent_news(db, handed, to, at)?.iter().map(|s| format!("- {}", claude::clip(s, 1500))).collect();
     let report = report_of(handed);
-    Ok(if sent.is_empty() { report } else { format!("{report}\n\nWhile they worked on it, they also sent you:\n\n{}", sent.join("\n\n")) })
+    Ok(if sent.is_empty() { report } else { format!("While they worked on it, they also sent you:\n\n{}\n\nThen they reported back:\n\n{report}", sent.join("\n")) })
 }
 
 /// The news `handed` sent `to` while it ran, oldest first, which comes inside its report so it never comes apart as
@@ -1464,15 +1465,35 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(due_answers(&o.db, &r).unwrap().is_empty(), "held for Ben's next run");
         let queued = o.db.active_runs_of(&ben.id).unwrap();
         assert_eq!(queued.iter().map(|q| q.reports.clone()).collect::<Vec<_>>(), vec![vec![r.id.clone()]], "one run, the one any held report gets");
-        assert!(queued[0].prompt.ends_with("they also sent you:\n\nThe shelf count is late."), "if it starts by itself: {}", queued[0].prompt);
+        assert!(queued[0].prompt.ends_with("While they worked on it, they also sent you:\n\n- The shelf count is late.\n\nThen they reported back:\n\nThe shelf holds 40 tins."), "if it starts by itself: {}", queued[0].prompt);
 
         let next = saved_run(&o.db, &ben, RunKind::Manual, "Go.", RunState::Running, 0, None);
         let opening = caught_up(&o.db, &[ada.clone(), ben.clone()], &next);
         assert!(opening.news.is_empty(), "{:?}", opening.news);
-        let report = "The shelf holds 40 tins.\n\nWhile they worked on it, they also sent you:\n\nThe shelf count is late.";
+        let report = "While they worked on it, they also sent you:\n\n- The shelf count is late.\n\nThen they reported back:\n\nThe shelf holds 40 tins.";
         assert_eq!(opening.held, vec![("Ada".to_string(), "Count the shelf.".to_string(), report.to_string())]);
         let left: Vec<String> = o.db.active_runs_of(&ben.id).unwrap().into_iter().map(|q| q.id).collect();
         assert_eq!(left, vec![next.id.clone()], "no run of Ben's is left for the message");
+    }
+
+    #[tokio::test]
+    async fn folded_news_leads_a_long_report_and_is_cut_like_a_news_line() {
+        let o = office();
+        let ben = employee(&o.db, "Ben", None);
+        let ada = employee(&o.db, "Ada", Some(&ben.id));
+        let morning = saved_run(&o.db, &ben, standup("s1"), "Stand-up.", RunState::Succeeded, 60, None);
+        let office = held_office(&o).await;
+        let r = saved_run(&o.db, &ada, delegated(&morning), "Count the shelf.", RunState::Running, 20, None);
+        office.ask_colleague(&r.id, &ada, "Ben", &"The shelf count is late. ".repeat(80), "info").unwrap();
+        drop(office);
+        let r = finish(&o.db, &r, RunState::Succeeded, &"Counted every tin on the shelf twice. ".repeat(170));
+        due_answers(&o.db, &r).unwrap();
+
+        let next = saved_run(&o.db, &ben, RunKind::Manual, "Go.", RunState::Running, 0, None);
+        let held = caught_up(&o.db, &[ada.clone(), ben.clone()], &next).held.remove(0).2;
+        assert!(held.starts_with("While they worked on it, they also sent you:\n\n- The shelf count is late. "), "{held}");
+        let report = held.find("...\n\nThen they reported back:\n\nCounted every tin").expect("the report, after the cut news");
+        assert!(report < 1600, "{report}");
     }
 
     #[tokio::test]
@@ -1494,7 +1515,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         // A run of Ben's own that brings it.
         let r = sent(&asking, "The shelf count is late.");
         let (a, _) = due_answers(&o.db, &r).unwrap().remove(0);
-        let tail = "Their report:\n\nThe shelf holds 40 tins.\n\nWhile they worked on it, they also sent you:\n\nThe shelf count is late.";
+        let tail = "Their report:\n\nWhile they worked on it, they also sent you:\n\n- The shelf count is late.\n\nThen they reported back:\n\nThe shelf holds 40 tins.";
         assert!(a.prompt.ends_with(tail), "{}", a.prompt);
         // What came of Pat's answer on Ada's card after that, from the run that carried on.
         let on = RunKind::Reply { to_run_id: r.id.clone(), label: "Asked".into(), task: false, card: true };
@@ -1502,11 +1523,11 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         office.ask_colleague(&carried.id, &ada, "Ben", "The tins are ordered.", "info").unwrap();
         let carried = finish(&o.db, &carried, RunState::Succeeded, "Ordered 20 tins.");
         let (a, _) = due_answers(&o.db, &carried).unwrap().remove(0);
-        assert!(a.prompt.ends_with("Their report:\n\nOrdered 20 tins.\n\nWhile they worked on it, they also sent you:\n\nThe tins are ordered."), "{}", a.prompt);
+        assert!(a.prompt.ends_with("Their report:\n\nWhile they worked on it, they also sent you:\n\n- The tins are ordered.\n\nThen they reported back:\n\nOrdered 20 tins."), "{}", a.prompt);
         // The next turn of the conversation Ben handed it over in.
         let (a, _) = due_answers(&o.db, &sent(&talking, "The till is short.")).unwrap().remove(0);
         assert!(matches!(&a.kind, RunKind::Answered { thread: Some(t), .. } if *t == talking.id), "{:?}", a.kind);
-        assert!(a.prompt.ends_with("they also sent you:\n\nThe till is short."), "{}", a.prompt);
+        assert!(a.prompt.ends_with("While they worked on it, they also sent you:\n\n- The till is short.\n\nThen they reported back:\n\nThe shelf holds 40 tins."), "{}", a.prompt);
         // Collected while Ben's run still waits on it.
         let r = sent(&waiting, "The door sticks.");
         let got = office.await_reports(&ben, std::slice::from_ref(&r.id)).await.unwrap();
@@ -1543,7 +1564,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(due_answers(&o.db, &r).unwrap().is_empty());
         let next = saved_run(&o.db, &ben, RunKind::Manual, "Go.", RunState::Running, 0, None);
         let opening = caught_up(&o.db, &everyone, &next);
-        let report = "The shelf holds 40 tins.\n\nWhile they worked on it, they also sent you:\n\nThe first shelf holds 30.\n\nThe second shelf holds 10.";
+        let report = "While they worked on it, they also sent you:\n\n- The first shelf holds 30.\n- The second shelf holds 10.\n\nThen they reported back:\n\nThe shelf holds 40 tins.";
         assert_eq!(opening.held.iter().map(|(_, _, said)| said.as_str()).collect::<Vec<_>>(), vec![report], "both, in order, and not the one he read");
         let news: Vec<String> = opening.news.into_iter().map(|(_, _, text)| text).collect();
         assert_eq!(news, vec!["The inbox is clear.".to_string()], "another run's news still comes as news");
@@ -1572,7 +1593,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let opening = caught_up(&o.db, &[ada.clone(), ben.clone()], &next);
         let news: Vec<String> = opening.news.into_iter().map(|(_, _, text)| text).collect();
         assert_eq!(news, vec!["The shelf count is late.".to_string()], "as news, as before");
-        let report = "They did not finish (failed): The tool crashed.\n\nWhile they worked on it, they also sent you:\n\nThe till is short.";
+        let report = "While they worked on it, they also sent you:\n\n- The till is short.\n\nThen they reported back:\n\nThey did not finish (failed): The tool crashed.";
         assert_eq!(opening.held.iter().map(|(_, _, said)| said.as_str()).collect::<Vec<_>>(), vec![report]);
     }
 
