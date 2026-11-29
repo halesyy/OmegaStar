@@ -640,7 +640,10 @@ impl Office {
             Err(e) => log!("saving run {} failed: {e}", run.id),
         }
         if let Some((name, card)) = loose_ends {
-            self.sink().notify(&format!("{name} needs you"), &card);
+            // As for a card an employee raises: not in a conversation you are in, where it shows anyway.
+            if !self.in_live_conversation(&run.id, now()).unwrap_or(false) {
+                self.sink().notify(&format!("{name} needs you"), &card);
+            }
         }
         if run.open_cards().any(asked_again) {
             if let Err(e) = self.replace_older_cards(&run) {
@@ -1642,7 +1645,7 @@ pub(super) fn stderr_tail(stderr: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path};
+    use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path, Told};
 
     fn outcome(ok: bool, subtype: &str, text: &str, limit: Option<Limit>) -> Outcome {
         Outcome { ok, text: text.into(), subtype: subtype.into(), turns: 2, duration_ms: 10, denials: vec![], limit, notice: false }
@@ -2842,5 +2845,53 @@ mod tests {
         assert_eq!(runs_of(&office, &ada), 1);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Runs `kind` for Ada to its end on a Claude Code that reports "Done." and prints `stderr`: the run as it was
+    /// saved, and the desktop notifications it sent.
+    #[cfg(unix)]
+    async fn run_to_its_end(name: &str, kind: RunKind, stderr: &str) -> (Run, Vec<String>) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_path(name);
+        let ada = fixtures::employee();
+        fs::create_dir_all(&dir).unwrap();
+        Store::open(&dir.join("office.db")).unwrap().save_employee(&ada).unwrap();
+        let told = Arc::new(Told::default());
+        let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
+        *lock(&office.0.account) = Some((now(), None));
+        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
+        let claude = dir.join("claude");
+        fs::write(dir.join("stderr.txt"), stderr).unwrap();
+        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\ncat \"$(dirname \"$0\")/stderr.txt\" >&2\n")).unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+        let run = queue(&office, &ada, kind, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(started.len(), 1);
+        office.clone().execute(started[0].clone()).await;
+        let run = office.run(&run.id).unwrap();
+        let told = lock(&told.0).clone();
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+        (run, told)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_that_ends_with_helpers_stopped_is_flagged_and_raises_its_one_card() {
+        let (run, told) = run_to_its_end("loose-routine", scheduled(0), CUT_OFF).await;
+        assert_eq!(run.state, RunState::Succeeded);
+        assert_eq!(run.loose_ends, Some(vec!["Check the totals".to_string(), "npm test".to_string()]));
+        assert_eq!(run.cards.len(), 1);
+        assert_eq!(told, vec![run.cards[0].message.clone()], "a routine's card reaches you on the desktop");
+
+        let (run, told) = run_to_its_end("loose-conversation", task("Close the month"), CUT_OFF).await;
+        assert!(run.loose_ends.is_some() && run.cards.len() == 1);
+        assert_eq!(told, Vec::<String>::new(), "in a conversation you are in, the card shows anyway");
+
+        let (run, told) = run_to_its_end("loose-none", scheduled(0), "warning: a slow disk").await;
+        assert_eq!((run.state, run.loose_ends, run.cards.len(), run.summary.as_deref()), (RunState::Succeeded, None, 0, Some("Done.")));
+        assert!(told.is_empty() && run.needs_you.is_empty());
     }
 }
