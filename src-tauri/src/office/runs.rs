@@ -1,6 +1,7 @@
 //! The run queue: enqueueing, claiming, gathering a snapshot, executing and cancelling runs.
 
 use super::*;
+use crate::cards;
 
 const EVENT_BATCH: Duration = Duration::from_millis(100);
 /// Told to a run whose Chrome dropped, with `{ceo}` filled in.
@@ -596,6 +597,13 @@ impl Office {
             // Extended, not replaced: a run the usage limit stopped before reports those attempts' changes too.
             run.skill_changes.extend(own_changes(&e.changes));
         }
+        let loose_ends = match &ended {
+            Ok(e) => {
+                let name = self.db().employee(&run.employee_id).ok().flatten().map(|e| e.name).unwrap_or_default();
+                flag_loose_ends(&mut run, &e.stderr, &name).map(|card| (name, card))
+            }
+            Err(_) => None,
+        };
         if matches!(run.kind, RunKind::Tidy { .. }) && run.state == RunState::Succeeded {
             self.review_tidy(&mut run);
             // What it left, so a file that grows well past it starts the next tidy early (`tidy::due`).
@@ -631,7 +639,13 @@ impl Office {
             Ok(_) => {}
             Err(e) => log!("saving run {} failed: {e}", run.id),
         }
-        if run.open_cards().any(|c| !matches!(c.ask, CardAsk::Chore { .. })) {
+        if let Some((name, card)) = loose_ends {
+            // As for a card an employee raises: not in a conversation you are in, where it shows anyway.
+            if !self.in_live_conversation(&run.id, now()).unwrap_or(false) {
+                self.sink().notify(&format!("{name} needs you"), &card);
+            }
+        }
+        if run.open_cards().any(asked_again) {
             if let Err(e) = self.replace_older_cards(&run) {
                 log!("replacing the cards before run {} failed: {e}", run.id);
             }
@@ -1376,7 +1390,7 @@ fn error_class(run: &Run, limit: Option<Limit>) -> &'static str {
 /// A card about something else stays open, so answers that come back into one conversation leave each other's cards
 /// alone. A due check's run replaces nothing of its routine. Call inside a transaction.
 fn replace_older_cards_in(db: &Store, newer: &Run, at: Ts) -> Result<Vec<Run>> {
-    let decision = |c: &Card| (c.is_open() || c.put_off()) && !matches!(c.ask, CardAsk::Chore { .. });
+    let decision = |c: &Card| (c.is_open() || c.put_off()) && asked_again(c);
     // What still needs you, or has yet to run, stays where it is.
     let files = |r: &Run| r.replied_at.is_none() && !r.steered && !r.has_news() && r.state.is_finished();
     let mut out: Vec<(Run, bool)> = vec![];
@@ -1412,6 +1426,32 @@ fn replace_older_cards_in(db: &Store, newer: &Run, at: Ts) -> Result<Vec<Run>> {
         }
     }
     Ok(out.into_iter().map(|(r, _)| r).collect())
+}
+
+/// A card a routine would ask again, so a newer one replaces it: anything but a chore, which every run waiting on it
+/// shares, and loose ends, which only their own run's follow-up finishes. Pure.
+fn asked_again(c: &Card) -> bool {
+    !matches!(c.ask, CardAsk::Chore { .. }) && !matches!(c.proposal, Some(Proposal::Resume { .. }))
+}
+
+/// Flags a run that succeeded though Claude Code stopped helpers of it that were still working (named in its
+/// `stderr`, `claude::stopped_helper_names`), and puts on it the one card that offers to resume them, unless it has
+/// that card already. Returns the card's message when it is new, for the desktop notification. A run that failed
+/// reaches you anyway, so it is left as it is. Pure.
+fn flag_loose_ends(run: &mut Run, stderr: &str, name: &str) -> Option<String> {
+    if run.state != RunState::Succeeded {
+        return None;
+    }
+    let helpers = claude::stopped_helper_names(stderr)?;
+    run.loose_ends = Some(helpers.clone());
+    let card = cards::loose_ends_card(name, &run.id, helpers);
+    if run.cards.iter().any(|c| c.key == card.key) {
+        return None;
+    }
+    let message = card.message.clone();
+    run.needs_you.push(message.clone());
+    run.cards.push(card);
+    Some(message)
 }
 
 /// An allow rule already covers the denied call, so the denial is not a block. Every tool is allowed in
@@ -2488,6 +2528,38 @@ mod tests {
     }
 
     #[test]
+    fn loose_ends_stay_open_when_a_newer_routine_run_asks_again() {
+        let dir = temp_dir("cards-loose");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        let e = fixtures::employee();
+        db.save_employee(&e).unwrap();
+        let scheduled = |ago: i64, question: bool| {
+            let at = now() - chrono::Duration::minutes(ago);
+            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Invoices".into(), quiet: true, model: None, effort: None, review: false };
+            let mut r = Run::new(&e.id, kind, "go".into(), at);
+            r.state = RunState::Succeeded;
+            r.ended_at = Some(at);
+            if question {
+                r.cards = vec![Card::new("Pay the supplier?", None, Some("ask:supplier".into()), CardAsk::Choices { choices: vec!["Pay it".into()], recommended: 0 })];
+            }
+            flag_loose_ends(&mut r, CUT_OFF, &e.name);
+            assert!(db.insert_run(&r, &r.id).unwrap());
+            r
+        };
+        let older = scheduled(60, true);
+        let newer = scheduled(10, true);
+        assert!(newer.open_cards().any(asked_again) && !older.cards.iter().filter(|c| c.proposal.is_some()).any(asked_again));
+
+        db.tx(|| replace_older_cards_in(&db, &newer, now())).unwrap();
+        let saved = db.run(&older.id).unwrap().unwrap().run;
+        assert_eq!(saved.cards[0].answer.as_ref().map(|a| a.how), Some(AnswerHow::Replaced), "its question is asked again");
+        assert!(saved.cards[1].is_open(), "its loose ends are not");
+        assert!(saved.archived_at.is_none(), "so it stays where you will see it");
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_replaced_routine_run_stays_while_its_chore_waits() {
         let dir = temp_dir("cards-chore");
         let db = Store::open(&dir.join("office.db")).unwrap();
@@ -2663,5 +2735,164 @@ mod tests {
             assert_eq!(state_of(&o, stderr_tail(stderr)), want);
             assert_eq!(final_state(false, &ended(Some(o), stderr)), want);
         }
+    }
+
+    const CUT_OFF: &str = "Background tasks still running 10m after the last turn (subagent \"Check the totals\", shell \"npm test\"); stopping them.";
+
+    /// Ada's run that succeeded, as its end is about to be saved.
+    fn succeeded() -> Run {
+        let mut run = Run::new("e1", task("Close the month"), "Close the month.".into(), now());
+        run.state = RunState::Succeeded;
+        run
+    }
+
+    #[test]
+    fn a_run_whose_helpers_were_stopped_finishes_with_loose_ends_and_one_card() {
+        let mut run = succeeded();
+        let message = flag_loose_ends(&mut run, CUT_OFF, "Ada").expect("a new card to notify about");
+        assert_eq!(run.state, RunState::Succeeded, "a flag, not a new state");
+        assert_eq!(run.loose_ends, Some(vec!["Check the totals".to_string(), "npm test".to_string()]));
+        assert_eq!(flag_loose_ends(&mut run, CUT_OFF, "Ada"), None, "its end processed again raises nothing more");
+        assert_eq!(run.cards.len(), 1);
+        let card = &run.cards[0];
+        assert_eq!((card.message.as_str(), message.as_str()), ("Ada's helpers were cut off. Resume what's left?", card.message.as_str()));
+        assert_eq!(card.key, Some(format!("loose-ends:{}", run.id)));
+        assert_eq!(card.ask, CardAsk::Choices { choices: vec!["Resume what's left".into()], recommended: 0 });
+        assert_eq!(card.proposal, Some(Proposal::Resume { helpers: vec!["Check the totals".into(), "npm test".into()] }));
+        assert!(card.brief.iter().any(|r| r.text.contains("\"Check the totals\"") && r.text.contains("\"npm test\"")), "{:?}", card.brief);
+        assert_eq!(run.needs_you, vec![message]);
+    }
+
+    #[test]
+    fn a_run_without_stopped_helpers_or_that_failed_anyway_is_left_as_it_was() {
+        let mut run = succeeded();
+        let before = run.clone();
+        assert_eq!(flag_loose_ends(&mut run, "warning: a slow disk", "Ada"), None);
+        assert_eq!(run, before);
+        let mut failed = succeeded();
+        failed.state = RunState::Failed;
+        let before = failed.clone();
+        assert_eq!(flag_loose_ends(&mut failed, CUT_OFF, "Ada"), None, "its failure reaches you already");
+        assert_eq!(failed, before);
+    }
+
+    /// An office in `dir` whose queue never starts, holding `run` of `e` with its loose ends flagged.
+    async fn loose_office(dir: &Path, e: &Employee, run: &mut Run) -> Office {
+        flag_loose_ends(run, CUT_OFF, &e.name);
+        run.employee_id = e.id.clone();
+        run.started_at = Some(run.created_at);
+        run.ended_at = Some(now());
+        {
+            let db = Store::open(&dir.join("office.db")).unwrap();
+            db.save_employee(e).unwrap();
+            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+            assert!(db.insert_run(run, &run.id).unwrap());
+        }
+        open_office(dir).await
+    }
+
+    /// How many runs `e` has, of every kind.
+    fn runs_of(office: &Office, e: &Employee) -> usize {
+        office.db().recent_runs(Some(&e.id), 100).unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn resume_starts_one_run_that_finishes_only_the_stopped_helpers_work() {
+        let dir = temp_dir("loose-resume");
+        let ada = fixtures::employee();
+        let mut run = succeeded();
+        let office = loose_office(&dir, &ada, &mut run).await;
+        let told = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].employee_id, ada.id);
+        assert!(matches!(&told[0].kind, RunKind::Reply { to_run_id, card: true, .. } if *to_run_id == run.id));
+        let prompt = &told[0].prompt;
+        for said in ["\"Check the totals\"", "\"npm test\"", "Finish only their work", "never do any of it twice"] {
+            assert!(prompt.contains(said), "{said} in {prompt}");
+        }
+        assert!(office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).is_err(), "a second tap is turned away");
+        assert_eq!(runs_of(&office, &ada), 2, "the run and its one follow-up");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn later_on_loose_ends_puts_them_off_as_on_any_card() {
+        let dir = temp_dir("loose-later");
+        let ada = fixtures::employee();
+        let mut run = succeeded();
+        let office = loose_office(&dir, &ada, &mut run).await;
+        let later = now() + chrono::Duration::days(1);
+        let told = office.answer_card(&run.id, 0, CardReply::Later { until: later }).unwrap();
+        assert_eq!(told.len(), 1, "the employee hears it was put off, as on any card");
+        assert!(told[0].prompt.contains("Later:") && !told[0].prompt.contains("Finish only"), "{}", told[0].prompt);
+        assert_eq!(office.run(&run.id).unwrap().cards[0].back_at, Some(later));
+        let resumed = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert!(resumed.len() == 1 && resumed[0].prompt.contains("Finish only their work"), "a card put off still takes Resume");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn dismissing_loose_ends_starts_no_run() {
+        let dir = temp_dir("loose-dismiss");
+        let ada = fixtures::employee();
+        let mut run = succeeded();
+        let office = loose_office(&dir, &ada, &mut run).await;
+        assert!(office.answer_card(&run.id, 0, CardReply::Reject).unwrap().is_empty());
+        let stored = office.run(&run.id).unwrap();
+        assert_eq!(stored.cards[0].answer.as_ref().map(|a| (a.how, a.text.as_str())), Some((AnswerHow::Rejected, "")));
+        assert!(!stored.has_open_card(), "the card is closed");
+        assert_eq!(runs_of(&office, &ada), 1);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Runs `kind` for Ada to its end on a Claude Code that reports "Done." and prints `stderr`: the run as it was
+    /// saved, and the desktop notifications it sent.
+    #[cfg(unix)]
+    async fn run_to_its_end(name: &str, kind: RunKind, stderr: &str) -> (Run, Vec<String>) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_path(name);
+        let ada = fixtures::employee();
+        fs::create_dir_all(&dir).unwrap();
+        Store::open(&dir.join("office.db")).unwrap().save_employee(&ada).unwrap();
+        let told = Arc::new(fixtures::Told::default());
+        let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
+        *lock(&office.0.account) = Some((now(), None));
+        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
+        let claude = dir.join("claude");
+        fs::write(dir.join("stderr.txt"), stderr).unwrap();
+        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\ncat \"$(dirname \"$0\")/stderr.txt\" >&2\n")).unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+        let run = queue(&office, &ada, kind, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(started.len(), 1);
+        office.clone().execute(started[0].clone()).await;
+        let run = office.run(&run.id).unwrap();
+        let told = lock(&told.0).clone();
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+        (run, told)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_that_ends_with_helpers_stopped_is_flagged_and_raises_its_one_card() {
+        let (run, told) = run_to_its_end("loose-routine", scheduled(0), CUT_OFF).await;
+        assert_eq!(run.state, RunState::Succeeded);
+        assert_eq!(run.loose_ends, Some(vec!["Check the totals".to_string(), "npm test".to_string()]));
+        assert_eq!(run.cards.len(), 1);
+        assert_eq!(told, vec![run.cards[0].message.clone()], "a routine's card reaches you on the desktop");
+
+        let (run, told) = run_to_its_end("loose-conversation", task("Close the month"), CUT_OFF).await;
+        assert!(run.loose_ends.is_some() && run.cards.len() == 1);
+        assert_eq!(told, Vec::<String>::new(), "in a conversation you are in, the card shows anyway");
+
+        let (run, told) = run_to_its_end("loose-none", scheduled(0), "warning: a slow disk").await;
+        assert_eq!((run.state, run.loose_ends, run.cards.len(), run.summary.as_deref()), (RunState::Succeeded, None, 0, Some("Done.")));
+        assert!(told.is_empty() && run.needs_you.is_empty());
     }
 }

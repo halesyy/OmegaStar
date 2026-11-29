@@ -185,8 +185,11 @@ export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replace
 // held: not sent yet, since its run still asks something else; it goes with the rest once nothing is left open
 export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boolean };   // text: the fixed answer sent, empty when nothing was
 /** What a card proposes to change for everyone: a line for the company page under one of its headings, or a new
- *  version of what the employee owns or of the company page, which the card's file holds. */
-export type Proposal = { type: "companyLine"; section: string; line: string } | { type: "owns" } | { type: "companyPage" };
+ *  version of what the employee owns or of the company page, which the card's file holds. resume: one run that
+ *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
+export type Proposal =
+  | { type: "companyLine"; section: string; line: string } | { type: "owns" } | { type: "companyPage" }
+  | { type: "resume"; helpers: string[] };
 /** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
  *  so the same question from anyone is one Inbox item; null on cards asked before keys. file: the markdown or text
  *  file it is about, e.g. a draft, as a full path; `card_file` reads it. link: a web address it is about, such as a
@@ -240,6 +243,7 @@ export type Run = {
   limited: boolean;            // it failed on the usage limit, which OmegaStar waits out itself
   contextTokens: number | null; // the context size after its last top-level message
   costUsd: number | null;      // what it cost in US dollars as Claude Code reckons it, over all its attempts; null when unknown
+  looseEnds?: string[] | null; // it succeeded, but Claude Code stopped these helpers still working (empty: it named none)
 };
 export type NewAttachment = { name: string; data: string /* base64 */ };
 

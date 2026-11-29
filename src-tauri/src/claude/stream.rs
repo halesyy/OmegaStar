@@ -637,20 +637,29 @@ fn note_image(o: &mut serde_json::Map<String, Value>, kind: &str, data: &str) ->
     true
 }
 
-/// The line a run's report gets when Claude Code stopped helpers of the run (sub-agents, monitors, shells) that
-/// were still working when its turn ended, naming each one stderr names. `None` when it stopped none.
-pub fn stopped_helpers(stderr: &str) -> Option<String> {
+/// The helpers of a run (sub-agents, monitors, shells) Claude Code stopped because they were still working when its
+/// turn ended, by the names stderr gives them, each on one line and clipped. Empty when it stopped some but named
+/// none, as older versions did; `None` when it stopped none.
+pub fn stopped_helper_names(stderr: &str) -> Option<Vec<String>> {
     let lines: Vec<&str> = stderr.lines().filter(|l| l.contains("Background tasks still running")).collect();
     if lines.is_empty() {
         return None;
     }
     // "... after the last turn (subagent \"Check the totals\", shell \"npm test\"); stopping them."
-    let names: Vec<String> = lines
-        .iter()
-        .filter_map(|l| l.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')).map(|(inside, _)| inside))
-        .flat_map(|inside| inside.split('"').skip(1).step_by(2))
-        .map(|n| format!("\"{}\"", clip(&one_line(n), 80)))
-        .collect();
+    Some(
+        lines
+            .iter()
+            .filter_map(|l| l.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')).map(|(inside, _)| inside))
+            .flat_map(|inside| inside.split('"').skip(1).step_by(2))
+            .map(|n| clip(&one_line(n), 80))
+            .collect(),
+    )
+}
+
+/// The line a run's report gets when Claude Code stopped helpers of the run (sub-agents, monitors, shells) that
+/// were still working when its turn ended, naming each one stderr names. `None` when it stopped none.
+pub fn stopped_helpers(stderr: &str) -> Option<String> {
+    let names: Vec<String> = stopped_helper_names(stderr)?.iter().map(|n| format!("\"{n}\"")).collect();
     Some(match names.len() {
         0 => "Claude Code stopped helpers that had not finished when the run ended.".to_string(),
         1 => format!("Claude Code stopped a helper that had not finished when the run ended: {}.", names[0]),
@@ -1273,5 +1282,8 @@ mod tests {
         let older = "Background tasks still running after 600s; terminating. Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely.";
         assert_eq!(stopped_helpers(older).as_deref(), Some("Claude Code stopped helpers that had not finished when the run ended."));
         assert_eq!(stopped_helpers("warning: a slow disk"), None);
+        assert_eq!(stopped_helper_names(&two), Some(vec!["Draft the memo (short)".to_string(), "npm test".to_string()]));
+        assert_eq!(stopped_helper_names(older), Some(vec![]), "stopped, though the older warning names none");
+        assert_eq!(stopped_helper_names("warning: a slow disk"), None);
     }
 }

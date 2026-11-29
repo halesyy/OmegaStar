@@ -81,6 +81,8 @@ function names(ids: string[], employees: EmployeeView[]): string {
   return listNames(ns);
 }
 
+/** OmegaStar's own offer to finish what a run's stopped helpers left: no employee picked it, and its No dismisses it. */
+const resume = (c: Card) => c.proposal?.type === "resume";
 const NUMS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
 /** A count at the start of a sentence: "Two", and "12" past nine. */
 const Count = (n: number) => NUMS[n] ?? String(n);
@@ -578,7 +580,7 @@ function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeVie
                 <CardProposal proposal={c.card.proposal} />
                 <div className="d-q-picks">
                   <div className="d-q-radios" role="radiogroup" aria-label={c.card.message}>
-                    {[...a.choices.map((label, i) => [i, label] as const), ["no", "No"] as const].map(([pick, label]) => (
+                    {[...a.choices.map((label, i) => [i, label] as const), ["no", resume(c.card) ? "Dismiss" : "No"] as const].map(([pick, label]) => (
                       <button
                         key={pick} type="button" className="chip" role="radio" aria-checked={picks[c.index] === pick} aria-pressed={picks[c.index] === pick}
                         disabled={working} onClick={() => setPicks((p) => ({ ...p, [c.index]: pick }))}
@@ -593,7 +595,7 @@ function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeVie
                   >
                     <Icon name="reply" size={14} /> Reply in words
                   </button>
-                  <span className="d-q-pick">{who}'s pick: {a.choices[a.recommended]}</span>
+                  {resume(c.card) ? null : <span className="d-q-pick">{who}'s pick: {a.choices[a.recommended]}</span>}
                 </div>
                 {writing[c.index] ? (
                   <div className="d-q-words enter-drop">

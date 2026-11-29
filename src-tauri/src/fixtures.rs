@@ -16,6 +16,20 @@ impl EventSink for NoSink {
     fn request_updated(&self, _request: &HumanRequest) {}
 }
 
+/// A sink for an Office in tests, which keeps the desktop notifications, by body.
+#[derive(Default)]
+pub struct Told(pub std::sync::Mutex<Vec<String>>);
+
+impl EventSink for Told {
+    fn org_changed(&self) {}
+    fn run_updated(&self, _run: &Run) {}
+    fn run_events(&self, _run_id: &str, _events: &[RunEvent]) {}
+    fn request_updated(&self, _request: &HumanRequest) {}
+    fn notify(&self, _title: &str, body: &str) {
+        self.0.lock().unwrap().push(body.to_string());
+    }
+}
+
 /// Ada, a tester who reports to you, with a fresh id and nothing granted.
 pub fn employee() -> Employee {
     Employee {
