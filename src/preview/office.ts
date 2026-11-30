@@ -395,7 +395,10 @@ export function fullOffice(): World {
   const pgSummary = "Backups ran and restored cleanly on the test server (3.1 GB, 4 minutes).\n\nOne thing for you: staging still runs Postgres 14, which stops getting security fixes next week. Production is already on 16.";
   add(mk("pg-1", "otto", sched(S.backups, lastAt(2, 30)), S.backups.instruction, {
     end: lastAt(2, 41), mins: 11, summary: pgSummary,
-    cards: [card("Upgrade the staging database to Postgres 16 this weekend?", { type: "choices", choices: ["Upgrade Saturday night", "Wait until after the price change"], recommended: 0 }, {
+    cards: [card("Upgrade the staging database to Postgres 16 this weekend?", {
+      type: "choices", choices: ["Upgrade Saturday night", "Wait until after the price change"], recommended: 0,
+      details: ["Staging is down about 20 minutes while nobody books. Production isn't touched.", "Staging runs a week without security fixes."],
+    }, {
       why: "Postgres 14 stops getting security fixes next week. Staging would be down for about 20 minutes.", key: "ask:staging-db:upgrade",
       link: "https://code.fernbrook.app/fernbrook/infra/pulls/88",
       brief: [
@@ -465,6 +468,25 @@ export function fullOffice(): World {
         { id: "t4", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", recommended: true, file: null },
       ],
     }, { why: "They fail about one run in five and hide real failures.", link: "https://ci.fernbrook.app/runs/2291" })],
+  }));
+  const posts = `${HOME}/Fernbrook/social/next-week`;
+  const waitlistPost = "Your 6 am class filled up? Join the waitlist and we'll text you the moment a spot opens.";
+  w.textFiles[`${posts}/waitlists.txt`] = waitlistPost;
+  w.textFiles[`${posts}/story.md`] = "# Studio story: Harbour Yoga\n\nHarbour Yoga runs 40 classes a week with two people on the desk.\n\n- Waitlists filled 31 spots in October\n- No-shows fell by a third after reminders moved to the day before\n\nPhoto: the front desk at 6 am, from their shared folder.";
+  add(mk("posts-1", "theo", { type: "manual" }, "Draft next week's posts for the Fernbrook accounts.", {
+    end: ago(25), mins: 17, summary: "Five posts for next week, one a day.",
+    cards: [
+      card("Schedule next week's posts?", {
+        type: "items", verb: "Schedule", items: [
+          { id: "Waitlists", when: "Mon 9:00 am", text: waitlistPost, about: "Join the waitlist and get a text when a spot opens", recommended: true, file: `${posts}/waitlists.txt` },
+          { id: "Moving a class", when: "Tue 12:30 pm", text: "Move a class and only the people booked hear about it. Nobody else gets an email.", about: "Only the people booked hear about it", recommended: true, file: null },
+          { id: "Studio story", when: "Wed 9:00 am", text: "Harbour Yoga runs 40 classes a week with two people on the desk. Here's how waitlists filled 31 spots for them in October.", about: "How one studio filled 31 spots with waitlists", recommended: true, file: `${posts}/story.md` },
+          { id: "Reminders", when: "Thu 5:00 pm", text: "Reminders now go out a day before class. Fewer no-shows, no extra work.", about: "Reminders a day before, fewer no-shows", recommended: true, file: null },
+          { id: "Pricing FAQ", when: "Fri 10:00 am", text: "Can I pay yearly? Yes. Ask us and we'll set it up.", about: "Yes, you can pay yearly", recommended: false, file: null },
+        ],
+      }, { key: "ask:posts:next-week", why: "One a day keeps the accounts growing. Pricing waits until the price change is out." }),
+      card("Send the studio photo for Wednesday's post", { type: "task", after: "Studio story", url: "https://drive.example.com/fernbrook/social", steps: "Drop the front-desk photo into the social folder." }),
+    ],
   }));
   add(mk("widget-1", "rafi", { type: "manual" }, "Check the booking widget on staging.", {
     state: "failed", end: ago(82), mins: 1, error: "Network error: couldn't reach staging.fernbrook.app (timed out after 30s)",
@@ -592,7 +614,10 @@ export function fullOffice(): World {
   }
   add(mk("close-1", "ines", sched(S.close, onDay(-3, 9)), S.close.instruction, {
     end: onDay(-3, 9, 48), mins: 48, summary: "October is closed apart from one thing only you can do. Everything else is in the pack for Lena.",
-    cards: [card("Pay Lena's October invoice", { type: "task", steps: "Pay $1,180 to Fischbach & Partners from the business account, reference INV-2291. It's due on Friday.", url: null })],
+    cards: [card("Pay Lena's October invoice", {
+      type: "task", url: "https://bank.example.com/payments/new",
+      steps: "1. Sign in to the business account\n2. Pay $1,180 to Fischbach & Partners\n3. Use the reference INV-2291 so Lena can match it\n4. Tap I've done it here. It's due on Friday.",
+    }, { why: "It's the last thing holding up October's close." })],
   }));
   add(mk("nudge-1", "ines", { type: "nudge", requestId: "req-lena", personId: "lena" }, "Nudge Lena about the annual-plan question.", {
     end: ago(185), mins: 1, summary: "Sent Lena a short reminder on Teams.", omegaWrote: true,
@@ -647,8 +672,8 @@ export function fullOffice(): World {
   w.runs = runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   // ---- where each thread is
-  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
-  w.inbox = ["pg-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "posts-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.inbox = ["pg-1", "posts-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
   w.related = { "recon-3": ["recon-2", "recon-1"], "review-juniper": ["review-otto", "review-rafi", "review-mae", "review-theo", "review-ines"] };
   w.archive = ["monday-1", "review-juniper", "certs-1", "welcome-1", "followup-1", "hired-ines"];
 
