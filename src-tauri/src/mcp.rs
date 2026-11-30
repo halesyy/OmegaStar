@@ -150,7 +150,7 @@ fn tools() -> Value {
                 "description": "1 to 4 ways to go ahead with one decision, e.g. [{\"label\": \"Merge\", \"recommended\": true}]. Later and No are built in. Mark exactly one recommended.",
                 "items": obj(json!({
                     "label": { "type": "string", "description": "A few words, e.g. 'Merge'." },
-                    "detail": { "type": "string", "description": "One line, at most 100 characters, on what this choice means, e.g. 'Goes live tonight; the old page redirects.' Give one on each choice." },
+                    "detail": { "type": "string", "description": "One line, at most 140 characters, on what this choice means, e.g. 'Goes live tonight; the old page redirects.' Give one on each choice." },
                     "recommended": { "type": "boolean" }
                 }), &["label"])
             },

@@ -22,7 +22,7 @@ const MAX_CHOICES: usize = 4;
 const BUILT_IN: [&str; 3] = ["later", "not now", "no"];
 const CHOICE_CHARS: usize = 40;
 /// The line on what a choice means.
-const DETAIL_CHARS: usize = 100;
+const DETAIL_CHARS: usize = 140;
 const MAX_ITEMS: usize = 10;
 const ITEM_ID_CHARS: usize = 20;
 /// An item's text in full, never clipped: what you tick is what goes out.
@@ -702,8 +702,8 @@ mod tests {
         assert_eq!(details, vec![Some("Holds the date. Refundable.".to_string()), None], "one per choice, by index");
         let CardAsk::Choices { details, .. } = ask_of(json!({ "choices": [{ "label": "Book it", "recommended": true, "detail": " " }, { "label": "Wait" }] })) else { panic!("choices") };
         assert!(details.is_empty(), "no detail on any choice is no details");
-        let e = err(json!({ "choices": [{ "label": "Book it", "recommended": true, "detail": "y".repeat(101) }] }));
-        assert_eq!(e, "Choice 'Book it': detail is one line of at most 100 characters (it has 101).");
+        let e = err(json!({ "choices": [{ "label": "Book it", "recommended": true, "detail": "y".repeat(141) }] }));
+        assert_eq!(e, "Choice 'Book it': detail is one line of at most 140 characters (it has 141).");
         let CardAsk::Items { items, .. } = ask_of(json!({ "items": [{ "id": "blog", "text": "Post it.", "when": " Mon 7 Dec,\n2 am " }, { "id": "forum", "text": "Post it." }] })) else { panic!("items") };
         assert_eq!((items[0].when.as_deref(), items[1].when.as_deref()), (Some("Mon 7 Dec, 2 am"), None));
         let e = err(json!({ "items": [{ "id": "blog", "text": "Post it.", "when": "y".repeat(25) }] }));
