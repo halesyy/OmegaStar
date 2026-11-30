@@ -558,7 +558,7 @@ function ItemRow({ item, file, timed, under, verb, name, sending, ticked, note, 
         </label>
         <b className="card-item-id" title={item.id}>{item.id}</b>
         {timed ? <span className="card-item-when">{item.when}</span> : null}
-        <span className="card-item-about">{item.about}</span>
+        <span className="card-item-about">{item.about ?? (open ? null : item.text)}</span>
         <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
       </div>
       {open ? (

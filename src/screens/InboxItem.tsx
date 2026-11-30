@@ -449,7 +449,7 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
       const rest = d.cards.filter((x) => x !== c && !tasks.includes(x));
       const ids = !rest.length && c.card.ask.type === "items" ? c.card.ask.items.map((i) => i.id) : [];
       const after = (x: OpenCard) => (x.card.ask.type === "task" ? x.card.ask.after ?? null : null);
-      const line = (x: OpenCard) => <TaskLine key={x.index} c={x} e={e} act={act} />;
+      const line = (x: OpenCard, steps = false) => <TaskLine key={x.index} c={x} e={e} act={act} steps={steps} />;
       const loose = tasks.filter((x) => !ids.includes(after(x) ?? ""));
       body = (
         <>
@@ -458,13 +458,13 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
               <div className="d-card d-card-main">
                 <CardView
                   card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={slot}
-                  under={(id) => tasks.filter((x) => after(x) === id).map(line)}
+                  under={(id) => tasks.filter((x) => after(x) === id).map((x) => line(x))}
                 />
               </div>
               {c.card.brief.length ? <Brief card={c.card} /> : null}
             </>
           )}
-          {loose.length ? <div className="d-subs">{loose.map(line)}</div> : null}
+          {loose.length ? <div className="d-subs">{loose.map((x) => line(x, true))}</div> : null}
           {also ? <p className="d-note">{also} {d.also.length === 1 ? "asks" : "ask"} the same. Your answer goes to everyone asking.</p> : null}
           {d.differ.length ? <OtherChoices cards={d.differ} employees={employees} act={act} /> : null}
           {group ? <GroupMore d={d} group={group} who={who} act={act} actions={actions} /> : null}
@@ -681,15 +681,16 @@ function EntryReply({ who, sending, onSend }: { who: string; sending: boolean; o
   );
 }
 
-/** A to-do that goes with the entry's lead card, on one line: what to do, then Open and I've done it. Its steps are
- *  its tooltip. */
-function TaskLine({ c, e, act }: { c: OpenCard; e: EmployeeView; act: ItemActions }) {
+/** A to-do that goes with the entry's lead card, on one line: what to do, then Open and I've done it. Under an item
+ *  its steps are its tooltip; on its own (`steps`) they show under the line, since nothing else says them. */
+function TaskLine({ c, e, act, steps: shown }: { c: OpenCard; e: EmployeeView; act: ItemActions; steps: boolean }) {
   const steps = c.card.ask.type === "task" ? c.card.ask.steps.trim() : "";
   return (
     <div className="card-sub">
       <span className="card-sub-mark" aria-hidden>↳</span>
-      <span className="card-sub-t" title={steps || undefined}>{c.card.message}</span>
+      <span className="card-sub-t" title={!shown && steps ? steps : undefined}>{c.card.message}</span>
       <CardView card={c.card} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} compact onAnswer={(reply) => act.answer(c.run, c.index, reply)} />
+      {shown && steps ? <div className="card-steps card-sub-steps"><Markdown text={steps} breaks /></div> : null}
     </div>
   );
 }

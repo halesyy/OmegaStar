@@ -194,4 +194,5 @@
 .card-sub-t { min-width: 0; color: var(--ink); }
 .card-sub .cv-card { gap: 0; }
 .card-sub .card-choices { flex-wrap: nowrap; }
+.card-sub-steps { grid-column: 2 / -1; margin-top: 6px; }
 .card-item > .card-sub { padding: 2px 14px 10px 40px; }
