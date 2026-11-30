@@ -420,8 +420,8 @@ export function InboxScreen() {
           L.move(key === "j" || key === "ArrowDown" ? 1 : -1);
           break;
         case "Enter":
-          // A focused button in the open item answers Enter itself.
-          if (inDetail && active?.closest("button, a, [role=menuitem]")) return;
+          // A focused button in the open item answers Enter itself. An option row only picks, so Enter still sends.
+          if (inDetail && active?.closest("button:not([role=radio]), a, [role=menuitem]")) return;
           if (!press(main())) return;
           break;
         case "a":

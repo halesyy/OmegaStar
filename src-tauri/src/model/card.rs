@@ -55,8 +55,8 @@ pub struct Card {
     /// What OmegaStar does when you go ahead: the card is its proposal, not an employee's ask.
     #[serde(default)]
     pub proposal: Option<Proposal>,
-    /// The facts needed to decide, each said once in a labelled row; the Inbox shows it in place of why and the
-    /// run's report. Empty on cards without one.
+    /// The facts needed to decide, each said once in a labelled row; the Inbox shows it under the card. Empty on cards
+    /// without one.
     #[serde(default)]
     pub brief: Vec<BriefRow>,
 }

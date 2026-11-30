@@ -199,21 +199,24 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
   const resume = card.proposal?.type === "resume";
   const answer = (): ReactNode => {
     switch (ask.type) {
-      case "choices": if (actionsSlot) return (
+      case "choices": if (actionsSlot) {
+        const chosen = pick < ask.choices.length ? pick : ask.recommended;
+        return (
         <>
           <ChoiceRows
-            label={card.message} pick={pick} onPick={setPick} disabled={busy}
+            label={card.message} pick={chosen} onPick={setPick} disabled={busy}
             options={ask.choices.map((c, i) => ({ key: i, label: c, detail: ask.details[i], tag: i === ask.recommended && !resume ? `${name}'s pick` : null }))}
           />
           {toSlot(<div className="card-choices">
-            <button type="button" className="btn btn-primary btn-sm" data-main disabled={busy} onClick={() => void send({ type: "choice", index: pick })}>
-              {ask.choices[pick]}<span className="kc">↵</span>
+            <button type="button" className="btn btn-primary btn-sm" data-main disabled={busy} onClick={() => void send({ type: "choice", index: chosen })}>
+              {ask.choices[chosen]}<span className="kc">↵</span>
             </button>
             {resume ? decline("Dismiss", "Nothing more runs") : decline("No")}
             {inWords}
           </div>)}
         </>
-      );
+        );
+      }
       // No option looks chosen before you choose: the employee's pick is outlined and labelled, not filled.
       return (
         <div className="card-choices">
