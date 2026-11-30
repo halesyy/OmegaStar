@@ -19,7 +19,7 @@ import { ProposalActions, ProposalRecord, hireTitle } from "../components/Propos
 import { Avatar, tipWhenCut } from "../components/ui";
 import { CardImages } from "../components/conversation/CardImages";
 import { CardLink, webUrl } from "../components/conversation/CardLink";
-import { CardList, CardProposal, CardText, CardView, CardWork, keepFocus } from "../components/conversation/CardView";
+import { CardList, CardProposal, CardText, CardView, CardWork, ChoiceRows, keepFocus } from "../components/conversation/CardView";
 import { lines } from "../components/conversation/RowHistory";
 import { ThreadView, useRetry } from "../components/conversation/ThreadView";
 import { WhatIChanged } from "../components/conversation/WhatIChanged";
@@ -92,8 +92,8 @@ const Count = (n: number) => NUMS[n] ?? String(n);
 function wordOf(d: Decision<Item>): Word {
   switch (d.type) {
     case "card": {
-      if (d.cards.length > 1) return "Answer";
-      const a = d.cards[0].card.ask.type;
+      // The word for what the title asks: the lead card's.
+      const a = leadOf(d.cards).card.ask.type;
       return a === "choices" ? "Decide" : a === "items" ? "Approve" : a === "task" || a === "chore" ? "Do" : a === "question" ? "Answer" : "Know";
     }
     case "flag": return "Know";
@@ -105,21 +105,21 @@ function wordOf(d: Decision<Item>): Word {
 
 export const rowWord = (r: Row): Word | null => (r.kind === "hire" ? "Hire" : r.kind === "decision" ? wordOf(r.d) : null);
 
+/** The card an entry leads with: its first open card that is not a to-do (its to-dos sit under it), else its first
+ *  open card. */
+function leadOf(cards: OpenCard[]): OpenCard {
+  const open = cards.filter((c) => isOpen(c.card));
+  return open.find((c) => c.card.ask.type !== "task") ?? open[0] ?? cards[0];
+}
+
 /** A decision as the Inbox titles it, and one line on why. Where OmegaStar writes the title it asks the decision;
  *  a card's question, a flagged line and a reply are the employee's own words. */
 function ask(d: Decision<Item>, who: string, employees: EmployeeView[], people: PersonView[]): { title: string; why: string | null } {
   const r = d.run;
   switch (d.type) {
     case "card": {
-      if (d.cards.length === 1) return { title: d.cards[0].card.message, why: d.cards[0].card.why };
-      // News asks nothing, so they do not wait for it.
-      const answered = d.cards.filter((c) => c.card.answer).length;
-      const asked = answered + d.cards.filter((c) => isOpen(c.card)).length;
-      const root = d.thread.root;
-      const named = root.title || root.kind.type === "scheduled" || root.kind.type === "task" ? ownName(root, employees, people) : null;
-      const n = Count(d.cards.length);
-      const title = named && named.length <= 44 && !/[.?!:]$/.test(named) ? `${named}: ${n.toLowerCase()} questions` : `${n} questions from ${who}`;
-      return { title, why: asked > 1 ? `${answered} of ${asked} answered. ${who} hears your answers together, once all are in.` : null };
+      const { card } = leadOf(d.cards);
+      return { title: card.message, why: card.why };
     }
     case "flag": return { title: d.text, why: null };
     case "proposal": return { title: `Approve ${who}'s skill changes?`, why: null };
@@ -140,14 +140,10 @@ function ask(d: Decision<Item>, who: string, employees: EmployeeView[], people: 
   }
 }
 
-/** How the open item's first line says what the employee did: "wants to hire", "asks you to decide". */
-function verbOf(d: Decision<Item>): string {
+/** How the open item's first line says what the employee did: "flagged this", "was blocked". A card's own question is
+ *  its title, so its line says only who and what about. */
+function verbOf(d: Exclude<Decision<Item>, CardDecision<Item>>): string {
   switch (d.type) {
-    case "card": {
-      if (d.cards.length > 1) return `has ${Count(d.cards.length).toLowerCase()} questions`;
-      const a = d.cards[0].card.ask.type;
-      return a === "choices" ? "asks you to decide" : a === "items" ? "asks you to approve" : a === "task" || a === "chore" ? "has a task for you" : a === "question" ? "asks" : "wants you to know";
-    }
     case "flag": return "flagged this";
     case "proposal": return "proposes skill changes";
     case "blocked": return "was blocked";
@@ -441,25 +437,41 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
     ? <Main label={label} icon="archive" disabled={!canArchive} title={archiveTip} onClick={act.done} />
     : <button type="button" className="btn" disabled={!canArchive} title={archiveTip} onClick={act.done}><Icon name="archive" size={14} /> {label}</button>;
 
+  const lead = d.type === "card" ? leadOf(d.cards) : null;
   let body: ReactNode = null;
   let foot: ReactNode = null;
   switch (d.type) {
-    case "card":
-      if (d.cards.length > 1) {
-        body = <CardSet d={d} e={e} act={act} actions={actions} />;
-      } else {
-        const c = d.cards[0];
-        body = (
-          <>
-            {c.card.brief.length ? <Brief card={c.card} /> : null}
-            <div className="d-card d-card-main"><CardView card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={slot} /></div>
-            {also ? <p className="d-note">{also} {d.also.length === 1 ? "asks" : "ask"} the same. Your answer goes to everyone asking.</p> : null}
-            {d.differ.length ? <OtherChoices cards={d.differ} employees={employees} act={act} /> : null}
-            {group ? <GroupMore d={d} group={group} who={who} act={act} actions={actions} /> : null}
-          </>
-        );
-      }
+    case "card": {
+      // One decision: the lead card, its run's to-dos on a line each (under the item each is for), and any other
+      // question of the run under it.
+      const c = lead!;
+      const tasks = d.cards.filter((x) => x !== c && x.card.ask.type === "task");
+      const rest = d.cards.filter((x) => x !== c && !tasks.includes(x));
+      const ids = !rest.length && c.card.ask.type === "items" ? c.card.ask.items.map((i) => i.id) : [];
+      const after = (x: OpenCard) => (x.card.ask.type === "task" ? x.card.ask.after ?? null : null);
+      const line = (x: OpenCard) => <TaskLine key={x.index} c={x} e={e} act={act} />;
+      const loose = tasks.filter((x) => !ids.includes(after(x) ?? ""));
+      body = (
+        <>
+          {rest.length ? <CardSet d={d} cards={[c, ...rest]} e={e} act={act} actions={actions} /> : (
+            <>
+              <div className="d-card d-card-main">
+                <CardView
+                  card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={slot}
+                  under={(id) => tasks.filter((x) => after(x) === id).map(line)}
+                />
+              </div>
+              {c.card.brief.length ? <Brief card={c.card} /> : null}
+            </>
+          )}
+          {loose.length ? <div className="d-subs">{loose.map(line)}</div> : null}
+          {also ? <p className="d-note">{also} {d.also.length === 1 ? "asks" : "ask"} the same. Your answer goes to everyone asking.</p> : null}
+          {d.differ.length ? <OtherChoices cards={d.differ} employees={employees} act={act} /> : null}
+          {group ? <GroupMore d={d} group={group} who={who} act={act} actions={actions} /> : null}
+        </>
+      );
       break;
+    }
     case "blocked":
       body = <div className="d-card d-card-main"><BlockedCard run={d.run} employee={e} /></div>;
       break;
@@ -486,21 +498,18 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
       foot = archive(true);
       break;
   }
-  // A card's brief holds what the report would say, so the report shows only beside cards without one.
-  const open = d.type === "card" ? d.cards.filter((c) => isOpen(c.card)) : [];
-  const briefed = open.length > 0 && open.every((c) => c.card.brief.length > 0);
-  const memo = d.type === "card" && d.cards.length === 1 && d.cards[0].card.brief.length > 0;
+  const memo = !!lead?.card.brief.length;
   const asked = d.type === "card" ? askedAbout(d.thread, d.run) : [];
-  // A reply that asks again holds the card, and its report is the answer above.
-  const report = d.type === "answered" || d.type === "proposal" || failures || briefed || (d.type === "card" && d.run.aboutCard) ? null : d.run.summary;
+  // A card is the decision itself, with its evidence in its brief: the report stays in its thread.
+  const report = d.type === "answered" || d.type === "proposal" || d.type === "card" || failures ? null : d.run.summary;
   return (
     <>
       {failures
         ? <From e={null} verb={<><b>{names(failures.map((f) => f.run.employeeId), employees)}</b> couldn't finish</>} about={null} at={since(d)} />
-        : <From e={e} verb={verbOf(d)} about={d.type === "answered" ? null : topic(d.thread, employees, people)} at={since(d)} />}
-      {d.type === "card" && d.cards.length === 1 ? <CardWork card={d.cards[0].card} runId={d.cards[0].run.id} index={d.cards[0].index} name={who} /> : null}
+        : <From e={e} verb={d.type === "card" ? null : verbOf(d)} about={d.type === "answered" ? null : topic(d.thread, employees, people)} at={since(d)} />}
+      {lead ? <CardWork card={lead.card} runId={lead.run.id} index={lead.index} name={who} /> : null}
       <Title text={d.type === "answered" ? topic(d.thread, employees, people) : title} memo={memo} />
-      {why && !memo ? <p className="d-why">{why}</p> : null}
+      {why ? <p className="d-why">{why}</p> : null}
       {body}
       <Asked runs={asked} who={who} />
       <Report who={who} text={report} run={d.run} />
@@ -542,22 +551,22 @@ function recommends(card: Card): string | null {
 }
 
 /**
- * A run's several questions, one under another. A choice shows its choices, and No, with the employee's pick already
- * chosen; change any, then one Send answers them all, after an Undo window. Reply in words answers a choice in your own words
+ * A run's several questions, one under another, the first the entry's title. A choice shows its options as rows, and
+ * No, with the employee's pick already chosen; change any, then one Send answers them all, after an Undo window. Reply in words answers a choice in your own words
  * instead, or asks about it first. A question that needs words, a list or a to-do is answered on its own card, and Send
  * waits for it. Reply to the employee, beside Send, opens a line under them all: your words about every card at once (a
  * question, or more to go on), sent now and answering none. While the run is still working nothing is answered yet.
  */
-function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeView; act: ItemActions; actions: Portal }) {
+function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: OpenCard[]; e: EmployeeView; act: ItemActions; actions: Portal }) {
   const who = firstName(e.name);
   const going = usePendingAnswers();
   const on = (c: OpenCard) => going.some((p) => p.runId === c.run.id && p.index === c.index);
-  const choices = d.cards.filter((c) => c.card.ask.type === "choices" && isOpen(c.card) && !on(c));
+  const choices = cards.filter((c) => c.card.ask.type === "choices" && isOpen(c.card) && !on(c));
   const [picks, setPicks] = useState<Record<number, number | "no">>(() =>
     Object.fromEntries(choices.map((c) => [c.index, c.card.ask.type === "choices" ? c.card.ask.recommended : 0])));
-  const working = d.cards.some((c) => isLive(c.run));
-  // Cards answered on their own (words, a list, a to-do) must be in before Send.
-  const waiting = d.cards.filter((c) => c.card.ask.type !== "choices" && c.card.ask.type !== "news" && isOpen(c.card) && !on(c));
+  const working = cards.some((c) => isLive(c.run));
+  // Cards answered on their own (words, a list) must be in before Send.
+  const waiting = cards.filter((c) => c.card.ask.type !== "choices" && c.card.ask.type !== "news" && isOpen(c.card) && !on(c));
   // A choice you would rather answer in your own words, or ask about first: its line, open under its choices, and the
   // words on it, kept here so Undo gives them back.
   const [writing, setWriting] = useState<Record<number, boolean>>({});
@@ -568,7 +577,7 @@ function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeVie
     try { return await askAboutCard(c.run.id, c.index, who, text); } finally { setAsking(false); }
   };
   const [replying, setReplying] = useState(false);
-  const asks = d.cards.some((c) => isOpen(c.card));
+  const asks = cards.some((c) => isOpen(c.card));
   const askAll = async (text: string) => {
     setAsking(true);
     try { return await askAboutCards(d.run.id, who, text); } finally { setAsking(false); }
@@ -580,33 +589,30 @@ function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeVie
   return (
     <>
       <ol className="d-qs">
-        {d.cards.map((c) => {
+        {cards.map((c, n) => {
           const a = c.card.ask;
+          // The first is the entry's title, with its work and why over it.
           return (
             <li key={c.index} className="d-q">
-              <CardWork card={c.card} runId={c.run.id} index={c.index} name={who} />
-              <div className="d-q-t">{c.card.message}</div>
-              {c.card.brief.length ? <Brief card={c.card} /> : c.card.why ? <div className="d-q-why">{c.card.why}</div> : null}
+              {n ? <CardWork card={c.card} runId={c.run.id} index={c.index} name={who} /> : null}
+              {n ? <div className="d-q-t">{c.card.message}</div> : null}
+              {n && c.card.why ? <div className="d-q-why">{c.card.why}</div> : null}
               {a.type === "choices" && isOpen(c.card) && !on(c) ? (<>
                 <CardProposal proposal={c.card.proposal} />
+                <ChoiceRows
+                  label={c.card.message} pick={picks[c.index] ?? a.recommended} disabled={working} onPick={(pick) => setPicks((p) => ({ ...p, [c.index]: pick }))}
+                  options={[
+                    ...a.choices.map((label, i) => ({ key: i as number | "no", label, detail: a.details?.[i], tag: i === a.recommended && !resume(c.card) ? `${who}'s pick` : null })),
+                    { key: "no", label: resume(c.card) ? "Dismiss" : "No" },
+                  ]}
+                />
                 <div className="d-q-picks">
-                  <div className="d-q-radios" role="radiogroup" aria-label={c.card.message}>
-                    {[...a.choices.map((label, i) => [i, label] as const), ["no", resume(c.card) ? "Dismiss" : "No"] as const].map(([pick, label]) => (
-                      <button
-                        key={pick} type="button" className="chip" role="radio" aria-checked={picks[c.index] === pick} aria-pressed={picks[c.index] === pick}
-                        disabled={working} onClick={() => setPicks((p) => ({ ...p, [c.index]: pick }))}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
                   <button
                     type="button" className="btn btn-ghost btn-sm" aria-expanded={!!writing[c.index]} disabled={working}
                     onClick={() => setWriting((w) => ({ ...w, [c.index]: !w[c.index] }))}
                   >
                     <Icon name="reply" size={14} /> Reply in words
                   </button>
-                  {resume(c.card) ? null : <span className="d-q-pick">{who}'s pick: {a.choices[a.recommended]}</span>}
                 </div>
                 {writing[c.index] ? (
                   <div className="d-q-words enter-drop">
@@ -621,6 +627,7 @@ function CardSet({ d, e, act, actions }: { d: CardDecision<Item>; e: EmployeeVie
               </>) : (
                 <div className="d-card"><CardView card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} /></div>
               )}
+              {c.card.brief.length ? <Brief card={c.card} /> : null}
             </li>
           );
         })}
@@ -670,6 +677,19 @@ function EntryReply({ who, sending, onSend }: { who: string; sending: boolean; o
         />
         <button className="btn btn-sm" disabled={sending || !said} data-tip={`Goes to ${who} now (Enter). Nothing is answered.`} onClick={() => void go()}>Send</button>
       </div>
+    </div>
+  );
+}
+
+/** A to-do that goes with the entry's lead card, on one line: what to do, then Open and I've done it. Its steps are
+ *  its tooltip. */
+function TaskLine({ c, e, act }: { c: OpenCard; e: EmployeeView; act: ItemActions }) {
+  const steps = c.card.ask.type === "task" ? c.card.ask.steps.trim() : "";
+  return (
+    <div className="card-sub">
+      <span className="card-sub-mark" aria-hidden>↳</span>
+      <span className="card-sub-t" title={steps || undefined}>{c.card.message}</span>
+      <CardView card={c.card} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} compact onAnswer={(reply) => act.answer(c.run, c.index, reply)} />
     </div>
   );
 }

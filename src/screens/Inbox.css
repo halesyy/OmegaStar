@@ -147,6 +147,19 @@
 .d-brief-att { margin-top: 12px; max-width: 760px; }
 .d-qs .d-brief { margin-top: 10px; }
 .d-card .card-choices, .d-card .card-items, .d-card .card-answered { margin-bottom: 0; }
+/* Items here are rows between rules, no box: the tick sits on the page's edge and an open item's text lines up with
+   the id. */
+.d-card .card-items { max-width: 860px; border-radius: 0; box-shadow: none; background: none; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); overflow: visible; }
+.d-card .card-item-row { padding: 10px 2px; }
+.d-card .card-item-row:hover { background: none; }
+.d-card .card-item-row:hover .card-item-id { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.d-card .card-item-body { padding: 2px 2px 16px 28px; }
+.d-card .card-item-noted { width: calc(100% - 30px); margin: 0 2px 12px 28px; }
+.d-card .card-item > .card-sub { padding: 2px 2px 10px 28px; }
+/* To-dos that go with the card but no one item: under it, a rule above each. */
+.d-subs { max-width: 860px; margin-top: 16px; }
+.d-subs > .card-sub { padding: 8px 2px; border-top: 1px solid var(--line); }
+.d-subs > .card-sub:last-child { border-bottom: 1px solid var(--line); }
 /* The card's own Later is the bar's Later here. */
 .d-body [data-card-later], .d-slot [data-card-later] { display: none; }
 /* Enter presses the main card's black button when the bar has no main action of its own; it wears the key. */
@@ -206,10 +219,9 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 .d-q-t { font-size: var(--t-md); font-weight: 650; line-height: 1.4; color: var(--ink); }
 .d-q-why { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .d-q-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
-.d-q-radios { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .d-q-words { margin-top: 10px; }
 .d-entry-reply { margin-top: 28px; }
-.d-q-pick { margin-left: 6px; font-size: var(--t-sm); color: var(--muted); }
+.d-q .card-options { margin-top: 12px; }
 .d-q .d-card, .d-q .card-proposal { margin-top: 12px; }
 .d-q-about { margin-top: 12px; }
 .d-q-about .card-about { margin: 0 0 8px; }
