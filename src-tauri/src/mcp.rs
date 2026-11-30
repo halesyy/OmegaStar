@@ -114,14 +114,15 @@ fn tools() -> Value {
     let mut task = obj(
         json!({
             "steps": { "type": "string", "description": "What to do, in order, at most 1000 characters." },
-            "url": { "type": "string", "description": "Optional. The page to do it on. http or https only." }
+            "url": { "type": "string", "description": "Optional. The page to do it on. http or https only." },
+            "after": { "type": "string", "description": "Optional. When the task only matters for one item of your list card in this run, that item's id, e.g. 'GeekNews': it shows under that item." }
         }),
         &["steps"],
     );
     task["description"] = "A to-do only they can do, e.g. approving a new payee in the bank's site. They press Done or Can't.".into();
     let notify = obj(
         json!({
-            "message": { "type": "string", "description": "The question, at most 80 characters, e.g. 'Merge PR #12, the pricing page?'. For news, the headline. Never a code or password." },
+            "message": { "type": "string", "description": "The question itself, at most 80 characters, e.g. 'Merge PR #12, the pricing page?', never a label such as 'PR #12'. For news, the headline. Never a code or password." },
             "why": { "type": "string", "description": "Optional. One line, at most 140 characters: what it changes or costs, e.g. 'Our busiest page. Built and reviewed.'" },
             "key": { "type": "string", "description": "What the card is about, e.g. 'pr:12' or 'spring-sale'. Required for all but a chore. Notify again with it to change your card; close it with close_ask once it is settled without them." },
             "file": { "type": "string", "description": "Optional, with any card but a chore. The file it is about, in your folder or one of your workspaces: a markdown or text file (.md or .txt, up to 200 KB), e.g. 'workspace/drafts/supplier-reply.md', which the card shows as it is when they read it, or a video (.mp4, .mov, .m4v, .webm) or recording (.mp3, .m4a, .wav, .ogg), which plays on the card. Attach the finished draft, the playable video or the form filled in as text (a form on the web goes in link), never directions for finding it or filling it in." },
@@ -149,6 +150,7 @@ fn tools() -> Value {
                 "description": "1 to 4 ways to go ahead with one decision, e.g. [{\"label\": \"Merge\", \"recommended\": true}]. Later and No are built in. Mark exactly one recommended.",
                 "items": obj(json!({
                     "label": { "type": "string", "description": "A few words, e.g. 'Merge'." },
+                    "detail": { "type": "string", "description": "One line, at most 100 characters, on what this choice means, e.g. 'Goes live tonight; the old page redirects.' Give one on each choice." },
                     "recommended": { "type": "boolean" }
                 }), &["label"])
             },
@@ -156,9 +158,10 @@ fn tools() -> Value {
                 "type": "array", "maxItems": 10,
                 "description": "Things to approve one by one, up to 10. Each gets a tick box and an optional note.",
                 "items": obj(json!({
-                    "id": { "type": "string", "description": "A short id they and you can refer to, e.g. 'd1' or the name of who it answers." },
+                    "id": { "type": "string", "description": "Its short everyday name, at most 20 characters, shown in bold, e.g. 'r/tauri' or 'GeekNews', never 'r1' or 'd2'." },
                     "text": { "type": "string", "description": "Exactly what would go out, in full, at most 2000 characters, e.g. the post. Put what it is about in about, not here." },
-                    "about": { "type": "string", "description": "Optional. One line, at most 200 characters, on what it is about and anything that decides it, shown above text, e.g. the post it answers and how old it is." },
+                    "about": { "type": "string", "description": "Optional. A one-line gist, at most 200 characters, shown beside its name, e.g. what the post says or the review it answers." },
+                    "when": { "type": "string", "description": "Optional. When it happens, at most 24 characters, e.g. 'Mon 7 Dec, 2 am'. Channel and time go here and in id, not in about." },
                     "recommended": { "type": "boolean", "description": "true for the ones you would approve. They start ticked." },
                     "file": { "type": "string", "description": "Optional. The file this item is about, of the kinds file takes, e.g. the clip that would go out, shown inside the item." }
                 }), &["id", "text"])

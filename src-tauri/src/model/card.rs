@@ -175,8 +175,14 @@ pub enum Proposal {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum CardAsk {
-    /// Up to four buttons; `recommended` is the index of the one the employee recommends.
-    Choices { choices: Vec<String>, recommended: usize },
+    /// Up to four buttons; `recommended` is the index of the one the employee recommends. `details` is one line on what
+    /// each choice means, by index: empty when no choice has one.
+    Choices {
+        choices: Vec<String>,
+        recommended: usize,
+        #[serde(default)]
+        details: Vec<Option<String>>,
+    },
     /// A list you tick one by one; `verb` is what a tick means, e.g. "Post".
     Items { verb: String, items: Vec<CardItem> },
     /// `chrome` or `sign-in:<site>`: every run waiting on the same subject carries on when you press Done. `url`: the
@@ -191,6 +197,9 @@ pub enum CardAsk {
         steps: String,
         #[serde(default)]
         url: Option<String>,
+        /// The id of the item, in a list card of the same run, this task belongs under.
+        #[serde(default)]
+        after: Option<String>,
     },
     /// A fact only you know, answered in your own words.
     Question,
@@ -204,9 +213,12 @@ pub struct CardItem {
     pub id: String,
     /// What would go out, in full, e.g. the post.
     pub text: String,
-    /// One line on what it is about, e.g. the review it answers, shown above the text.
+    /// A one-line gist, e.g. the review it answers, shown beside its id.
     #[serde(default)]
     pub about: Option<String>,
+    /// A short time for it, e.g. "Mon 7 Dec, 2 am".
+    #[serde(default)]
+    pub when: Option<String>,
     #[serde(default)]
     pub recommended: bool,
     /// The file it is about, e.g. the clip that would go out, shown inside the item: a full path, kept as a card's
@@ -309,13 +321,13 @@ mod tests {
 
     #[test]
     fn a_card_reads_its_own_shapes() {
-        let card = Card::new("Boost it?", None, None, CardAsk::Choices { choices: vec!["Not now".into(), "Try it".into()], recommended: 0 });
+        let card = Card::new("Boost it?", None, None, CardAsk::Choices { choices: vec!["Not now".into(), "Try it".into()], recommended: 0, details: vec![] });
         let v = serde_json::to_value(&card).unwrap();
         assert_eq!(
             v,
             json!({
                 "message": "Boost it?", "why": null, "key": null, "file": null, "files": [], "link": null, "images": [],
-                "ask": { "type": "choices", "choices": ["Not now", "Try it"], "recommended": 0 }, "answer": null,
+                "ask": { "type": "choices", "choices": ["Not now", "Try it"], "recommended": 0, "details": [] }, "answer": null,
                 "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": []
             })
         );
@@ -330,7 +342,7 @@ mod tests {
     #[test]
     fn the_new_card_shapes_read_as_the_inbox_sends_them() {
         let ask = |v: Value| serde_json::from_value::<CardAsk>(v).unwrap();
-        assert_eq!(ask(json!({ "type": "task", "steps": "Renew the domain.", "url": "https://example.com" })), CardAsk::Task { steps: "Renew the domain.".into(), url: Some("https://example.com".into()) });
+        assert_eq!(ask(json!({ "type": "task", "steps": "Renew the domain.", "url": "https://example.com" })), CardAsk::Task { steps: "Renew the domain.".into(), url: Some("https://example.com".into()), after: None });
         assert_eq!(ask(json!({ "type": "question" })), CardAsk::Question);
         assert_eq!(ask(json!({ "type": "news" })), CardAsk::News);
         assert_eq!(ask(json!({ "type": "chore", "subject": "chrome" })), CardAsk::Chore { subject: "chrome".into(), url: None }, "a chore saved before urls");
@@ -352,15 +364,22 @@ mod tests {
         let old: Card = serde_json::from_value(json!({ "message": "Boost it?", "ask": { "type": "choices", "choices": ["Go"], "recommended": 0 }, "answer": null })).unwrap();
         assert_eq!((old.link, old.images.len(), old.back_at, old.times_back, old.parked, old.proposal, old.brief.len()), (None, 0, None, 0, false, None, 0));
         assert!(old.files.is_empty());
+        let CardAsk::Choices { details, .. } = old.ask else { panic!("choices") };
+        assert!(details.is_empty(), "choices saved before details");
         let item: CardItem = serde_json::from_value(json!({ "id": "d1", "text": "Post it." })).unwrap();
-        assert_eq!(item.file, None, "an item saved before item files");
+        assert_eq!((item.file, item.when), (None, None), "an item saved before item files and times");
+        assert_eq!(ask(json!({ "type": "task", "steps": "Sign it." })), CardAsk::Task { steps: "Sign it.".into(), url: None, after: None }, "a task saved before after");
+        let detailed = CardAsk::Choices { choices: vec!["Go".into(), "Wait".into()], recommended: 0, details: vec![Some("Starts today.".into()), None] };
+        assert_eq!(serde_json::to_value(&detailed).unwrap(), json!({ "type": "choices", "choices": ["Go", "Wait"], "recommended": 0, "details": ["Starts today.", null] }));
+        let task = CardAsk::Task { steps: "Sign up.".into(), url: None, after: Some("forum".into()) };
+        assert_eq!(serde_json::from_value::<CardAsk>(serde_json::to_value(&task).unwrap()).unwrap(), task);
         let row: BriefRow = serde_json::from_value(json!({ "label": "The fix", "text": "Upgrade it.", "shows": "link" })).unwrap();
         assert_eq!(row, BriefRow { label: "The fix".into(), text: "Upgrade it.".into(), shows: Some(Shows::Link) });
     }
 
     #[test]
     fn a_card_finds_each_of_its_files_by_slot() {
-        let item = |id: &str, file: Option<&str>| CardItem { id: id.into(), text: "Post it.".into(), about: None, recommended: false, file: file.map(String::from) };
+        let item = |id: &str, file: Option<&str>| CardItem { id: id.into(), text: "Post it.".into(), about: None, recommended: false, file: file.map(String::from), when: None };
         let mut card = Card::new("Post these?", None, Some("ask:clips".into()), CardAsk::Items { verb: "Post".into(), items: vec![item("a", Some("/w/a.mp4")), item("b", None)] });
         card.file = Some("/w/draft.md".into());
         card.files = vec![LabelledFile { label: "Before".into(), path: "/w/before.mp4".into() }, LabelledFile { label: "After".into(), path: "/w/after.mp4".into() }];

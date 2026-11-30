@@ -1694,7 +1694,7 @@ mod tests {
     async fn a_newer_card_sends_the_answers_its_run_held() {
         let dir = temp_dir("replace-held");
         let ada = fixtures::employee();
-        let card = |q: &str, key: &str| Card::new(q, None, Some(key.into()), CardAsk::Choices { choices: vec!["Go".into(), "Not now".into()], recommended: 0 });
+        let card = |q: &str, key: &str| Card::new(q, None, Some(key.into()), CardAsk::Choices { choices: vec!["Go".into(), "Not now".into()], recommended: 0, details: vec![] });
         let (root, newer) = {
             let db = Store::open(&dir.join("office.db")).unwrap();
             db.save_employee(&ada).unwrap();
@@ -1832,7 +1832,7 @@ mod tests {
             r
         };
         let carded = |mut r: Run| {
-            r.cards = vec![Card::new("Post the draft?", None, Some("ask:draft".into()), CardAsk::Choices { choices: vec!["Post".into()], recommended: 0 })];
+            r.cards = vec![Card::new("Post the draft?", None, Some("ask:draft".into()), CardAsk::Choices { choices: vec!["Post".into()], recommended: 0, details: vec![] })];
             r
         };
         let (asked, watched_asked) = (carded(routine(50, RunState::Succeeded, false)), carded(routine(45, RunState::Succeeded, true)));
@@ -2144,7 +2144,7 @@ mod tests {
         let ada = fixtures::employee();
         db.save_employee(&ada).unwrap();
         let mut asked = finished(&db, &ada, task("Tidy the shop"), 90, "t1", "One question.");
-        let mut card = Card::new("Repaint the sign?", None, Some("ask:sign".into()), CardAsk::Choices { choices: vec!["Repaint".into()], recommended: 0 });
+        let mut card = Card::new("Repaint the sign?", None, Some("ask:sign".into()), CardAsk::Choices { choices: vec!["Repaint".into()], recommended: 0, details: vec![] });
         card.answer = Some(CardAnswer { at: now() - chrono::Duration::minutes(60), how: AnswerHow::Tapped, text: "Chose: Repaint.".into(), held: false });
         asked.cards = vec![card];
         db.save_run(&asked).unwrap();
@@ -2506,7 +2506,7 @@ mod tests {
         let db = Store::open(&dir.join("office.db")).unwrap();
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
-        let items = || CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft one".into(), about: None, recommended: true, file: None }] };
+        let items = || CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft one".into(), about: None, recommended: true, file: None, when: None }] };
         let card = |r: &mut Run, ask: CardAsk| r.cards = vec![Card::new("Post these?", None, Some("ask:drafts".into()), ask)];
         let scheduled = |schedule: &str, ago: i64, ask: CardAsk, replied: bool| {
             let at = now() - chrono::Duration::minutes(ago);
@@ -2583,7 +2583,7 @@ mod tests {
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);
             if question {
-                r.cards = vec![Card::new("Pay the supplier?", None, Some("ask:supplier".into()), CardAsk::Choices { choices: vec!["Pay it".into()], recommended: 0 })];
+                r.cards = vec![Card::new("Pay the supplier?", None, Some("ask:supplier".into()), CardAsk::Choices { choices: vec!["Pay it".into()], recommended: 0, details: vec![] })];
             }
             flag_loose_ends(&mut r, CUT_OFF, &e.name);
             assert!(db.insert_run(&r, &r.id).unwrap());
@@ -2614,7 +2614,7 @@ mod tests {
             let mut r = Run::new(&e.id, kind, "go".into(), at);
             r.state = RunState::Succeeded;
             r.ended_at = Some(at);
-            r.cards = vec![Card::new("Post these?", None, Some("ask:drafts".into()), CardAsk::Choices { choices: vec!["Post".into()], recommended: 0 })];
+            r.cards = vec![Card::new("Post these?", None, Some("ask:drafts".into()), CardAsk::Choices { choices: vec!["Post".into()], recommended: 0, details: vec![] })];
             if chore {
                 r.cards.push(Card::new("Reconnect Chrome", None, None, CardAsk::Chore { subject: "chrome".into(), url: None }));
             }
@@ -2637,7 +2637,7 @@ mod tests {
         let db = Store::open(&dir.join("office.db")).unwrap();
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
-        let ask = |text: &str, key: &str| Card::new(text, None, Some(key.into()), CardAsk::Choices { choices: vec!["Go".into()], recommended: 0 });
+        let ask = |text: &str, key: &str| Card::new(text, None, Some(key.into()), CardAsk::Choices { choices: vec!["Go".into()], recommended: 0, details: vec![] });
         let ended = |kind: RunKind, ago: i64, card: Card| {
             let at = now() - chrono::Duration::minutes(ago);
             let mut r = Run::new(&e.id, kind, "go".into(), at);
@@ -2672,7 +2672,7 @@ mod tests {
         let (dir, db) = opening_store();
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
-        let choices = || CardAsk::Choices { choices: vec!["Post".into()], recommended: 0 };
+        let choices = || CardAsk::Choices { choices: vec!["Post".into()], recommended: 0, details: vec![] };
         let routine = |ago: i64, state: RunState| {
             let at = now() - chrono::Duration::minutes(ago);
             let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false };
@@ -2730,7 +2730,7 @@ mod tests {
         let answer = |mins: i64, key: &str| {
             let kind = RunKind::Answered { asked_run_id: format!("asked-{key}"), from: "e2".into(), task: false, chat: false, thread: Some(talk.id.clone()) };
             let mut r = finished(&db, &e, kind, mins, "s1", "They answered.");
-            r.cards = vec![Card::new("Go ahead?", None, Some(key.into()), CardAsk::Choices { choices: vec!["Go".into()], recommended: 0 })];
+            r.cards = vec![Card::new("Go ahead?", None, Some(key.into()), CardAsk::Choices { choices: vec!["Go".into()], recommended: 0, details: vec![] })];
             db.save_run(&r).unwrap();
             r
         };
@@ -2800,7 +2800,7 @@ mod tests {
         let card = &run.cards[0];
         assert_eq!((card.message.as_str(), message.as_str()), ("Ada's helpers were cut off. Resume what's left?", card.message.as_str()));
         assert_eq!(card.key, Some(format!("loose-ends:{}", run.id)));
-        assert_eq!(card.ask, CardAsk::Choices { choices: vec!["Resume what's left".into()], recommended: 0 });
+        assert_eq!(card.ask, CardAsk::Choices { choices: vec!["Resume what's left".into()], recommended: 0, details: vec![] });
         assert_eq!(card.proposal, Some(Proposal::Resume { helpers: vec!["Check the totals".into(), "npm test".into()] }));
         assert!(card.brief.iter().any(|r| r.text.contains("\"Check the totals\"") && r.text.contains("\"npm test\"")), "{:?}", card.brief);
         assert_eq!(run.needs_you, vec![message]);

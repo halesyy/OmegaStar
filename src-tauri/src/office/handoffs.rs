@@ -1005,7 +1005,7 @@ mod tests {
         o.db.mark_inited(&parent.id).unwrap();
         let mut child = saved_run(&o.db, &bo, delegated(&parent), "Boost the post.", RunState::Succeeded, 20, None);
         let answer = CardAnswer { at: now(), how: AnswerHow::Tapped, text: "Chose: Not now.".into(), held: false };
-        let mut card = Card::new("Boost it?", None, Some("ask:boost".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0 });
+        let mut card = Card::new("Boost it?", None, Some("ask:boost".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] });
         card.answer = Some(answer);
         child.cards = vec![card];
         o.db.save_run(&child).unwrap();
@@ -1823,7 +1823,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ada = employee(&o.db, "Ada", None);
         let replaced = |message: &str, mins: i64| {
             let mut r = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Succeeded, 300, None);
-            let mut card = Card::new(message, None, Some(format!("ask:card-{mins}")), CardAsk::Choices { choices: vec!["Go".into()], recommended: 0 });
+            let mut card = Card::new(message, None, Some(format!("ask:card-{mins}")), CardAsk::Choices { choices: vec!["Go".into()], recommended: 0, details: vec![] });
             card.answer = Some(CardAnswer { at: now() - chrono::Duration::minutes(mins), how: AnswerHow::Replaced, text: String::new(), held: false });
             r.cards = vec![card];
             o.db.save_run(&r).unwrap();

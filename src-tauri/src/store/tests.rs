@@ -83,7 +83,7 @@ fn the_opening_note_queries() {
     assert_eq!(db.last_turn_ended("chat-1", &newer.id).unwrap(), old.ended_at);
     assert_eq!(db.last_turn_ended("m2", "x").unwrap(), None);
 
-    let choices = || CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0 };
+    let choices = || CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] };
     let open = insert(with_card(run(&ada, RunKind::Manual, RunState::Succeeded), choices(), false), 50, "c1");
     let chore = insert(with_card(run(&ada, RunKind::Manual, RunState::Failed), CardAsk::Chore { subject: "chrome".into(), url: None }, false), 40, "c2");
     insert(with_card(run(&ada, RunKind::Manual, RunState::Succeeded), choices(), true), 45, "c3");
@@ -334,7 +334,7 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
         c.answer = Some(CardAnswer { at: Utc::now() - chrono::Duration::minutes(mins), how, text: "Chose: Book.".into(), held });
         c
     };
-    let choices = || CardAsk::Choices { choices: vec!["Book".into()], recommended: 0 };
+    let choices = || CardAsk::Choices { choices: vec!["Book".into()], recommended: 0, details: vec![] };
     // This build first opened the office 25 minutes ago.
     db.set_meta("typed_answers_since", &(Utc::now() - chrono::Duration::minutes(25))).unwrap();
     let mut r = run(&ada, RunKind::Manual, RunState::Succeeded);
@@ -575,7 +575,7 @@ fn open_cards_are_found_by_chore_and_by_schedule() {
     let ada = employee("Ada", None);
     db.save_employee(&ada).unwrap();
     let chrome = || CardAsk::Chore { subject: "chrome".into(), url: None };
-    let choices = || CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0 };
+    let choices = || CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] };
     let insert = |r: Run| {
         assert!(db.insert_run(&r, &r.id).unwrap());
         r
@@ -597,7 +597,7 @@ fn open_cards_are_found_by_chore_and_by_schedule() {
         insert(with_card(r, ask, answered))
     };
     let older = scheduled("s1", 30, choices(), false);
-    let items = CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft".into(), about: None, recommended: true, file: None }] };
+    let items = CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft".into(), about: None, recommended: true, file: None, when: None }] };
     let older_items = scheduled("s1", 20, items, false);
     scheduled("s1", 15, choices(), true);
     // Put off with Later, it still waits on you.
@@ -623,7 +623,7 @@ fn cards_said_later_to_parked_and_withdrawn_are_found() {
     db.save_employee(&bo).unwrap();
     let now = Utc::now();
     let insert = |e: &Employee, state: RunState, mins: i64, f: &dyn Fn(&mut Card)| {
-        let mut r = with_card(run(e, RunKind::Manual, state), CardAsk::Choices { choices: vec!["Go".into()], recommended: 0 }, true);
+        let mut r = with_card(run(e, RunKind::Manual, state), CardAsk::Choices { choices: vec!["Go".into()], recommended: 0, details: vec![] }, true);
         r.created_at = now - chrono::Duration::minutes(mins);
         f(&mut r.cards[0]);
         assert!(db.insert_run(&r, &r.id).unwrap());
@@ -921,7 +921,7 @@ fn usage_counts_what_runs_did_and_cost() {
     insert(&ada, sweep("s1", "Sweep", true, false, at(30)), RunState::Succeeded, 30, Some(5.0), &|_| {});
     insert(&ada, sweep("s1", "Sweep", true, false, at(0)), RunState::Queued, 0, None, &|_| {});
     insert(&ada, RunKind::Manual, RunState::Succeeded, 5, Some(1.0), &|r| {
-        let ask = || CardAsk::Choices { choices: vec!["Go".into()], recommended: 0 };
+        let ask = || CardAsk::Choices { choices: vec!["Go".into()], recommended: 0, details: vec![] };
         r.cards = vec![Card::new("Post it?", None, Some("ask:post".into()), ask()), Card::new("Boost it?", None, Some("ask:boost".into()), ask())];
     });
     insert(&ada, sweep("r1", "Weekly review", false, true, at(6)), RunState::Succeeded, 6, Some(0.4), &|_| {});
@@ -971,7 +971,7 @@ fn search_finds_runs_by_their_words_newest_first() {
     let asked = insert(&ada, 90, &|r| r.prompt = "Send the Quarterly Invoice to Acme.".into());
     let reported = insert(&bo, 30, &|r| r.summary = Some("Done.\n\nThe INVOICE is paid.".into()));
     let carded = insert(&ada, 2, &|r| {
-        r.cards = vec![Card::new("Chase the invoice with Acme?", None, Some("ask:chase".into()), CardAsk::Choices { choices: vec!["Chase".into()], recommended: 0 })];
+        r.cards = vec![Card::new("Chase the invoice with Acme?", None, Some("ask:chase".into()), CardAsk::Choices { choices: vec!["Chase".into()], recommended: 0, details: vec![] })];
     });
     insert(&ada, 1, &|r| r.summary = Some("Nothing new in the inbox.".into()));
     insert(&cy, 1, &|r| r.prompt = "Find the invoice.".into());
@@ -1170,7 +1170,7 @@ fn team_stats_lists_each_card_that_asked_you_and_whether_you_answered() {
     ];
     assert!(db.insert_run(&r, &r.id).unwrap());
     let mut working = run(&ada, RunKind::Manual, RunState::Running);
-    working.cards = vec![Card::new("Which one?", None, None, CardAsk::Choices { choices: vec!["A".into()], recommended: 0 })];
+    working.cards = vec![Card::new("Which one?", None, None, CardAsk::Choices { choices: vec!["A".into()], recommended: 0, details: vec![] })];
     assert!(db.insert_run(&working, &working.id).unwrap());
 
     let s = db.team_stats().unwrap();

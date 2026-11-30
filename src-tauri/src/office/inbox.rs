@@ -844,7 +844,7 @@ mod tests {
         r.state = RunState::Succeeded;
         r.ended_at = Some(now());
         r.needs_you = vec!["Boost the post?".into()];
-        r.cards = vec![Card::new("Boost the post?", None, Some("ask:boost".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0 })];
+        r.cards = vec![Card::new("Boost the post?", None, Some("ask:boost".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] })];
         r
     }
 
@@ -1186,7 +1186,7 @@ mod tests {
     /// A card on `run` with no answer yet.
     fn with_card(mut run: Run, message: &str) -> Run {
         run.needs_you = vec![message.into()];
-        run.cards = vec![Card::new(message, None, None, CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0 })];
+        run.cards = vec![Card::new(message, None, None, CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] })];
         run
     }
 
@@ -1579,7 +1579,7 @@ mod tests {
             r.state = RunState::Succeeded;
             r.ended_at = Some(now());
             r.needs_you = vec![message.into()];
-            r.cards = vec![Card::new(message, Some("Top page.".into()), Some(key.into()), CardAsk::Choices { choices: vec!["Merge".into(), "Not now".into()], recommended: 0 })];
+            r.cards = vec![Card::new(message, Some("Top page.".into()), Some(key.into()), CardAsk::Choices { choices: vec!["Merge".into(), "Not now".into()], recommended: 0, details: vec![] })];
             r
         };
         let (a, b, c) = (ask(&ada, "Merge PR #12?", "ask:pr:12"), ask(&bo, "Can #12 go live?", "ask:pr:12"), ask(&bo, "Merge PR #13?", "ask:pr:13"));
@@ -1615,7 +1615,7 @@ mod tests {
     fn two_cards(e: &Employee) -> Run {
         let mut r = carded(e);
         r.needs_you.push("Post the recap?".into());
-        r.cards.push(Card::new("Post the recap?", None, Some("ask:recap".into()), CardAsk::Choices { choices: vec!["Post".into(), "Not now".into()], recommended: 0 }));
+        r.cards.push(Card::new("Post the recap?", None, Some("ask:recap".into()), CardAsk::Choices { choices: vec!["Post".into(), "Not now".into()], recommended: 0, details: vec![] }));
         r
     }
 
@@ -1726,7 +1726,7 @@ mod tests {
         let e = employee_named("Cy");
         let mut report = two_cards(&e);
         report.needs_you.push("Pause the ads?".into());
-        report.cards.push(Card::new("Pause the ads?", None, Some("ask:ads".into()), CardAsk::Choices { choices: vec!["Pause".into(), "Keep".into()], recommended: 0 }));
+        report.cards.push(Card::new("Pause the ads?", None, Some("ask:ads".into()), CardAsk::Choices { choices: vec!["Pause".into(), "Keep".into()], recommended: 0, details: vec![] }));
         report.cards.push(Card::new("The sale is live.", None, Some("ask:sale".into()), CardAsk::News));
         let mut one = carded(&e);
         one.cards[0].key = None;
@@ -2005,7 +2005,7 @@ mod tests {
             r.state = RunState::Succeeded;
             r.ended_at = Some(now());
             r.needs_you = vec!["What about PR #12?".into()];
-            r.cards = vec![Card::new("What about PR #12?", None, Some("ask:pr:12".into()), CardAsk::Choices { choices: choices.iter().map(|c| c.to_string()).collect(), recommended: 0 })];
+            r.cards = vec![Card::new("What about PR #12?", None, Some("ask:pr:12".into()), CardAsk::Choices { choices: choices.iter().map(|c| c.to_string()).collect(), recommended: 0, details: vec![] })];
             r
         };
         let (merge, also, hold) = (ask(&ada, &["Merge"]), ask(&bo, &["Hold it", "merge"]), ask(&bo, &["Hold it"]));

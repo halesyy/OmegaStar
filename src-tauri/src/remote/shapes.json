@@ -239,6 +239,7 @@
                 "choices": [
                   "string"
                 ],
+                "details": [],
                 "recommended": "number",
                 "type": "string"
               },
@@ -550,6 +551,7 @@
             "choices": [
               "string"
             ],
+            "details": [],
             "recommended": "number",
             "type": "string"
           },

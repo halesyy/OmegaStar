@@ -356,7 +356,7 @@ mod tests {
     fn the_opening_note_quotes_what_pat_approved_and_answered() {
         let now = chrono::Utc::now();
         let answered = |message: &str, how: AnswerHow, text: &str, mins: i64| {
-            let mut c = Card::new(message, None, Some("ask:room".into()), CardAsk::Choices { choices: vec!["Book".into()], recommended: 0 });
+            let mut c = Card::new(message, None, Some("ask:room".into()), CardAsk::Choices { choices: vec!["Book".into()], recommended: 0, details: vec![] });
             c.answer = Some(CardAnswer { at: now - chrono::Duration::minutes(mins), how, text: text.into(), held: false });
             c
         };
@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn the_opening_note_brings_news_held_reports_and_replaced_cards() {
         let now = chrono::Utc::now();
-        let mut card = Card::new("Book the bigger room?", None, Some("ask:room".into()), CardAsk::Choices { choices: vec!["Book".into()], recommended: 0 });
+        let mut card = Card::new("Book the bigger room?", None, Some("ask:room".into()), CardAsk::Choices { choices: vec!["Book".into()], recommended: 0, details: vec![] });
         card.answer = Some(CardAnswer { at: now, how: AnswerHow::Replaced, text: String::new(), held: false });
         let o = Opening {
             now,
