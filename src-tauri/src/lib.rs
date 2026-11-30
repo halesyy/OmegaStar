@@ -388,7 +388,12 @@ pub fn run() {
         .register_uri_scheme_protocol("omega-visual", |ctx, req| visual_page(ctx.app_handle(), &req))
         .register_asynchronous_uri_scheme_protocol("omega-media", |ctx, req, responder| {
             let app = ctx.app_handle().clone();
-            tauri::async_runtime::spawn_blocking(move || responder.respond(card_media(&app, &req)));
+            tauri::async_runtime::spawn_blocking(move || {
+                let res = card_media(&app, &req);
+                // WebKit stops a part the player no longer wants on the main thread, so the answer goes there too:
+                // answered from here, a stop between wry's check and the answer throws, and panic=abort quits the app.
+                let _ = app.run_on_main_thread(move || responder.respond(res));
+            });
         })
         .setup(move |app| {
             let data_dir = office::default_data_dir();
