@@ -21,11 +21,13 @@ const MAX_CHOICES: usize = 4;
 /// The buttons every decision card has already, so never one of its choices.
 const BUILT_IN: [&str; 3] = ["later", "not now", "no"];
 const CHOICE_CHARS: usize = 40;
+const DETAIL_CHARS: usize = 140;
 const MAX_ITEMS: usize = 10;
 const ITEM_ID_CHARS: usize = 20;
 /// An item's text in full, never clipped: what you tick is what goes out.
 const ITEM_CHARS: usize = 2000;
 const ABOUT_CHARS: usize = 200;
+const WHEN_CHARS: usize = 24;
 const VERB_CHARS: usize = 20;
 const NOTE_CHARS: usize = 300;
 const DEFAULT_VERB: &str = "Approve";
@@ -296,7 +298,11 @@ fn task_ask(raw: &Value) -> Result<CardAsk> {
     if n > STEPS_CHARS {
         return Err(AppError::invalid(format!("A task's steps are at most {STEPS_CHARS} characters (yours have {n}). Put the rest in a file.")));
     }
-    Ok(CardAsk::Task { steps: steps.to_string(), url: field("url").map(web_link).transpose()? })
+    let after = field("after");
+    if after.is_some_and(|a| a.chars().count() > ITEM_ID_CHARS) {
+        return Err(AppError::invalid(format!("A task's after is the id of the item it belongs under, 1 to {ITEM_ID_CHARS} characters.")));
+    }
+    Ok(CardAsk::Task { steps: steps.to_string(), url: field("url").map(web_link).transpose()?, after: after.map(String::from) })
 }
 
 fn choices_ask(raw: &[Value]) -> Result<CardAsk> {
@@ -304,6 +310,7 @@ fn choices_ask(raw: &[Value]) -> Result<CardAsk> {
         return Err(AppError::invalid(format!("Give 1 to {MAX_CHOICES} choices.")));
     }
     let mut choices: Vec<String> = vec![];
+    let mut details: Vec<Option<String>> = vec![];
     let mut recommended = vec![];
     for (i, c) in raw.iter().enumerate() {
         let label = c.get("label").and_then(Value::as_str).map(str::trim).unwrap_or("");
@@ -319,11 +326,19 @@ fn choices_ask(raw: &[Value]) -> Result<CardAsk> {
         if c.get("recommended").and_then(Value::as_bool) == Some(true) {
             recommended.push(i);
         }
+        let detail = Some(one_line(c.get("detail").and_then(Value::as_str).unwrap_or(""))).filter(|d| !d.is_empty());
+        if let Some(n) = detail.as_ref().map(|d| d.chars().count()).filter(|n| *n > DETAIL_CHARS) {
+            return Err(AppError::invalid(format!("Choice '{label}': detail is one line of at most {DETAIL_CHARS} characters (it has {n}).")));
+        }
         choices.push(label.to_string());
+        details.push(detail);
+    }
+    if details.iter().all(Option::is_none) {
+        details.clear();
     }
     match recommended[..] {
-        [i] => Ok(CardAsk::Choices { choices, recommended: i }),
-        [] if choices.len() == 1 => Ok(CardAsk::Choices { choices, recommended: 0 }),
+        [i] => Ok(CardAsk::Choices { choices, recommended: i, details }),
+        [] if choices.len() == 1 => Ok(CardAsk::Choices { choices, recommended: 0, details }),
         _ => Err(AppError::invalid("Mark exactly one choice with recommended: true: the one you recommend.")),
     }
 }
@@ -360,12 +375,16 @@ fn items_ask(raw: &[Value], verb: Option<&str>) -> Result<CardAsk> {
         if let Some(n) = about.as_ref().map(|a| a.chars().count()).filter(|n| *n > ABOUT_CHARS) {
             return Err(AppError::invalid(format!("Item '{id}': about is one line of at most {ABOUT_CHARS} characters (it has {n}).")));
         }
+        let when = Some(one_line(field("when"))).filter(|w| !w.is_empty());
+        if let Some(n) = when.as_ref().map(|w| w.chars().count()).filter(|n| *n > WHEN_CHARS) {
+            return Err(AppError::invalid(format!("Item '{id}': when is a short time of at most {WHEN_CHARS} characters (it has {n}), e.g. 'Mon 7 Dec, 2 am'.")));
+        }
         let recommended = i.get("recommended").and_then(Value::as_bool).unwrap_or(false);
         let file = Some(field("file")).filter(|f| !f.is_empty());
         if file.is_some_and(|f| file_kind(f).is_none()) {
             return Err(AppError::invalid(format!("Item '{id}': file must be {KINDS_SAID}, so it shows in the item.")));
         }
-        items.push(CardItem { id: id.to_string(), text: text.to_string(), about, recommended, file: file.map(String::from) });
+        items.push(CardItem { id: id.to_string(), text: text.to_string(), about, when, recommended, file: file.map(String::from) });
     }
     Ok(CardAsk::Items { verb: verb.to_string(), items })
 }
@@ -424,7 +443,7 @@ pub fn company_line_card(section: &str, line: &str, why: &str) -> Result<Card> {
     }
     let slug = section.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
     let key = format!("company:{slug}:{}", short_hash(&line));
-    let mut card = Card::new(ADD_LINE, Some(why), Some(key), CardAsk::Choices { choices: vec!["Add it".into()], recommended: 0 });
+    let mut card = Card::new(ADD_LINE, Some(why), Some(key), CardAsk::Choices { choices: vec!["Add it".into()], recommended: 0, details: vec![] });
     card.proposal = Some(Proposal::CompanyLine { section, line });
     Ok(card)
 }
@@ -442,7 +461,7 @@ pub fn loose_ends_card(name: &str, run_id: &str, helpers: Vec<String>) -> Card {
         &format!("{name}'s helpers were cut off. Resume what's left?"),
         Some(format!("Resume has {name} finish only that work, checking first what is already done.")),
         Some(format!("loose-ends:{run_id}")),
-        CardAsk::Choices { choices: vec!["Resume what's left".into()], recommended: 0 },
+        CardAsk::Choices { choices: vec!["Resume what's left".into()], recommended: 0, details: vec![] },
     );
     card.brief = vec![
         BriefRow { label: "Cut off".into(), text: cut_off, shows: None },
@@ -639,8 +658,8 @@ mod tests {
     #[test]
     fn choices_need_one_to_four_distinct_labels_and_one_recommendation() {
         let ok = ask_of(json!({ "choices": [{ "label": " Try it for a day " }, { "label": "Try it for a week", "recommended": true }] }));
-        assert_eq!(ok, CardAsk::Choices { choices: vec!["Try it for a day".into(), "Try it for a week".into()], recommended: 1 });
-        assert_eq!(ask_of(json!({ "choices": [{ "label": "Merge" }] })), CardAsk::Choices { choices: vec!["Merge".into()], recommended: 0 }, "one choice is the one recommended");
+        assert_eq!(ok, CardAsk::Choices { choices: vec!["Try it for a day".into(), "Try it for a week".into()], recommended: 1, details: vec![] });
+        assert_eq!(ask_of(json!({ "choices": [{ "label": "Merge" }] })), CardAsk::Choices { choices: vec!["Merge".into()], recommended: 0, details: vec![] }, "one choice is the one recommended");
         let five: Vec<Value> = (0..5).map(|i| json!({ "label": format!("Option {i}"), "recommended": i == 0 })).collect();
         assert_eq!(err(json!({ "choices": five })), "Give 1 to 4 choices.");
         assert_eq!(err(json!({ "choices": [{ "label": "Yes" }, { "label": "Soon" }] })), "Mark exactly one choice with recommended: true: the one you recommend.");
@@ -660,7 +679,7 @@ mod tests {
         let about = " 1 star, 3 May:\n\"Too slow.\" ";
         let CardAsk::Items { verb, items } = ask_of(json!({ "items": [{ "id": " d1 ", "text": "Reply to the launch post", "about": about, "recommended": true }, { "id": "d2", "text": long, "about": " " }], "itemVerb": " Post " })) else { panic!("items") };
         assert_eq!(verb, "Post");
-        assert_eq!(items[0], CardItem { id: "d1".into(), text: "Reply to the launch post".into(), about: Some("1 star, 3 May: \"Too slow.\"".into()), recommended: true, file: None });
+        assert_eq!(items[0], CardItem { id: "d1".into(), text: "Reply to the launch post".into(), about: Some("1 star, 3 May: \"Too slow.\"".into()), recommended: true, file: None, when: None });
         assert!(!items[1].recommended && items[1].text.chars().count() == 2000, "never clipped");
         assert_eq!(items[1].about, None, "a blank about counts as left out");
         assert!(err(json!({ "items": [{ "id": "d1", "text": "y".repeat(2001) }] })).starts_with("Item 'd1': text is at most 2000 characters (it has 2001)"));
@@ -673,6 +692,24 @@ mod tests {
         assert!(err(json!({ "items": [{ "id": "x".repeat(21), "text": "a" }] })).starts_with("Each item needs an id"));
         assert_eq!(err(json!({ "items": [{ "id": "d1", "text": " " }] })), "Item 'd1' needs its text.");
         assert!(err(json!({ "items": [{ "id": "d1", "text": "a" }], "itemVerb": "x".repeat(21) })).starts_with("itemVerb"));
+    }
+
+    #[test]
+    fn choices_items_and_tasks_can_say_more_in_one_line() {
+        let CardAsk::Choices { details, .. } = ask_of(json!({ "choices": [{ "label": "Book it", "recommended": true, "detail": " Holds the date.\nRefundable. " }, { "label": "Book next month" }] })) else { panic!("choices") };
+        assert_eq!(details, vec![Some("Holds the date. Refundable.".to_string()), None], "one per choice, by index");
+        let CardAsk::Choices { details, .. } = ask_of(json!({ "choices": [{ "label": "Book it", "recommended": true, "detail": " " }, { "label": "Wait" }] })) else { panic!("choices") };
+        assert!(details.is_empty(), "no detail on any choice is no details");
+        let e = err(json!({ "choices": [{ "label": "Book it", "recommended": true, "detail": "y".repeat(141) }] }));
+        assert_eq!(e, "Choice 'Book it': detail is one line of at most 140 characters (it has 141).");
+        let CardAsk::Items { items, .. } = ask_of(json!({ "items": [{ "id": "blog", "text": "Post it.", "when": " Mon 7 Dec,\n2 am " }, { "id": "forum", "text": "Post it." }] })) else { panic!("items") };
+        assert_eq!((items[0].when.as_deref(), items[1].when.as_deref()), (Some("Mon 7 Dec, 2 am"), None));
+        let e = err(json!({ "items": [{ "id": "blog", "text": "Post it.", "when": "y".repeat(25) }] }));
+        assert!(e.starts_with("Item 'blog': when is a short time of at most 24 characters (it has 25)"), "{e}");
+        let task = ask_of(json!({ "task": { "steps": "Sign up to the forum.", "after": " forum " } }));
+        assert_eq!(task, CardAsk::Task { steps: "Sign up to the forum.".into(), url: None, after: Some("forum".into()) });
+        assert!(err(json!({ "task": { "steps": "Sign up.", "after": "x".repeat(21) } })).starts_with("A task's after is the id of the item"));
+        assert_eq!(ask_of(json!({ "task": { "steps": "Sign up.", "after": " " } })), CardAsk::Task { steps: "Sign up.".into(), url: None, after: None }, "a blank after counts as left out");
     }
 
     #[test]
@@ -698,9 +735,9 @@ mod tests {
     fn a_card_is_a_task_a_question_or_news_too() {
         assert_eq!(
             ask_of(json!({ "task": { "steps": " Open the bank's site.\nApprove the new payee. ", "url": "https://bank.example.com/payees" } })),
-            CardAsk::Task { steps: "Open the bank's site.\nApprove the new payee.".into(), url: Some("https://bank.example.com/payees".into()) }
+            CardAsk::Task { steps: "Open the bank's site.\nApprove the new payee.".into(), url: Some("https://bank.example.com/payees".into()), after: None }
         );
-        assert_eq!(ask_of(json!({ "task": { "steps": "Sign the form." } })), CardAsk::Task { steps: "Sign the form.".into(), url: None });
+        assert_eq!(ask_of(json!({ "task": { "steps": "Sign the form." } })), CardAsk::Task { steps: "Sign the form.".into(), url: None, after: None });
         assert!(err(json!({ "task": { "url": "https://example.com" } })).starts_with("task is {steps, url}"));
         assert!(err(json!({ "task": "Sign the form." })).starts_with("task is {steps, url}"));
         assert!(err(json!({ "task": { "steps": "y".repeat(1001) } })).starts_with("A task's steps are at most 1000 characters (yours have 1001)"));
@@ -846,7 +883,7 @@ mod tests {
     }
 
     fn items() -> CardAsk {
-        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None };
+        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None, when: None };
         CardAsk::Items { verb: "Post".into(), items: vec![item("d1"), item("d2"), item("d3"), item("d4")] }
     }
 
@@ -856,7 +893,7 @@ mod tests {
 
     #[test]
     fn answers_are_fixed_text() {
-        let choices = CardAsk::Choices { choices: vec!["Try it".into(), "Try it for a week".into()], recommended: 0 };
+        let choices = CardAsk::Choices { choices: vec!["Try it".into(), "Try it for a week".into()], recommended: 0, details: vec![] };
         assert_eq!(answer_text(&choices, &CardReply::Choice { index: 0 }, "Pat").unwrap().as_deref(), Some("Chose: Try it."));
         assert_eq!(answer_text(&choices, &CardReply::Choice { index: 2 }, "Pat").unwrap_err().message, "That answer does not fit this card.");
         for ask in [&choices, &items()] {
@@ -884,7 +921,7 @@ mod tests {
         assert!(answer_text(&acme, &CardReply::Reject, "Pat").is_err(), "a chore is done or not now");
         assert!(answer_text(&acme, &CardReply::Choice { index: 0 }, "Pat").is_err());
 
-        let task = CardAsk::Task { steps: "Sign the form.".into(), url: None };
+        let task = CardAsk::Task { steps: "Sign the form.".into(), url: None, after: None };
         assert_eq!(answer_text(&task, &CardReply::Done, "Pat").unwrap().as_deref(), Some("Pat did it."));
         assert_eq!(answer_text(&task, &CardReply::Cant, "Pat").unwrap().as_deref(), Some("Pat can't do this. Find another way, or say exactly what you need from them."));
         assert!(answer_text(&task, &CardReply::Reject, "Pat").is_err(), "Can't is a task's no");
@@ -905,7 +942,7 @@ mod tests {
     fn later_brings_a_card_back_once_then_parks_it() {
         let at: Ts = "2026-10-30T02:00:00Z".parse().unwrap();
         let until = at + chrono::Duration::days(3);
-        let mut c = Card::new("Book the venue?", None, Some("ask:venue".into()), CardAsk::Choices { choices: vec!["Book it".into()], recommended: 0 });
+        let mut c = Card::new("Book the venue?", None, Some("ask:venue".into()), CardAsk::Choices { choices: vec!["Book it".into()], recommended: 0, details: vec![] });
         answer(&mut c, &CardReply::Later { until }, "Pat", at).unwrap();
         let a = c.answer.clone().unwrap();
         assert_eq!((a.how, a.text.as_str(), c.back_at, c.parked), (AnswerHow::Dismissed, later_text("Pat", until).as_str(), Some(until), false));
@@ -954,9 +991,9 @@ mod tests {
 
     #[test]
     fn a_choice_reaches_only_cards_offering_it() {
-        let ours = CardAsk::Choices { choices: vec!["Merge".into(), "Merge after the fix".into()], recommended: 0 };
-        let theirs = CardAsk::Choices { choices: vec!["Hold it".into(), "merge".into()], recommended: 0 };
-        let other = CardAsk::Choices { choices: vec!["Hold it".into()], recommended: 0 };
+        let ours = CardAsk::Choices { choices: vec!["Merge".into(), "Merge after the fix".into()], recommended: 0, details: vec![] };
+        let theirs = CardAsk::Choices { choices: vec!["Hold it".into(), "merge".into()], recommended: 0, details: vec![] };
+        let other = CardAsk::Choices { choices: vec!["Hold it".into()], recommended: 0, details: vec![] };
         assert_eq!(same_reply(&ours, &CardReply::Choice { index: 0 }, &theirs), Some(CardReply::Choice { index: 1 }), "the same label, whatever its case");
         assert_eq!(same_reply(&ours, &CardReply::Choice { index: 0 }, &other), None);
         assert_eq!(same_reply(&ours, &CardReply::Choice { index: 1 }, &CardAsk::Question), None);
@@ -965,7 +1002,7 @@ mod tests {
 
     #[test]
     fn a_list_grows_by_id_and_the_newer_text_wins() {
-        let item = |id: &str, text: &str| CardItem { id: id.into(), text: text.into(), about: None, recommended: false, file: None };
+        let item = |id: &str, text: &str| CardItem { id: id.into(), text: text.into(), about: None, recommended: false, file: None, when: None };
         let grown = grow([vec![item("pr:1", "Old one"), item("pr:2", "Two")], vec![item("pr:1", "New one"), item("pr:3", "Three")]]).unwrap();
         assert_eq!(grown, vec![item("pr:1", "New one"), item("pr:2", "Two"), item("pr:3", "Three")]);
         let many: Vec<CardItem> = (0..8).map(|i| item(&format!("a{i}"), "x")).collect();
@@ -976,7 +1013,7 @@ mod tests {
     #[test]
     fn a_card_about_something_written_without_it_wants_it_attached() {
         let card = |message: &str, ask: CardAsk| Card::new(message, None, Some("ask:x".into()), ask);
-        let go = || CardAsk::Choices { choices: vec!["Go".into()], recommended: 0 };
+        let go = || CardAsk::Choices { choices: vec!["Go".into()], recommended: 0, details: vec![] };
         assert!(wants_attachment(&card("Merge PR #12?", go())));
         assert!(wants_attachment(&card("Send the supplier email?", go())));
         let mut why = card("Go ahead?", go());
@@ -996,7 +1033,7 @@ mod tests {
         let mut compared = card("Which video goes out?", go());
         compared.files = vec![LabelledFile { label: "A".into(), path: "/w/a.mp4".into() }, LabelledFile { label: "B".into(), path: "/w/b.mp4".into() }];
         assert!(!wants_attachment(&compared));
-        let clip = CardItem { id: "c1".into(), text: "Post it.".into(), about: None, recommended: false, file: Some("/w/c1.mp4".into()) };
+        let clip = CardItem { id: "c1".into(), text: "Post it.".into(), about: None, recommended: false, file: Some("/w/c1.mp4".into()), when: None };
         assert!(!wants_attachment(&card("Post these clips?", CardAsk::Items { verb: "Post".into(), items: vec![clip] })), "each item carries its own");
     }
 
@@ -1005,7 +1042,7 @@ mod tests {
         let c = company_line_card(" ## Who to ask ", "- Bo signs off refunds over 100.", "Three of us asked this week.").unwrap();
         assert_eq!(c.message, ADD_LINE);
         assert_eq!(c.why.as_deref(), Some("Three of us asked this week."));
-        assert_eq!(c.ask, CardAsk::Choices { choices: vec!["Add it".into()], recommended: 0 });
+        assert_eq!(c.ask, CardAsk::Choices { choices: vec!["Add it".into()], recommended: 0, details: vec![] });
         assert_eq!(c.proposal, Some(Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds over 100.".into() }));
         let key = c.key.clone().unwrap();
         assert!(key.starts_with("company:who-to-ask:") && key.len() == "company:who-to-ask:".len() + 8, "{key}");

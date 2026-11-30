@@ -856,7 +856,7 @@ mod tests {
         let mut carded = finished(&ada, sweep(50), 50);
         carded.needs_you = vec!["Boost the post?".into()];
         carded.cost_usd = Some(1.234);
-        carded.cards = vec![Card::new("Boost the post?", None, Some("ask:boost".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0 })];
+        carded.cards = vec![Card::new("Boost the post?", None, Some("ask:boost".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] })];
         assert!(db.insert_run(&carded, &carded.id).unwrap());
         let report = RunKind::Scheduled { schedule_id: "s2".into(), slot: t - chrono::Duration::hours(20), label: "Daily report".into(), quiet: false, model: None, effort: None, review: false };
         let daily = finished(&ada, report, 20);
@@ -1343,7 +1343,7 @@ mod tests {
         r.state = RunState::Succeeded;
         r.ended_at = Some(now());
         r.archived_at = Some(now());
-        let mut card = Card::new("Book the hall?", None, Some("ask:hall".into()), CardAsk::Choices { choices: vec!["Book it".into()], recommended: 0 });
+        let mut card = Card::new("Book the hall?", None, Some("ask:hall".into()), CardAsk::Choices { choices: vec!["Book it".into()], recommended: 0, details: vec![] });
         card.answer = Some(CardAnswer { at: now(), how: AnswerHow::Dismissed, text: "Not now.".into(), held: false });
         card.back_at = Some(until);
         r.cards = vec![card];

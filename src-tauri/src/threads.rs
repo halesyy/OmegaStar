@@ -551,7 +551,7 @@ mod tests {
         r.summary = Some("Done.".into());
         let t = |r: &Run| Thread::new(r.clone(), vec![]);
         assert!(!asks_you(&t(&r)), "a plain report asks nothing");
-        let mut card = Card::new("Merge it?", None, Some("ask:pr:1".into()), CardAsk::Choices { choices: vec!["Merge".into(), "Not now".into()], recommended: 0 });
+        let mut card = Card::new("Merge it?", None, Some("ask:pr:1".into()), CardAsk::Choices { choices: vec!["Merge".into(), "Not now".into()], recommended: 0, details: vec![] });
         r.needs_you = vec!["Merge it?".into()];
         r.cards = vec![card.clone()];
         assert!(asks_you(&t(&r)));

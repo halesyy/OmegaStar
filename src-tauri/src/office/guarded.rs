@@ -104,7 +104,7 @@ impl Office {
             (a, r) => Some(format!("Adds \"{a}\", removes \"{r}\"")),
         };
         let why = why.map(|w| claude::clip(&w, cards::WHY_CHARS));
-        let mut card = Card::new(&message, why, Some(key), CardAsk::Choices { choices: vec!["Use it".into()], recommended: 0 });
+        let mut card = Card::new(&message, why, Some(key), CardAsk::Choices { choices: vec!["Use it".into()], recommended: 0, details: vec![] });
         card.file = Some(fs::canonicalize(&path)?.to_string_lossy().into_owned());
         card.proposal = Some(proposal);
         self.ask_card(&run.id, e, card, false)?;

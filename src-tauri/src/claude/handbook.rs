@@ -205,7 +205,7 @@ card) or the form filled in as text, never directions for finding or filling it 
 (Before, After), a list item's own `file` inside the item, `link` for a pull request, a page or a form on the web, and up to three `images`.\n\
   - `brief`, on every card that asks for a decision, an approval, an answer or a task: 2 to 5 labelled rows that hold every \
 fact needed to decide, each said once, e.g. The problem, The fix, If you merge, Checked. A row's `shows` places the `images` \
-or `link` in the row it belongs to, and a `file` always leads the card, above its question. Your report is not shown beside a card with a brief, so nothing they need may live \
+or `link` in the row it belongs to, and a `file` always leads the card, above its question. Your report is not shown beside a card, so nothing they need may live \
 only in the report. Keep each row to a few plain lines. \
 A card that recommends spending money, contacting customers, or changing accounts or access has a row labelled `Based on`: \
 the sources, the range or period they cover, and any assumptions or guesses, flagged as such.\n\

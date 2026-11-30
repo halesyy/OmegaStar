@@ -369,7 +369,7 @@ mod tests {
 
     /// `r` with a card nobody has answered.
     fn asking(mut r: Run) -> Run {
-        let card = Card::new("Add to the company page?", None, Some("company:tools".into()), CardAsk::Choices { choices: vec!["Add it".into()], recommended: 0 });
+        let card = Card::new("Add to the company page?", None, Some("company:tools".into()), CardAsk::Choices { choices: vec!["Add it".into()], recommended: 0, details: vec![] });
         r.needs_you.push(card.message.clone());
         r.cards = vec![card];
         r

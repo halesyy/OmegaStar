@@ -85,7 +85,7 @@ impl Fixture {
         db.save_person(&person()).unwrap();
 
         let mut carded = finished(&ada, RunKind::Manual, "Check the supplier site.", RunState::Succeeded);
-        let mut card = Card::new("Order the spare parts?", Some("The pump is wearing out.".into()), None, CardAsk::Choices { choices: vec!["Not now".into(), "Order".into()], recommended: 1 });
+        let mut card = Card::new("Order the spare parts?", Some("The pump is wearing out.".into()), None, CardAsk::Choices { choices: vec!["Not now".into(), "Order".into()], recommended: 1, details: vec![] });
         card.file = Some(dir.join("order.md").display().to_string());
         card.images = vec![dir.join("parts.png").display().to_string()];
         card.brief = vec![BriefRow { label: "The part".into(), text: "A new seal kit.".into(), shows: Some(Shows::Images) }];

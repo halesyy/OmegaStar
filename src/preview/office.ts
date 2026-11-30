@@ -395,7 +395,10 @@ export function fullOffice(): World {
   const pgSummary = "Backups ran and restored cleanly on the test server (3.1 GB, 4 minutes).\n\nOne thing for you: staging still runs Postgres 14, which stops getting security fixes next week. Production is already on 16.";
   add(mk("pg-1", "otto", sched(S.backups, lastAt(2, 30)), S.backups.instruction, {
     end: lastAt(2, 41), mins: 11, summary: pgSummary,
-    cards: [card("Upgrade the staging database to Postgres 16 this weekend?", { type: "choices", choices: ["Upgrade Saturday night", "Wait until after the price change"], recommended: 0 }, {
+    cards: [card("Upgrade the staging database to Postgres 16 this weekend?", {
+      type: "choices", choices: ["Upgrade Saturday night", "Wait until after the price change"], recommended: 0,
+      details: ["Staging is down about 20 minutes while nobody books. Production isn't touched.", "Staging runs a week without security fixes."],
+    }, {
       why: "Postgres 14 stops getting security fixes next week. Staging would be down for about 20 minutes.", key: "ask:staging-db:upgrade",
       link: "https://code.fernbrook.app/fernbrook/infra/pulls/88",
       brief: [
@@ -459,12 +462,31 @@ export function fullOffice(): World {
     end: lastAt(1, 38), mins: 38, summary: flakySummary,
     cards: [card("Quarantine these flaky tests until I fix them?", {
       type: "items", verb: "Quarantine", items: [
-        { id: "t1", text: "booking/waitlist-promotes-next-in-line", about: "Fails when two people cancel within a second", recommended: true, file: null },
-        { id: "t2", text: "calendar/drag-across-midnight", about: "A time-zone edge case on the test machines", recommended: true, file: null },
-        { id: "t3", text: "payments/partial-refund", about: "Waits on a slow test card service", recommended: false, file: null },
-        { id: "t4", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", recommended: true, file: null },
+        { id: "t1", text: "booking/waitlist-promotes-next-in-line", about: "Fails when two people cancel within a second", when: null, recommended: true, file: null },
+        { id: "t2", text: "calendar/drag-across-midnight", about: "A time-zone edge case on the test machines", when: null, recommended: true, file: null },
+        { id: "t3", text: "payments/partial-refund", about: "Waits on a slow test card service", when: null, recommended: false, file: null },
+        { id: "t4", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", when: null, recommended: true, file: null },
       ],
     }, { why: "They fail about one run in five and hide real failures.", link: "https://ci.fernbrook.app/runs/2291" })],
+  }));
+  const posts = `${HOME}/Fernbrook/social/next-week`;
+  const waitlistPost = "Your 6 am class filled up? Join the waitlist and we'll text you the moment a spot opens.";
+  w.textFiles[`${posts}/waitlists.txt`] = waitlistPost;
+  w.textFiles[`${posts}/story.md`] = "# Studio story: Harbour Yoga\n\nHarbour Yoga runs 40 classes a week with two people on the desk.\n\n- Waitlists filled 31 spots in October\n- No-shows fell by a third after reminders moved to the day before\n\nPhoto: the front desk at 6 am, from their shared folder.";
+  add(mk("posts-1", "theo", { type: "manual" }, "Draft next week's posts for the Fernbrook accounts.", {
+    end: ago(25), mins: 17, summary: "Five posts for next week, one a day.",
+    cards: [
+      card("Schedule next week's posts?", {
+        type: "items", verb: "Schedule", items: [
+          { id: "Waitlists", when: "Mon 9:00 am", text: waitlistPost, about: "Join the waitlist and get a text when a spot opens", recommended: true, file: `${posts}/waitlists.txt` },
+          { id: "Moving a class", when: "Tue 12:30 pm", text: "Move a class and only the people booked hear about it. Nobody else gets an email.", about: "Only the people booked hear about it", recommended: true, file: null },
+          { id: "Studio story", when: "Wed 9:00 am", text: "Harbour Yoga runs 40 classes a week with two people on the desk. Here's how waitlists filled 31 spots for them in October.", about: "How one studio filled 31 spots with waitlists", recommended: true, file: `${posts}/story.md` },
+          { id: "Reminders", when: "Thu 5:00 pm", text: "Reminders now go out a day before class. Fewer no-shows, no extra work.", about: "Reminders a day before, fewer no-shows", recommended: true, file: null },
+          { id: "Pricing FAQ", when: "Fri 10:00 am", text: "Can I pay yearly? Yes. Ask us and we'll set it up.", about: "Yes, you can pay yearly", recommended: false, file: null },
+        ],
+      }, { key: "ask:posts:next-week", why: "One a day keeps the accounts growing. Pricing waits until the price change is out." }),
+      card("Send the studio photo for Wednesday's post", { type: "task", after: "Studio story", url: "https://drive.example.com/fernbrook/social", steps: "Drop the front-desk photo into the social folder." }),
+    ],
   }));
   add(mk("widget-1", "rafi", { type: "manual" }, "Check the booking widget on staging.", {
     state: "failed", end: ago(82), mins: 1, error: "Network error: couldn't reach staging.fernbrook.app (timed out after 30s)",
@@ -500,7 +522,7 @@ export function fullOffice(): World {
     "Publish it. And you can approve refunds under $50 yourself from now on.", { end: ago(40), mins: 3,
     summary: refundAnswer,
     skillChanges: [{ skill: "refunds", file: "SKILL.md", change: "modified" }],
-    cards: [card("Add this to the company page so everyone follows it?", { type: "choices", choices: ["Add it", "Keep it to support"], recommended: 0 }, {
+    cards: [card("Add this to the company page so everyone follows it?", { type: "choices", choices: ["Add it", "Keep it to support"], recommended: 0, details: [] }, {
       key: "ask:refund-rule", proposal: { type: "companyLine", section: "How things work here", line: "- Refunds under $50 are approved without asking. Anything bigger goes to Maren." },
     })],
   }), [
@@ -521,7 +543,7 @@ export function fullOffice(): World {
   add(mk("loose-1", "mae", { type: "manual" }, "Update the help centre for waitlists: the article, the FAQ and the links to them.", {
     end: ago(18), mins: 11, looseEnds: cutOff,
     summary: "The FAQ answers waitlists now, and the settings page links to it.\n\nClaude Code stopped 2 helpers that had not finished when the run ended: \"Rewrite the waitlist article\", \"Check the help-centre links\".",
-    cards: [card("Mae's helpers were cut off. Resume what's left?", { type: "choices", choices: ["Resume what's left"], recommended: 0 }, {
+    cards: [card("Mae's helpers were cut off. Resume what's left?", { type: "choices", choices: ["Resume what's left"], recommended: 0, details: [] }, {
       why: "Resume has Mae finish only that work, checking first what is already done.", key: "loose-ends:loose-1",
       proposal: { type: "resume", helpers: cutOff },
       brief: [
@@ -543,7 +565,7 @@ export function fullOffice(): World {
   add(mk("news-1", "theo", sched(S.news, lastDow(2, 10)), S.news.instruction, {
     end: lastDow(2, 10, 26), mins: 26, summary: newsSummary,
     cards: [
-      card("Lead with the waitlists or with the price change?", { type: "choices", choices: ["Waitlists first", "Price change first"], recommended: 0 }, {
+      card("Lead with the waitlists or with the price change?", { type: "choices", choices: ["Waitlists first", "Price change first"], recommended: 0, details: [] }, {
         why: "Leading with something new usually gets more clicks; the price change gets its own email in January.", key: "ask:newsletter:lead", file: draftPath,
         images: [`${HOME}/Fernbrook/marketing/hero-waitlist.png`, `${HOME}/Fernbrook/marketing/hero-reminders.png`],
         brief: [
@@ -552,7 +574,7 @@ export function fullOffice(): World {
           { label: "The price change", text: "It gets its own email in January, so it needs no more than a line here.", shows: null },
         ],
       }),
-      card("Send it Tuesday or Thursday morning?", { type: "choices", choices: ["Tuesday 7 am", "Thursday 7 am"], recommended: 1 }, {
+      card("Send it Tuesday or Thursday morning?", { type: "choices", choices: ["Tuesday 7 am", "Thursday 7 am"], recommended: 1, details: [] }, {
         why: "Thursday sends got 9% more opens over the last six issues.", key: "ask:newsletter:day",
         brief: [
           { label: "The numbers", text: "Thursday sends got 9% more opens over the last six issues.", shows: null },
@@ -568,11 +590,11 @@ export function fullOffice(): World {
   ]);
   add(mk("pp-1", "theo", { type: "manual" }, "Rework the pricing page for the new price.", {
     end: ago(185), mins: 12, summary: "The pricing page is ready on staging with the new price. One choice for you.",
-    cards: [card("Headline: \"Simple pricing for busy studios\" or \"One plan. Everything included.\"?", { type: "choices", choices: ["Simple pricing for busy studios", "One plan. Everything included."], recommended: 1 }, { key: "ask:pricing-page:headline" })],
+    cards: [card("Headline: \"Simple pricing for busy studios\" or \"One plan. Everything included.\"?", { type: "choices", choices: ["Simple pricing for busy studios", "One plan. Everything included."], recommended: 1, details: [] }, { key: "ask:pricing-page:headline" })],
   }));
   add(mk("pp-2", "theo", { type: "manual" }, "Write the pricing FAQ.", {
     end: ago(170), mins: 8, summary: "Eight questions, most of them from Mae's tickets.",
-    cards: [card("Keep \"Can I pay yearly?\" now that yearly is by request?", { type: "choices", choices: ["Keep it", "Take it out"], recommended: 0 }, { key: "ask:pricing-page:faq", why: "Two studios asked this week." })],
+    cards: [card("Keep \"Can I pay yearly?\" now that yearly is by request?", { type: "choices", choices: ["Keep it", "Take it out"], recommended: 0, details: [] }, { key: "ask:pricing-page:faq", why: "Two studios asked this week." })],
   }));
   add(mk("stats-1", "theo", { type: "manual" }, "Pull October's signup numbers for the board update.", {
     end: ago(410), mins: 2, summary: "I need you to sign in first; the analytics session ran out.",
@@ -580,7 +602,7 @@ export function fullOffice(): World {
   }));
   add(mk("referral-1", "theo", { type: "manual" }, "Ideas to grow signups without discounting.", {
     end: onDay(-9, 11, 10), mins: 9, summary: "Five ideas. The referral one needs your call.",
-    cards: [card("Try a free month for studios that bring another studio?", { type: "choices", choices: ["Try it for a month", "Wait until after March"], recommended: 0 }, { parked: true, timesBack: 1, backAt: onDay(-2, 9) })],
+    cards: [card("Try a free month for studios that bring another studio?", { type: "choices", choices: ["Try it for a month", "Wait until after March"], recommended: 0, details: [] }, { parked: true, timesBack: 1, backAt: onDay(-2, 9) })],
   }));
 
   // ---- Ines: three failures in a row, a task only you can do, a reply she's waiting on
@@ -592,7 +614,10 @@ export function fullOffice(): World {
   }
   add(mk("close-1", "ines", sched(S.close, onDay(-3, 9)), S.close.instruction, {
     end: onDay(-3, 9, 48), mins: 48, summary: "October is closed apart from one thing only you can do. Everything else is in the pack for Lena.",
-    cards: [card("Pay Lena's October invoice", { type: "task", steps: "Pay $1,180 to Fischbach & Partners from the business account, reference INV-2291. It's due on Friday.", url: null })],
+    cards: [card("Pay Lena's October invoice", {
+      type: "task", url: "https://bank.example.com/payments/new", after: null,
+      steps: "1. Sign in to the business account\n2. Pay $1,180 to Fischbach & Partners\n3. Use the reference INV-2291 so Lena can match it\n4. Tap I've done it here. It's due on Friday.",
+    }, { why: "It's the last thing holding up October's close." })],
   }));
   add(mk("nudge-1", "ines", { type: "nudge", requestId: "req-lena", personId: "lena" }, "Nudge Lena about the annual-plan question.", {
     end: ago(185), mins: 1, summary: "Sent Lena a short reminder on Teams.", omegaWrote: true,
@@ -620,7 +645,7 @@ export function fullOffice(): World {
   }));
   add(mk("board-1", "juniper", { type: "manual" }, "Draft the January board update.", {
     end: onDay(-1, 16, 20), mins: 14, summary: "The board update is drafted: one page, numbers first.",
-    cards: [card("Put the churn numbers in the update, or keep them for the meeting?", { type: "choices", choices: ["Put them in", "Keep them for the meeting"], recommended: 1 }, { why: "Churn rose in October for a reason we've fixed; it reads better with the story." })],
+    cards: [card("Put the churn numbers in the update, or keep them for the meeting?", { type: "choices", choices: ["Put them in", "Keep them for the meeting"], recommended: 1, details: [] }, { why: "Churn rose in October for a reason we've fixed; it reads better with the story." })],
   }));
   add(mk("monday-1", "juniper", sched(S.monday, lastDow(1, 8)), S.monday.instruction, {
     end: lastDow(1, 8, 9), mins: 9,
@@ -647,8 +672,8 @@ export function fullOffice(): World {
   w.runs = runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   // ---- where each thread is
-  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
-  w.inbox = ["pg-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "posts-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.inbox = ["pg-1", "posts-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
   w.related = { "recon-3": ["recon-2", "recon-1"], "review-juniper": ["review-otto", "review-rafi", "review-mae", "review-theo", "review-ines"] };
   w.archive = ["monday-1", "review-juniper", "certs-1", "welcome-1", "followup-1", "hired-ines"];
 
@@ -868,21 +893,21 @@ export function inboxMoreOffice(): World {
   // Theo's two cards about the launch, asked from two runs: listed together.
   addOpen(w, mk("launch-1", "theo", { type: "manual" }, "Plan the waitlist launch post.", {
     end: ago(35), mins: 8, summary: "The launch post is drafted. Two choices about the launch:",
-    cards: [card("Publish the launch post on Tuesday or Thursday?", { type: "choices", choices: ["Tuesday 3 March", "Thursday 5 March"], recommended: 0 }, { key: "ask:launch:day", why: "Tuesday gets the most opens; Thursday gives Kofi time for the screenshots." })],
+    cards: [card("Publish the launch post on Tuesday or Thursday?", { type: "choices", choices: ["Tuesday 3 March", "Thursday 5 March"], recommended: 0, details: [] }, { key: "ask:launch:day", why: "Tuesday gets the most opens; Thursday gives Kofi time for the screenshots." })],
   }));
   addOpen(w, mk("launch-2", "theo", { type: "manual" }, "Plan where the launch goes first.", {
     end: ago(33), mins: 4, summary: "One more launch choice:",
-    cards: [card("Send the launch email first, or post on the blog first?", { type: "choices", choices: ["Email first", "Blog post first"], recommended: 0 }, { key: "ask:launch:channel" })],
+    cards: [card("Send the launch email first, or post on the blog first?", { type: "choices", choices: ["Email first", "Blog post first"], recommended: 0, details: [] }, { key: "ask:launch:channel" })],
   }));
   // The question Mae asked (annual plans by bank transfer), asked again by Ines with choices of her own.
   addOpen(w, mk("annual-1", "ines", { type: "manual" }, "Work out how annual plans would be paid.", {
     end: ago(44), mins: 6, summary: "If studios pay a year up front, we need to choose how.",
-    cards: [card("Can Riverbend Pilates pay for a year by bank transfer?", { type: "choices", choices: ["Yes, by bank transfer", "Cards only, as now"], recommended: 1 }, { key: "ask:annual-bank-transfer", why: "Bank transfers take three days to clear and need matching by hand." })],
+    cards: [card("Can Riverbend Pilates pay for a year by bank transfer?", { type: "choices", choices: ["Yes, by bank transfer", "Cards only, as now"], recommended: 1, details: [] }, { key: "ask:annual-bank-transfer", why: "Bank transfers take three days to clear and need matching by hand." })],
   }));
   // A decision whose title runs to three lines.
   addOpen(w, mk("dns-1", "otto", { type: "manual" }, "Plan the move to the new DNS provider.", {
     end: ago(27), mins: 12, summary: "The new provider is set up and tested. Ready when you are.",
-    cards: [card("Move fernbrook.app's DNS to the new provider on Saturday night, while bookings are quietest, and keep the old records for a week in case anything still points at them?", { type: "choices", choices: ["Move it Saturday", "Wait a week"], recommended: 0 })],
+    cards: [card("Move fernbrook.app's DNS to the new provider on Saturday night, while bookings are quietest, and keep the old records for a week in case anything still points at them?", { type: "choices", choices: ["Move it Saturday", "Wait a week"], recommended: 0, details: [] })],
   }));
   // Blocked on a tool from an MCP server.
   const filed = "I sorted the 7 flaky tests and wrote each one up, but I'm not allowed to create Linear issues yet.";
@@ -921,13 +946,13 @@ export function reviewCardsOffice(clips: { count: string; bars: string; colours:
   const at = (name: string, clip: string) => { w.media[`${videos}/${name}`] = clip; return `${videos}/${name}`; };
   addOpen(w, mk("video-1", "theo", { type: "manual" }, "Make a 30-second video of the waitlists for Instagram.", {
     end: ago(12), mins: 18, summary: "The waitlist video is cut: 30 seconds, captions burned in.",
-    cards: [card("Post the waitlist video on Thursday?", { type: "choices", choices: ["Post it Thursday", "Hold it a week"], recommended: 0 }, {
+    cards: [card("Post the waitlist video on Thursday?", { type: "choices", choices: ["Post it Thursday", "Hold it a week"], recommended: 0, details: [] }, {
       key: "ask:waitlist-video", why: "It shows a full class, a cancel, and the next person getting the spot.", file: at("waitlist-30s.mp4", clips.count),
     })],
   }));
   addOpen(w, mk("cut-1", "theo", { type: "manual" }, "Recut the reminders ad so the point lands sooner.", {
     end: ago(26), mins: 22, summary: "The new cut opens on the text message itself.",
-    cards: [card("Which cut of the reminders ad goes out?", { type: "choices", choices: ["Use the new cut", "Keep the old cut"], recommended: 0 }, {
+    cards: [card("Which cut of the reminders ad goes out?", { type: "choices", choices: ["Use the new cut", "Keep the old cut"], recommended: 0, details: [] }, {
       key: "ask:reminders-ad-cut", why: "The new cut opens on the reminder text, so the point lands in the first second.",
       files: [{ label: "Before", path: at("reminders-ad-old.mp4", clips.bars) }, { label: "After", path: at("reminders-ad-new.mp4", clips.colours) }],
     })],
@@ -936,16 +961,16 @@ export function reviewCardsOffice(clips: { count: string; bars: string; colours:
     end: ago(40), mins: 31, summary: "Three clips are cut, one for each day.",
     cards: [card("Post these clips this week?", {
       type: "items", verb: "Post", items: [
-        { id: "Mon", text: "Your 6 am class just filled up. Join the waitlist and we'll text you.", about: "The full-class moment", recommended: true, file: at("clip-monday.mp4", clips.count) },
-        { id: "Wed", text: "Move a class and only the people booked hear about it.", about: "Moving a class", recommended: true, file: at("clip-wednesday.mp4", clips.bars) },
-        { id: "Fri", text: "Reminders go out a day before. Fewer no-shows, no extra work.", about: "Reminders", recommended: false, file: at("clip-friday.mp4", clips.colours) },
+        { id: "Mon", text: "Your 6 am class just filled up. Join the waitlist and we'll text you.", about: "The full-class moment", when: null, recommended: true, file: at("clip-monday.mp4", clips.count) },
+        { id: "Wed", text: "Move a class and only the people booked hear about it.", about: "Moving a class", when: null, recommended: true, file: at("clip-wednesday.mp4", clips.bars) },
+        { id: "Fri", text: "Reminders go out a day before. Fewer no-shows, no extra work.", about: "Reminders", when: null, recommended: false, file: at("clip-friday.mp4", clips.colours) },
       ],
     }, { key: "ask:week-clips", why: "One a day keeps the account growing without repeating the same clip." })],
   }));
   const voice = (name: string) => { w.media[`${videos}/voiceovers/${name}`] = clips.tone; return `${videos}/voiceovers/${name}`; };
   addOpen(w, mk("voice-1", "theo", { type: "manual" }, "Record three takes of the voiceover for the reminders ad.", {
     end: ago(55), mins: 9, summary: "Three takes, same words, different reads.",
-    cards: [card("Which voiceover goes on the reminders ad?", { type: "choices", choices: ["Calm", "Bright", "Warm"], recommended: 2 }, {
+    cards: [card("Which voiceover goes on the reminders ad?", { type: "choices", choices: ["Calm", "Bright", "Warm"], recommended: 2, details: [] }, {
       key: "ask:ad-voiceover", why: "Same words, three reads. Warm tested best with two studio owners.",
       files: [{ label: "Calm", path: voice("calm.m4a") }, { label: "Bright", path: voice("bright.m4a") }, { label: "Warm", path: voice("warm.m4a") }],
     })],

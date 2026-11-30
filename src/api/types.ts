@@ -173,14 +173,17 @@ export type Denial = { tool: string; brief: string; suggestedRule: string };
 export type SkillChangeKind = "added" | "modified" | "removed";
 export type SkillChange = { skill: string; file: string; change: SkillChangeKind };
 /** What a run asks you with the answer built in. A run can ask several; each message is also in needsYou. */
-/** One thing on a list to tick. text: what goes out; about: one line on what it answers; file: its own draft, video or
- *  recording, shown inside it (`card_file` or `omega-media` at slot `item/<its index>`). */
-export type CardItem = { id: string; text: string; about: string | null; recommended: boolean; file: string | null };
+/** One thing on a list to tick. text: what goes out; about: one line on what it answers; when: a short time for it,
+ *  e.g. "Mon 7 Dec, 2 am"; file: its own draft, video or recording, shown inside it (`card_file` or `omega-media` at
+ *  slot `item/<its index>`). */
+export type CardItem = { id: string; text: string; about: string | null; when: string | null; recommended: boolean; file: string | null };
 export type CardAsk =
-  | { type: "choices"; choices: string[]; recommended: number }   // recommended: the index of the one they recommend
+  // recommended: the index of the one they recommend; details: one line per choice by index, empty when none has one
+  | { type: "choices"; choices: string[]; recommended: number; details: (string | null)[] }
   | { type: "items"; verb: string; items: CardItem[] }            // verb: what a tick means, e.g. "Post"
   | { type: "chore"; subject: string; url: string | null }        // subject: "chrome" or "sign-in:<site>"; url: the page to open
-  | { type: "task"; steps: string; url: string | null }           // a to-do only you can do
+  // a to-do only you can do; after: the id of the item, in a list card of the same run, it belongs under
+  | { type: "task"; steps: string; url: string | null; after: string | null }
   | { type: "question" }                                          // a fact only you know, answered in your own words
   | { type: "news" };                                             // something you should know that needs no decision
 export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replaced" | "withdrawn";   // dismissed: Not now; rejected: No

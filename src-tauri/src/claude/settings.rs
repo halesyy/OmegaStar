@@ -171,7 +171,7 @@ mod tests {
     fn the_policy_quotes_what_the_first_messages_say() {
         let phrases: Vec<&str> = AUTO_MODE_ENVIRONMENT.split('"').skip(1).step_by(2).collect();
         assert_eq!(phrases.len(), 6, "a new quoted phrase needs a first message that says it: {phrases:?}");
-        let mut card = Card::new("Pay the invoice?", None, None, CardAsk::Choices { choices: vec!["Pay".into()], recommended: 0 });
+        let mut card = Card::new("Pay the invoice?", None, None, CardAsk::Choices { choices: vec!["Pay".into()], recommended: 0, details: vec![] });
         crate::cards::answer(&mut card, &CardReply::Choice { index: 0 }, "Pat", chrono::Utc::now()).unwrap();
         let mut s = snap();
         s.manager = Some(("Mo".into(), String::new()));
