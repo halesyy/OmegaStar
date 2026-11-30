@@ -21,14 +21,12 @@ const MAX_CHOICES: usize = 4;
 /// The buttons every decision card has already, so never one of its choices.
 const BUILT_IN: [&str; 3] = ["later", "not now", "no"];
 const CHOICE_CHARS: usize = 40;
-/// The line on what a choice means.
 const DETAIL_CHARS: usize = 140;
 const MAX_ITEMS: usize = 10;
 const ITEM_ID_CHARS: usize = 20;
 /// An item's text in full, never clipped: what you tick is what goes out.
 const ITEM_CHARS: usize = 2000;
 const ABOUT_CHARS: usize = 200;
-/// An item's short time, e.g. "Mon 7 Dec, 2 am".
 const WHEN_CHARS: usize = 24;
 const VERB_CHARS: usize = 20;
 const NOTE_CHARS: usize = 300;

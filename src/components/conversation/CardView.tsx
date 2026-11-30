@@ -117,7 +117,6 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
   // Your words on the reply line, kept here so Undo gives them back.
   const [text, setText] = useState("");
   const [words, setWords] = useState(false);
-  // In the Inbox a choice is picked first, then sent with the one main button.
   const [pick, setPick] = useState(card.ask.type === "choices" ? card.ask.recommended : 0);
   const aimer = useContext(CardAim);
   const going = usePendingAnswers().find(onCard(runId, index));
@@ -200,12 +199,11 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
   const resume = card.proposal?.type === "resume";
   const answer = (): ReactNode => {
     switch (ask.type) {
-      // In the Inbox: the options as rows with what each means, the employee's pick chosen, and one button sends it.
       case "choices": if (actionsSlot) return (
         <>
           <ChoiceRows
             label={card.message} pick={pick} onPick={setPick} disabled={busy}
-            options={ask.choices.map((c, i) => ({ key: i, label: c, detail: ask.details?.[i], tag: i === ask.recommended && !resume ? `${name}'s pick` : null }))}
+            options={ask.choices.map((c, i) => ({ key: i, label: c, detail: ask.details[i], tag: i === ask.recommended && !resume ? `${name}'s pick` : null }))}
           />
           {toSlot(<div className="card-choices">
             <button type="button" className="btn btn-primary btn-sm" data-main disabled={busy} onClick={() => void send({ type: "choice", index: pick })}>
@@ -482,7 +480,6 @@ function ItemsCard({ runId, index, verb, items, name, sending, send, decline, sl
   const ticked = items.filter((i) => ticks[i.id]).length;
   const noted = items.some((i) => notes[i.id]?.trim());
   const ready = !sending && (ticked > 0 || noted);
-  // Every row keeps a column for when, so ids, times and gists line up, once any item has a time.
   const timed = items.some((i) => i.when);
   const widest = (of: (i: CardItem) => string | null | undefined) => Math.max(...items.map((i) => of(i)?.length ?? 0));
   const cols = { "--id-ch": widest((i) => i.id), "--when-ch": widest((i) => i.when) } as CSSProperties;

@@ -92,7 +92,6 @@ const Count = (n: number) => NUMS[n] ?? String(n);
 function wordOf(d: Decision<Item>): Word {
   switch (d.type) {
     case "card": {
-      // The word for what the title asks: the lead card's.
       const a = leadOf(d.cards).card.ask.type;
       return a === "choices" ? "Decide" : a === "items" ? "Approve" : a === "task" || a === "chore" ? "Do" : a === "question" ? "Answer" : "Know";
     }
@@ -140,8 +139,7 @@ function ask(d: Decision<Item>, who: string, employees: EmployeeView[], people: 
   }
 }
 
-/** How the open item's first line says what the employee did: "flagged this", "was blocked". A card's own question is
- *  its title, so its line says only who and what about. */
+/** How the open item's first line says what the employee did: "flagged this", "was blocked". */
 function verbOf(d: Exclude<Decision<Item>, CardDecision<Item>>): string {
   switch (d.type) {
     case "flag": return "flagged this";
@@ -442,8 +440,6 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
   let foot: ReactNode = null;
   switch (d.type) {
     case "card": {
-      // One decision: the lead card, its run's to-dos on a line each (under the item each is for), and any other
-      // question of the run under it.
       const c = lead!;
       const tasks = d.cards.filter((x) => x !== c && x.card.ask.type === "task");
       const rest = d.cards.filter((x) => x !== c && !tasks.includes(x));
@@ -500,7 +496,6 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
   }
   const memo = !!lead?.card.brief.length;
   const asked = d.type === "card" ? askedAbout(d.thread, d.run) : [];
-  // A card is the decision itself, with its evidence in its brief: the report stays in its thread.
   const report = d.type === "answered" || d.type === "proposal" || d.type === "card" || failures ? null : d.run.summary;
   return (
     <>
@@ -565,7 +560,6 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
   const [picks, setPicks] = useState<Record<number, number | "no">>(() =>
     Object.fromEntries(choices.map((c) => [c.index, c.card.ask.type === "choices" ? c.card.ask.recommended : 0])));
   const working = cards.some((c) => isLive(c.run));
-  // Cards answered on their own (words, a list) must be in before Send.
   const waiting = cards.filter((c) => c.card.ask.type !== "choices" && c.card.ask.type !== "news" && isOpen(c.card) && !on(c));
   // A choice you would rather answer in your own words, or ask about first: its line, open under its choices, and the
   // words on it, kept here so Undo gives them back.
@@ -591,18 +585,18 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
       <ol className="d-qs">
         {cards.map((c, n) => {
           const a = c.card.ask;
-          // The first is the entry's title, with its work and why over it.
+          const titled = n === 0;
           return (
             <li key={c.index} className="d-q">
-              {n ? <CardWork card={c.card} runId={c.run.id} index={c.index} name={who} /> : null}
-              {n ? <div className="d-q-t">{c.card.message}</div> : null}
-              {n && c.card.why ? <div className="d-q-why">{c.card.why}</div> : null}
+              {titled ? null : <CardWork card={c.card} runId={c.run.id} index={c.index} name={who} />}
+              {titled ? null : <div className="d-q-t">{c.card.message}</div>}
+              {!titled && c.card.why ? <div className="d-q-why">{c.card.why}</div> : null}
               {a.type === "choices" && isOpen(c.card) && !on(c) ? (<>
                 <CardProposal proposal={c.card.proposal} />
                 <ChoiceRows
                   label={c.card.message} pick={picks[c.index] ?? a.recommended} disabled={working} onPick={(pick) => setPicks((p) => ({ ...p, [c.index]: pick }))}
                   options={[
-                    ...a.choices.map((label, i) => ({ key: i as number | "no", label, detail: a.details?.[i], tag: i === a.recommended && !resume(c.card) ? `${who}'s pick` : null })),
+                    ...a.choices.map((label, i) => ({ key: i as number | "no", label, detail: a.details[i], tag: i === a.recommended && !resume(c.card) ? `${who}'s pick` : null })),
                     { key: "no", label: resume(c.card) ? "Dismiss" : "No" },
                   ]}
                 />
