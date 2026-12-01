@@ -68,9 +68,11 @@ function Fold({ summary, startOpen, children }: { summary: ReactNode; startOpen:
 
 const DAY_MS = 86_400_000;
 
-/** "2 days overdue", "due today", "in 4 days". */
+/** "2 days overdue", "due today", "in 4 days"; for a wait, the day to chase or drop it, or who saw it turn up. */
 function dueLabel(c: Check, now = Date.now()): { text: string; late: boolean } {
   const ms = Date.parse(c.dueAt) - now;
+  if (c.wait?.arrived) return { text: `${firstName(c.wait.arrived.by)} saw it turn up ${relTime(c.wait.arrived.at, now)}`, late: false };
+  if (c.wait) return { text: `chase or drop on ${new Date(c.dueAt).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}`, late: ms <= 0 };
   if (ms <= 0) {
     const late = Math.floor(-ms / DAY_MS);
     return { text: late === 0 ? "due today" : late === 1 ? "a day overdue" : `${late} days overdue`, late: true };
@@ -144,7 +146,7 @@ export function Upkeep({ e, health, onOpenFile }: { e: EmployeeView; health: Hea
               return (
                 <li key={c.id} className="hf-row chk-row">
                   <div className="hf-body">
-                    <span className="chk-what">{c.what}</span>
+                    <span className="chk-what">{c.wait ? `Waiting for: ${c.what}` : c.what}</span>
                     <span className="hf-detail"><span className={due.late ? "upkeep-late" : ""}>{capitalize(due.text)}</span> · {c.how}</span>
                   </div>
                   <ConfirmButton label="Drop" className="btn btn-ghost" size="btn-sm" question="Stop tracking it?" confirmLabel="Drop it" onConfirm={() => drop(c.id)} />

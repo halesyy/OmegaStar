@@ -69,7 +69,10 @@ impl Office {
             routines.iter().filter(|s| s.enabled).filter_map(|s| Some(Dated { at: schedules::next_slot(s, &hours, now, &tz)?, text: s.label.clone() })).collect();
         let next_fire = slots.iter().map(|d| d.at).min();
         let check = if paused { None } else { db.checks(&e.id, Some(CheckState::Open))?.into_iter().next() };
-        let check = check.map(|c| Dated { text: format!("Check: {}", claude::clip(&claude::one_line(&c.what), 60)), at: c.due_at });
+        let check = check.map(|c| {
+            let kind = if c.wait.is_some() { "Waiting for" } else { "Check" };
+            Dated { text: format!("{kind}: {}", claude::clip(&claude::one_line(&c.what), 60)), at: c.due_at }
+        });
         let report = db.last_report(&e.id, now - chrono::Duration::days(REPORT_DAYS))?;
         let status = EmployeeStatus {
             number: db.latest_score(&e.id)?.map(|s| number(&s)),
@@ -637,6 +640,10 @@ mod tests {
         let c = Check { id: "c1".into(), employee_id: ada.id.clone(), what: "Did the\nfix hold?".into(), how: "Rerun it".into(), due_at: due, state: CheckState::Open, created_at: due - day, run_id: None, closed_at: None, result: None, pr: None, wait: None };
         db.save_check(&c).unwrap();
         assert_eq!(Office::presence(&db, &ada, t, false).unwrap().status.next, Some(Dated { text: "Check: Did the fix hold?".into(), at: due }), "a check due sooner");
+        let chase = due - chrono::Duration::hours(1);
+        let w = Check { id: "w1".into(), what: "Reply from Northwind".into(), due_at: chase, wait: Some(Wait::default()), ..c.clone() };
+        db.save_check(&w).unwrap();
+        assert_eq!(Office::presence(&db, &ada, t, false).unwrap().status.next, Some(Dated { text: "Waiting for: Reply from Northwind".into(), at: chase }), "a wait at its chase date");
 
         let paused = Office::presence(&db, &ada, t, true).unwrap();
         assert_eq!((paused.next_fire, paused.status.next), (None, None), "nothing runs while schedules are paused");

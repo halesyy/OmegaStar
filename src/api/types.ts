@@ -286,6 +286,8 @@ export type Check = {
   id: string; employeeId: string; what: string; how: string;
   dueAt: string; state: CheckState; createdAt: string; runId: string | null;
   closedAt: string | null; result: string | null;
+  /** A wait for something from outside the office: its dueAt is the day to chase or drop it, and arrived is set once a colleague handed it over. */
+  wait?: { arrived: { at: string; by: string; found: string } | null };
 };
 export type SkillRevision = SkillChange & {
   id: string; runId: string | null; at: string; before: string | null; after: string | null;

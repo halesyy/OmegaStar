@@ -825,6 +825,8 @@ export function fullOffice(): World {
     ] },
   };
   w.checks = [
+    { id: "chk-5", employeeId: "juniper", what: "The App Store review result for the new booking app version", how: "Open App Store Connect; if it was rejected, read why and fix it", dueAt: ago(25), state: "open", createdAt: onDay(-2, 10), runId: null, closedAt: null, result: null, wait: { arrived: { at: ago(25), by: "Mae Okonkwo", found: "Apple approved version 2.4 this morning; the email is in help@fernbrook.app." } } },
+    { id: "chk-4", employeeId: "juniper", what: "Reply from the Northgate studio owner to the annual plan quote, to help@fernbrook.app", how: "Look in the support inbox; if nothing came, email them again", dueAt: onDay(4, 9), state: "open", createdAt: ago(60 * 26), runId: "plan-1", closedAt: null, result: null, wait: { arrived: null } },
     { id: "chk-1", employeeId: "juniper", what: "Look at trial-to-paid again after the price email goes out", how: "Compare February's rate with January's", dueAt: onDay(9, 9), state: "open", createdAt: ago(31), runId: "plan-1", closedAt: null, result: null },
     { id: "chk-2", employeeId: "otto", what: "Look at Tuesday evening's booking times again", how: "p50 and p95 for 6 to 7 pm", dueAt: nextDow(2, 19), state: "open", createdAt: ago(118), runId: "slow-1", closedAt: null, result: null },
     { id: "chk-3", employeeId: "otto", what: "Re-check the staging certificate", how: "Expiry date after renewal", dueAt: onDay(-3, 7), state: "done", createdAt: onDay(-10, 7), runId: null, closedAt: onDay(-3, 7, 2), result: "Renewed, valid for 89 days." },
