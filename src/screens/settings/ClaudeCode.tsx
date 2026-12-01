@@ -1,9 +1,17 @@
-import { useEffect, useState } from "react";
-import type { SkillScan } from "../../lib/hooks";
+import { useState } from "react";
+import type { ProxySettings, SetupStatus } from "../../api/types";
+import { rescanSkills, type SkillScan } from "../../lib/hooks";
 import { plural } from "../../lib/format";
-import { Row, SaveButton, sentence, useRowSave } from "./rows";
+import { SHELL, signInCommand } from "../../lib/claudeCode";
+import { CopyCommand } from "../../components/CopyCommand";
+import { Icon } from "../../components/Icon";
+import { Row, SaveButton, States, Swap, dots, sentence, useRowSave, type Change, type Saves } from "./rows";
+import { ProxyRows } from "./Proxy";
 
-export function SkillsDesc({ scan }: { scan: SkillScan }) {
+const INSTALL = "Installation";
+
+/** Where the skills are, and any that couldn't be read. */
+function SkillsDesc({ scan }: { scan: SkillScan }) {
   const src = scan.sources;
   if (!src) return scan.error ? <span className="set-err">{sentence(scan.error)}</span> : <>Looking for your Claude Code skills…</>;
   const note = src.unreadable > 0 ? `${plural(src.unreadable, "skill")} couldn't be read.` : null;
@@ -16,23 +24,124 @@ export function SkillsDesc({ scan }: { scan: SkillScan }) {
   );
 }
 
-/** The Claude Code path: Save reports on the button; a failed save is the row's line with Try again, like every other
- *  row. `confirmed` is what the app last saved, so a failed save keeps what you typed. */
-export function PathRow({ confirmed, onEdit, onSave }: { confirmed: string; onEdit: () => void; onSave: (path: string) => void }) {
-  const [draft, setDraft] = useState(confirmed);
-  useEffect(() => { setDraft(confirmed); }, [confirmed]);
-  const save = useRowSave("Path override");
+/** The Claude Code group's line: its version (or that it is missing), then whose account runs use. */
+export function claudeSummary(st: SetupStatus, proxyOn: boolean): string {
+  const install = st.claude.found ? st.claude.version : "Not found";
+  const account = proxyOn ? "through the CLI proxy" : st.account?.loggedIn ? (st.account.email ? `signed in as ${st.account.email}` : "signed in") : st.account ? "not signed in" : null;
+  return dots(install, account);
+}
+
+/** Whether Claude Code needs you before employees can work: not installed, or not signed in with no proxy. */
+export function claudeNeedsYou(st: SetupStatus, proxyOn: boolean): boolean {
+  return !st.claude.found || (!proxyOn && st.account?.loggedIn === false);
+}
+
+/** Installation: where Claude Code was found, and Change to point OmegaStar at another copy. Save and Find
+ *  automatically (an empty path) close the field once saved; a failed save keeps it open with what you typed. */
+function InstallRow({ st, confirmed, onEdit, onSave }: {
+  /** What setup_status last found. */
+  st: SetupStatus;
+  /** The saved path override, empty when Claude Code is found automatically. */
+  confirmed: string;
+  /** Clears a failed save once you edit or cancel. */
+  onEdit: () => void;
+  /** Saves a path (empty for automatic); `then` runs once it saved. */
+  onSave: (path: string, then: () => void) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = useRowSave(INSTALL);
   const failed = save?.state === "failed";
-  const changed = draft.trim() !== confirmed;
+  const start = confirmed || st.claude.path || "";
+  const editing = draft !== null;
+  const pill = st.claude.found
+    ? <span className="pill pill-ok"><Icon name="check" size={11} /> v{st.claude.version}</span>
+    : <span className="pill pill-err">Not found</span>;
+  const submit = (path: string) => onSave(path, () => setDraft(null));
+  const cancel = () => { setDraft(null); onEdit(); };
+
+  if (editing) {
+    return (
+      <Row
+        title={INSTALL} mark={false}
+        desc={<>Where OmegaStar runs Claude Code from.<span className="set-note"><button type="button" className="set-link set-link-inline" onClick={() => submit("")}>Find automatically</button></span></>}
+      >
+        <form className="set-field-row" onSubmit={(e) => { e.preventDefault(); if (draft.trim() !== start) submit(draft.trim()); }}>
+          <input
+            className="input mono set-input" value={draft} placeholder="Automatic" aria-label="Claude Code path" autoFocus
+            onChange={(e) => { setDraft(e.target.value); if (failed) onEdit(); }}
+          />
+          <button type="button" className="btn" onClick={cancel}>Cancel</button>
+          <SaveButton state={failed ? undefined : save?.state} disabled={draft.trim() === start} />
+        </form>
+      </Row>
+    );
+  }
   return (
-    <Row title="Path override" desc="Leave empty to find Claude Code automatically." mark={false}>
-      <form className="set-field-row" onSubmit={(e) => { e.preventDefault(); if (changed) onSave(draft.trim()); }}>
-        <input
-          className="input mono set-input" value={draft} placeholder="Automatic" aria-label="Claude Code path"
-          onChange={(e) => { setDraft(e.target.value); if (failed) onEdit(); }}
-        />
-        <SaveButton state={failed ? undefined : save?.state} disabled={!changed} />
-      </form>
+    <Row
+      title={INSTALL}
+      desc={<Swap on={`${st.claude.found}${st.claude.path}`}>{st.claude.found ? <span className="mono">{st.claude.path}</span> : "Not found. Install Claude Code, or click Change if it's somewhere else."}</Swap>}
+    >
+      {pill}
+      <button type="button" className="btn" onClick={() => { onEdit(); setDraft(start); }}>Change</button>
     </Row>
+  );
+}
+
+/** The Claude Code group's rows: Installation, Account (with the CLI proxy it can open), and Skills. */
+export function ClaudeCodeRows({ st, path, proxy, proxyOn, scan, change, saves, onStatus }: {
+  /** What setup_status last found. */
+  st: SetupStatus;
+  /** The saved path override, empty when Claude Code is found automatically. */
+  path: string;
+  /** The CLI proxy as last saved. */
+  proxy: ProxySettings;
+  /** Whether runs go through the CLI proxy, saves still on their way included. */
+  proxyOn: boolean;
+  /** The skills scan the Skills row shows. */
+  scan: SkillScan;
+  /** Saves a change to the settings, row by row. */
+  change: Change;
+  /** How each row's save went. */
+  saves: Saves;
+  /** Asks setup_status again, after a change that moves what it finds. */
+  onStatus: () => void;
+}) {
+  const [setup, setSetup] = useState(false);
+  return (
+    <>
+      <InstallRow
+        st={st} confirmed={path}
+        onEdit={() => saves.clear(INSTALL)}
+        onSave={(next, then) => change(INSTALL, (x) => ({ ...x, claudePath: next || null }), () => { onStatus(); then(); })}
+      />
+      {proxyOn ? (
+        <Row title="Account" desc="Runs use the CLI proxy's accounts, not the one Claude Code is signed in to.">
+          <span className="tag">CLI proxy</span>
+        </Row>
+      ) : (
+        <Row
+          title="Account"
+          desc={
+            <>
+              {st.account?.loggedIn ? <>{st.account.email} · {st.account.orgName}{st.account.plan ? ` · ${st.account.plan}` : null}</> : `Not signed in. Run this in ${SHELL}, then come back.`}
+              {setup ? null : <span className="set-note"><button type="button" className="set-link set-link-inline" onClick={() => setSetup(true)}>Use a CLI proxy instead</button></span>}
+            </>
+          }
+        >
+          {st.account?.loggedIn ? <span className="pill pill-ok"><Icon name="check" size={11} /> Signed in</span> : <CopyCommand command={signInCommand(st.claude.path)} />}
+        </Row>
+      )}
+      <ProxyRows
+        confirmed={proxy} setup={setup} onClose={() => setSetup(false)}
+        onEdit={() => saves.clear("CLI proxy")}
+        onSave={(next, then) => change("CLI proxy", (x) => ({ ...x, proxy: next }), () => { onStatus(); then(); })}
+      />
+      <Row title="Skills" desc={<SkillsDesc scan={scan} />}>
+        {scan.sources ? <span className={`set-count num ${scan.sources.found === 0 ? "set-count-warn" : ""}`}>{plural(scan.sources.found, "skill")}</span> : null}
+        <button className="btn" onClick={rescanSkills} disabled={scan.scanning}>
+          <States at={scan.scanning ? 1 : 0} labels={[<><Icon name="refresh" size={13} />Rescan</>, "Scanning…"]} />
+        </button>
+      </Row>
+    </>
   );
 }

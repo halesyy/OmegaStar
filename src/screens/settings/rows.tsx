@@ -5,7 +5,7 @@ import {
 import { call, errorMessage } from "../../api/client";
 import type { AppSettings } from "../../api/types";
 import { refreshOrg, type Query } from "../../lib/hooks";
-import { capitalize } from "../../lib/format";
+import { capitalize, whenInline, whenShort } from "../../lib/format";
 import { curve, ms } from "../../lib/motion";
 import { Icon } from "../../components/Icon";
 import { Roll } from "../../components/ui";
@@ -40,6 +40,16 @@ export function sentence(text: string): string {
   if (!t) return t;
   const s = capitalize(t);
   return /[.!?…]$/.test(s) ? s : `${s}.`;
+}
+
+/** "Today at 3:00 am", "Fri at 8:00 am"; `inline` lowers Today, Tomorrow and Yesterday for the middle of a sentence. */
+export function whenAt(iso: string, inline = false): string {
+  return (inline ? whenInline : whenShort)(iso).replace(/ (\d{1,2}:\d{2} [ap]m)$/, " at $1");
+}
+
+/** A group's summary: the parts that apply, in order, joined by middle dots. */
+export function dots(...parts: (string | null | false)[]): string {
+  return parts.filter(Boolean).join(" · ");
 }
 
 export function useRowSaves(): Saves {

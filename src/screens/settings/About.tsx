@@ -1,39 +1,52 @@
+import type { ReactNode } from "react";
 import type { BuildChannel, SetupStatus } from "../../api/types";
 import { Icon } from "../../components/Icon";
 import { openWeb } from "../../components/conversation/CardLink";
 import { relTime } from "../../lib/format";
 import { checkForUpdate, useUpdateCheck } from "../../lib/update";
-import { Row, Swap, sentence } from "./rows";
+import { Row, Swap, dots, sentence } from "./rows";
 import supportQr from "./support-qr.svg";
 
-export const CHANNELS: Record<BuildChannel, string> = { release: "Release", dogfood: "Test build", dev: "Developer build" };
+/** What the update check last found, from the update store Settings shares with the sidebar. */
+type UpdateCheck = ReturnType<typeof useUpdateCheck>;
 
-/** Whether a newer version is out, and why not when the check failed, with a way to check now. */
-export function UpdateRow({ channel }: { channel: BuildChannel }) {
-  const { checking, version, error, at } = useUpdateCheck();
-  const [key, desc] =
-    channel === "dev" ? ["dev", "Developer builds don't update themselves."]
-    : checking ? ["checking", "Checking…"]
-    : error ? [`error${error}`, <span className="set-err">{sentence(error)}</span>]
-    : version ? [`v${version}`, `OmegaStar ${version} is ready. Use Restart to update in the sidebar.`]
-    : at ? [`at${at}`, `Up to date. Checked ${relTime(new Date(at).toISOString())}.`]
-    : ["never", "Checks when OmegaStar opens, then every hour."];
-  return (
-    <Row title="Updates" desc={<Swap on={key}>{desc}</Swap>}>
-      <button className="btn" disabled={checking || channel === "dev"} onClick={checkForUpdate}>Check now</button>
-    </Row>
-  );
+const CHANNELS: Record<BuildChannel, string> = { release: "Release", dogfood: "Test build", dev: "Developer build" };
+
+/** What the update check found: the key its line swaps on, then its words. */
+function updateLine(channel: BuildChannel, u: UpdateCheck): [string, ReactNode] {
+  if (channel === "dev") return ["dev", "Developer builds don't update themselves."];
+  if (u.checking) return ["checking", "Checking…"];
+  if (u.error) return [`error${u.error}`, <span className="set-err">{sentence(u.error)}</span>];
+  if (u.version) return [`v${u.version}`, `OmegaStar ${u.version} is ready. Restart from the sidebar to update.`];
+  if (u.at) return [`at${u.at}`, `Up to date. Checked ${relTime(new Date(u.at).toISOString())}.`];
+  return ["never", "Checks when OmegaStar opens, then every hour."];
 }
 
-/** This build's commit, then the Claude Code version and organisation the same status found, when known. */
-export function aboutDesc(st: SetupStatus): string {
-  const app = `Built from ${st.build.commit}.`;
-  const version = st.claude.version;
-  const org = st.account?.orgName ?? null;
-  if (version && org) return `${app} Claude Code ${version}, signed in to ${org}.`;
-  if (version) return `${app} Claude Code ${version}.`;
-  if (org) return `${app} Signed in to ${org}.`;
-  return app;
+/** The About group's line: this version, then what the update check found. */
+export function aboutSummary(st: SetupStatus, u: UpdateCheck): string {
+  const update = st.build.channel === "dev" ? "developer build"
+    : u.checking ? "checking for updates"
+    : u.error ? "couldn't check for updates"
+    : u.version ? `${u.version} is ready`
+    : u.at ? "up to date"
+    : null;
+  return dots(`OmegaStar ${st.build.version}`, update);
+}
+
+/** OmegaStar itself: the commit it was built from, whether a newer version is out (and why not when the check
+ *  failed), and Check now. */
+export function AboutRow({ st }: { st: SetupStatus }) {
+  const u = useUpdateCheck();
+  const channel = st.build.channel;
+  const [key, line] = updateLine(channel, u);
+  return (
+    <Row title="OmegaStar" desc={<>Built from {st.build.commit}.<Swap on={key}>{line}</Swap></>}>
+      <span className="set-version num">v{st.build.version}</span>
+      <span className="tag">{CHANNELS[channel]}</span>
+      {st.sandbox && <span className="tag" title="This copy never starts Claude Code, backs up or watches anyone.">Sandbox</span>}
+      <button className="btn" disabled={u.checking || channel === "dev"} onClick={checkForUpdate}>Check now</button>
+    </Row>
+  );
 }
 
 /** The page where people who like OmegaStar can buy its maker a coffee. */
