@@ -78,12 +78,12 @@ impl Office {
         let db = self.db();
         if db.reviews_seeded()? {
             let ceo = ceo_of(&db)?;
-            let (old, new) = (first_review_instruction(&ceo), review_instruction(&ceo));
+            let (earlier, new) = ([first_review_instruction(&ceo), review_instruction_before_moves(&ceo)], review_instruction(&ceo));
             return db.tx(|| {
                 for (mut s, last) in db.all_schedules()? {
                     let unflagged = lost_review_flag(&s);
                     let seeded = s.instruction.replace(crate::OLD_PRODUCT_NAME, "OmegaStar");
-                    if unflagged || (s.review && s.instruction != new && (seeded == old || seeded == new)) {
+                    if unflagged || (s.review && s.instruction != new && (earlier.contains(&seeded) || seeded == new)) {
                         if unflagged {
                             log!("schedule {} is the weekly review again: an older build saved it without its flag", s.id);
                         }
@@ -252,66 +252,91 @@ impl Office {
         Ok(c)
     }
 
+    /// `check_later`: sets `caller` a check, or with `id` changes one of their open checks in place. Only the fields
+    /// given change; its id, the date it was set and the run that set it stay, so the run doing it can move it on. A
+    /// new check whose what reads the same as an open one moves that one to the new date instead, unless it is the
+    /// check this run is doing. A pull request watch is wake_on_pr's, so it is never changed or moved here.
     pub fn check_later_tool(&self, run_id: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let text = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let (what, how) = (text("what"), text("how"));
-        if what.is_empty() || how.is_empty() {
+        let id = match args.get("id") {
+            Some(v) if !v.is_null() && !v.is_string() => return Err(AppError::invalid("id is one of your checks' ids as text: my_checks lists them")),
+            v => v.and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()),
+        };
+        if id.is_none() && (what.is_empty() || how.is_empty()) {
             return Err(AppError::invalid("what and how are both required: what you will find out, and where or how you will look"));
         }
         let at = now();
-        let wanted = match (args.get("inDays").and_then(|v| v.as_f64()), text("at")) {
-            (Some(_), exact) if !exact.is_empty() => return Err(AppError::invalid("give inDays or at, not both")),
-            (days, exact) if days.is_none() && !exact.is_empty() => {
-                let due = exact_time(&exact, &self.settings()?.zone())?;
-                if due <= at {
-                    return Err(AppError::invalid(format!("{exact} has already passed in the office's time zone")));
-                }
-                if due > at + chrono::Duration::days(180) {
-                    return Err(AppError::invalid("at must be within 180 days"));
-                }
-                due
-            }
-            (days, _) => {
-                let days = days.unwrap_or(7.0);
-                if !(0.0..=180.0).contains(&days) {
-                    return Err(AppError::invalid("inDays must be between 0 and 180"));
-                }
-                at + chrono::Duration::minutes((days * 24.0 * 60.0) as i64)
-            }
-        };
+        let wanted = due_from(args, at, &self.settings()?.zone())?;
+        if id.is_some() && what.is_empty() && how.is_empty() && wanted.is_none() {
+            return Err(AppError::invalid("pass what, how, inDays or at with the id: only what you pass changes"));
+        }
         let soonest = at + chrono::Duration::hours(MIN_CHECK_HOURS);
-        let raised = wanted < soonest;
-        let (c, moved) = {
+        let raised = wanted.is_some_and(|w| w < soonest);
+        let due_at = wanted.map(|w| w.max(soonest));
+        let (c, said) = {
             let db = self.db();
-            let due_at = wanted.max(soonest);
-            let open = db.checks(&caller.id, Some(CheckState::Open))?;
-            // The check this run is doing closes with check_done, so setting it again is a new check.
-            let doing = db.run(run_id)?.and_then(|r| r.run.check_id().map(String::from));
-            match open.iter().find(|c| Some(&c.id) != doing.as_ref() && same_check(&c.what, &what)) {
-                Some(c) => {
-                    let c = Check { due_at, ..c.clone() };
+            match id {
+                Some(id) => {
+                    let mine = db.check(id)?.filter(|c| c.employee_id == caller.id);
+                    let mut c = mine.ok_or_else(|| AppError::not_found(format!("'{id}' is not one of your checks. Call my_checks() for your open ones.")))?;
+                    if c.state != CheckState::Open {
+                        return Err(AppError::conflict("that check is already closed: set a new check_later, without an id, for what is still to do"));
+                    }
+                    if let Some(pr) = &c.pr {
+                        return Err(AppError::invalid(match pr.ended {
+                            Some(_) => "that pull request has ended, so its watch cannot be changed: close it with check_done, and set a new check_later, without an id, for anything still to do",
+                            None => "that check watches a pull request, so it cannot be changed: close it with check_done, and call wake_on_pr if you still need to know when it ends",
+                        }));
+                    }
+                    if !what.is_empty() {
+                        c.what = what;
+                    }
+                    if !how.is_empty() {
+                        c.how = how;
+                    }
+                    let passed = due_at.is_none() && c.due_at <= at;
+                    c.due_at = due_at.unwrap_or(c.due_at);
                     db.save_check(&c)?;
-                    (c, true)
+                    let said = if passed {
+                        "Only what you passed changed, and it keeps its id. Its due date has already passed: once that date's run is done, it comes back only if you pass inDays or at. "
+                    } else {
+                        "Only what you passed changed, and it keeps its id. "
+                    };
+                    (c, said)
                 }
                 None => {
-                    if open.len() >= MAX_OPEN_CHECKS {
-                        return Err(AppError::conflict(format!("you already hold {MAX_OPEN_CHECKS} open checks: close some with check_done before adding more")));
+                    let due_at = due_at.unwrap_or(at + chrono::Duration::days(7));
+                    let open = db.checks(&caller.id, Some(CheckState::Open))?;
+                    // The check this run is doing closes with check_done or moves by its id, so setting it again is a new check.
+                    let doing = db.run(run_id)?.and_then(|r| r.run.check_id().map(String::from));
+                    match open.iter().find(|c| c.pr.is_none() && Some(&c.id) != doing.as_ref() && same_check(&c.what, &what)) {
+                        Some(c) => {
+                            let c = Check { due_at, ..c.clone() };
+                            db.save_check(&c)?;
+                            (c, "You already had this check open, so it moved to the new date instead of adding another. ")
+                        }
+                        None => {
+                            if open.len() >= MAX_OPEN_CHECKS {
+                                return Err(AppError::conflict(format!("you already hold {MAX_OPEN_CHECKS} open checks: close some with check_done before adding more")));
+                            }
+                            let c = Check {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                employee_id: caller.id.clone(),
+                                what,
+                                how,
+                                due_at,
+                                state: CheckState::Open,
+                                created_at: at,
+                                run_id: Some(run_id.to_string()),
+                                closed_at: None,
+                                result: None,
+                                pr: None,
+                            };
+                            db.save_check(&c)?;
+                            (c, "")
+                        }
                     }
-                    let c = Check {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        employee_id: caller.id.clone(),
-                        what,
-                        how,
-                        due_at,
-                        state: CheckState::Open,
-                        created_at: at,
-                        run_id: Some(run_id.to_string()),
-                        closed_at: None,
-                        result: None,
-                        pr: None,
-                    };
-                    db.save_check(&c)?;
-                    (c, false)
                 }
             }
         };
@@ -320,10 +345,11 @@ impl Office {
         if raised {
             note.push_str(&format!("Checks come due at least {MIN_CHECK_HOURS} hours out, so this one is due in {MIN_CHECK_HOURS} hours. "));
         }
-        if moved {
-            note.push_str("You already had this check open, so it moved to the new date instead of adding another. ");
+        note.push_str(said);
+        if c.due_at > at {
+            note.push_str("On its due date OmegaStar starts a quiet run of yours to do it, or brings it back into this conversation if you set it in one that is still open. ");
         }
-        note.push_str("On its due date OmegaStar starts a quiet run of yours to do it, or brings it back into this conversation if you set it in one that is still open. Do not also leave it as a note in a skill or promise it in your report.");
+        note.push_str("Do not also leave it as a note in a skill or promise it in your report.");
         Ok(json!({ "check": c, "note": note }))
     }
 
@@ -501,6 +527,28 @@ fn pr_ended(pr: &PrLink, end: &PrEnd, tz: &chrono_tz::Tz) -> String {
     format!("Pull request {} was {how} on {}.", pr.name(), end.at.with_timezone(tz).format("%A %-d %B at %-I:%M %P"))
 }
 
+/// The due date `args` asks for, counted from `from`: `inDays` days on (0 to 180), or the exact time `at` names in the
+/// office's zone `tz` (still ahead, and within 180 days), never both. `None` when it gives neither. Pure.
+pub(super) fn due_from(args: &Value, from: Ts, tz: &chrono_tz::Tz) -> Result<Option<Ts>> {
+    let exact = args.get("at").and_then(|v| v.as_str()).unwrap_or("").trim();
+    match (args.get("inDays").and_then(|v| v.as_f64()), exact) {
+        (None, "") => Ok(None),
+        (Some(days), "") if !(0.0..=180.0).contains(&days) => Err(AppError::invalid("inDays must be between 0 and 180")),
+        (Some(days), "") => Ok(Some(from + chrono::Duration::minutes((days * 24.0 * 60.0) as i64))),
+        (Some(_), _) => Err(AppError::invalid("give inDays or at, not both")),
+        (None, exact) => {
+            let due = exact_time(exact, tz)?;
+            if due <= from {
+                return Err(AppError::invalid(format!("{exact} has already passed in the office's time zone")));
+            }
+            if due > from + chrono::Duration::days(180) {
+                return Err(AppError::invalid("at must be within 180 days"));
+            }
+            Ok(Some(due))
+        }
+    }
+}
+
 /// The instant `text` names: a date and time like `2026-12-04 09:00` read in the office's zone `tz` (a `T` between
 /// them, and seconds, are read too), or a full timestamp with its own offset. A time the clocks skip for daylight
 /// saving is refused; one they pass twice is the first of the two. Pure.
@@ -556,7 +604,7 @@ fn check_prompt(c: &Check, ceo: &str, tz: &chrono_tz::Tz) -> String {
     format!(
         "Your check is due (check id `{}`, set {}): {}\nHow: {}\n\nDo it now. Close it with check_done and what you found, and write the finding \
 where it belongs. Then act on it within your remit: fix it, hand it to whoever owns it, or put a card to {ceo} with notify if only they \
-can decide. If it cannot be settled yet, close it saying why and set a new check_later for the day it can.",
+can decide. If it cannot be settled yet, move it to the day it can with check_later and its id.",
         c.id,
         c.created_at.with_timezone(tz).format("%Y-%m-%d"),
         c.what,
@@ -571,11 +619,20 @@ fn review_instruction(ceo: &str) -> String {
 1. Measure your number with a command you can rerun, compare it with last week, and record it with report_number. If you have no number yet, pick one that shows your objective moving.
 2. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match.
 3. Act on the biggest lever your remit allows. Put each decision only {ceo} can make on a card of its own, with your recommendation.
-4. Close every check that is due or overdue with check_done, or close it and set a new check_later for the day it can be settled. Leave checks that are not due yet.
+4. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled. Leave checks that are not due yet.
 5. Remove each blocker you hit twice: fix it, hand it to a colleague, or raise one chore card.
 6. Check your skills and routing rules against the current team, and remove any rule your runs wrote this week that a run next month would not need. Leave every rule {ceo} taught you (marked taught or confirmed) as it is: to merge or drop one, put it to {ceo} on a card with your recommendation.
 7. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: the number you answer for, your limits, and what you decide alone. OmegaStar puts the file back and shows {ceo} your version: only they set it.
 Your report is one sentence on what you changed this week. Your number and your cards already reach {ceo}: do not repeat them."
+    )
+}
+
+/// The weekly review's instruction as OmegaStar seeded it before a check could be moved by its id, so a review
+/// nobody edited since can be brought up to date.
+fn review_instruction_before_moves(ceo: &str) -> String {
+    review_instruction(ceo).replace(
+        "or move it with check_later and its id to the day it can be settled",
+        "or close it and set a new check_later for the day it can be settled",
     )
 }
 
@@ -765,6 +822,7 @@ mod tests {
         }
         assert!(runs[0].prompt.contains(&format!("check id `{}`", older.id)));
         assert!(runs[0].prompt.contains("put a card to Pat with notify"));
+        assert!(runs[0].prompt.ends_with("If it cannot be settled yet, move it to the day it can with check_later and its id."), "{}", runs[0].prompt);
 
         let ada: HashSet<String> = ["ada".to_string()].into();
         let bo_only = |busy: &HashSet<String>, departed: &HashSet<String>| -> Vec<String> {
@@ -1010,17 +1068,24 @@ mod tests {
         let first = Schedule { instruction: old_name(first_review_instruction("Pat")), ..seeded.clone() };
         let latest = Schedule { id: "s2".into(), instruction: old_name(review_instruction("Pat")), ..seeded.clone() };
         let edited = Schedule { id: "s3".into(), instruction: format!("{}\nCount the signups too.", latest.instruction), ..seeded.clone() };
+        // As builds stored it before a check could be moved by its id.
+        let unmoved = Schedule { id: "s4".into(), instruction: review_instruction_before_moves("Pat"), ..seeded.clone() };
+        assert!(unmoved.instruction.contains("\n4. Close every check that is due or overdue with check_done, or close it and set a new check_later for the day it can be settled."));
+        let unmoved_edited = Schedule { id: "s5".into(), instruction: format!("{}\nCount the signups too.", unmoved.instruction), ..seeded.clone() };
         let last: Ts = "2026-10-19T04:30:00Z".parse().unwrap();
-        for s in [&first, &latest, &edited] {
+        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited] {
             office.db().save_schedule(s, last).unwrap();
         }
 
         office.seed_reviews().unwrap();
-        for s in [&first, &latest] {
+        for s in [&first, &latest, &unmoved] {
             let stored = office.db().schedule(&s.id).unwrap().unwrap().0;
             assert_eq!(stored, Schedule { instruction: review_instruction("Pat"), ..s.clone() }, "today's wording, nothing else");
+            assert!(stored.instruction.contains("\n4. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled."));
         }
-        assert_eq!(office.db().schedule(&edited.id).unwrap().unwrap().0, edited, "an employee's own edit stands");
+        for s in [&edited, &unmoved_edited] {
+            assert_eq!(office.db().schedule(&s.id).unwrap().unwrap().0, *s, "an employee's own edit stands");
+        }
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -1108,6 +1173,155 @@ mod tests {
         assert!(again["note"].as_str().unwrap().starts_with("You already had this check open, so it moved to the new date instead of adding another."));
         assert_eq!(office.checks(&ada.id).unwrap().iter().filter(|c| c.state == CheckState::Open).count(), MAX_OPEN_CHECKS);
         assert_eq!(office.db().check(&next.id).unwrap().unwrap().due_at, moved.due_at);
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_check_changes_in_place_by_its_id() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        let set = office.check_later_tool("run-1", &ada, &json!({ "what": "Did the listing go live?", "how": "Open the store listing", "inDays": 3 })).unwrap();
+        let first: Check = serde_json::from_value(set["check"].clone()).unwrap();
+        let change = |mut args: Value| {
+            args["id"] = first.id.clone().into();
+            office.check_later_tool("run-2", &ada, &args)
+        };
+        let stored = || office.db().check(&first.id).unwrap().unwrap();
+
+        let reworded = change(json!({ "how": "Open the store listing, then ask Bo if it is not there" })).unwrap();
+        let want = Check { how: "Open the store listing, then ask Bo if it is not there".into(), ..first.clone() };
+        assert_eq!(serde_json::from_value::<Check>(reworded["check"].clone()).unwrap(), want, "only how changed");
+        assert_eq!(stored(), want);
+        assert!(reworded["note"].as_str().unwrap().starts_with("Only what you passed changed, and it keeps its id. On its due date"));
+
+        let before = now();
+        change(json!({ "inDays": 10 })).unwrap();
+        let after = now();
+        let moved = stored();
+        assert_eq!(moved, Check { due_at: moved.due_at, ..want.clone() }, "only the date changed");
+        assert!(moved.due_at >= before + chrono::Duration::days(10) && moved.due_at <= after + chrono::Duration::days(10));
+
+        // A date follows a new check's rules.
+        let before = now();
+        let soon = change(json!({ "inDays": 0.1 })).unwrap();
+        let after = now();
+        assert!(soon["note"].as_str().unwrap().starts_with("Checks come due at least 6 hours out, so this one is due in 6 hours."));
+        let six = chrono::Duration::hours(MIN_CHECK_HOURS);
+        assert!(stored().due_at >= before + six && stored().due_at <= after + six);
+        assert_eq!(change(json!({ "inDays": 200 })).unwrap_err().message, "inDays must be between 0 and 180");
+        assert_eq!(change(json!({ "inDays": 2, "at": "2026-12-04 09:00" })).unwrap_err().message, "give inDays or at, not both");
+        assert_eq!(office.checks(&ada.id).unwrap().len(), 1, "nothing was added");
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rewording_an_overdue_check_says_its_date_has_passed() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        let overdue = check(&ada.id, "Did the fix hold?", now() - chrono::Duration::days(1));
+        office.db().save_check(&overdue).unwrap();
+
+        let reworded = office.check_later_tool("run-1", &ada, &json!({ "id": overdue.id, "how": "Ask Bo whether the fix held" })).unwrap();
+        let note = reworded["note"].as_str().unwrap();
+        assert!(note.starts_with("Only what you passed changed, and it keeps its id. Its due date has already passed: once that date's run is done, it comes back only if you pass inDays or at."), "{note}");
+        assert!(!note.contains("On its due date"), "{note}");
+        assert_eq!(office.db().check(&overdue.id).unwrap().unwrap(), Check { how: "Ask Bo whether the fix held".into(), ..overdue });
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_check_that_is_closed_not_yours_or_a_pull_request_watch_is_not_changed() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        let due = now() + chrono::Duration::days(2);
+        let mine = check(&ada.id, "Did the fix hold?", due);
+        let theirs = check("bo", "Did signups move?", due);
+        let done = Check { state: CheckState::Done, ..check(&ada.id, "Did the price update?", due) };
+        let dropped = Check { state: CheckState::Dropped, ..check(&ada.id, "Did the refund land?", due) };
+        let watch = Check { pr: Some(PrWatch { url: PR.into(), ended: None }), ..check(&ada.id, "Was pull request acme/shop#12 merged or closed?", due) };
+        let ended = Check {
+            pr: Some(PrWatch { url: PR.into(), ended: Some(PrEnd { state: PrState::Merged, at: now() }) }),
+            ..check(&ada.id, "Pull request acme/shop#12 was merged.", now())
+        };
+        for c in [&mine, &theirs, &done, &dropped, &watch, &ended] {
+            office.db().save_check(c).unwrap();
+        }
+        let change = |id: &str, mut args: Value| {
+            args["id"] = id.into();
+            office.check_later_tool("run-1", &ada, &args).unwrap_err()
+        };
+
+        for id in ["no-such-check", theirs.id.as_str()] {
+            let err = change(id, json!({ "how": "Ask Bo" }));
+            assert_eq!(err.code, crate::error::ErrorCode::NotFound, "another employee's check reads as unknown");
+            assert_eq!(err.message, format!("'{id}' is not one of your checks. Call my_checks() for your open ones."));
+        }
+        for c in [&done, &dropped] {
+            assert_eq!(change(&c.id, json!({ "inDays": 3 })).message, "that check is already closed: set a new check_later, without an id, for what is still to do");
+        }
+        assert_eq!(
+            change(&watch.id, json!({ "inDays": 3 })).message,
+            "that check watches a pull request, so it cannot be changed: close it with check_done, and call wake_on_pr if you still need to know when it ends"
+        );
+        assert_eq!(
+            change(&ended.id, json!({ "how": "Read the release notes" })).message,
+            "that pull request has ended, so its watch cannot be changed: close it with check_done, and set a new check_later, without an id, for anything still to do"
+        );
+        let numeric = office.check_later_tool("run-1", &ada, &json!({ "id": 12, "what": "Did the fix hold?", "how": "Ask Bo" })).unwrap_err();
+        assert_eq!(numeric.message, "id is one of your checks' ids as text: my_checks lists them");
+        // Setting a check that reads like a watch is a new check: it never moves the watch.
+        let like = office.check_later_tool("run-1", &ada, &json!({ "what": watch.what.clone(), "how": "Open it on GitHub", "inDays": 3 })).unwrap();
+        assert_ne!(like["check"]["id"], json!(watch.id));
+        for nothing in [json!({}), json!({ "what": " ", "how": "" })] {
+            assert_eq!(change(&mine.id, nothing).message, "pass what, how, inDays or at with the id: only what you pass changes");
+        }
+        for c in [&mine, &theirs, &done, &dropped, &watch, &ended] {
+            assert_eq!(office.db().check(&c.id).unwrap().unwrap(), *c, "{} is as it was", c.what);
+        }
+
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_run_doing_a_check_can_move_it_to_a_later_day() {
+        let ada = employee_named("ada");
+        let (office, dir) = office_with(&ada).await;
+        office.db().set_held_until(Some(now() + chrono::Duration::days(30))).unwrap();
+        office.delete_schedule(&office.schedules(&ada.id).unwrap()[0].id).unwrap(); // the weekly review
+        let c = check(&ada.id, "Did the listing go live?", now() - chrono::Duration::hours(1));
+        office.db().save_check(&c).unwrap();
+        let runs = || office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        office.tick(now()).unwrap();
+        let doing = runs().remove(0);
+        assert_eq!(doing.check_id(), Some(c.id.as_str()));
+
+        office.check_later_tool(&doing.id, &ada, &json!({ "id": c.id, "inDays": 2, "how": "Open the store listing; if it is still in review, ask Bo" })).unwrap();
+        let moved = office.db().check(&c.id).unwrap().unwrap();
+        assert_eq!(moved, Check { due_at: moved.due_at, how: "Open the store listing; if it is still in review, ask Bo".into(), ..c.clone() }, "the same open check");
+        assert!(moved.due_at > now() + chrono::Duration::days(1));
+
+        // The run ends without closing it: it comes due again on its new date, once.
+        let mut over = doing.clone();
+        over.state = RunState::Succeeded;
+        over.ended_at = Some(now());
+        office.db().save_run(&over).unwrap();
+        office.tick(now()).unwrap();
+        assert_eq!(runs().len(), 1, "nothing before its new date");
+        office.tick(moved.due_at).unwrap();
+        let got = runs();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[0].check_id(), Some(c.id.as_str()));
+        assert!(matches!(&got[0].kind, RunKind::Scheduled { slot, .. } if *slot == moved.due_at));
+        assert!(got[0].prompt.contains("How: Open the store listing; if it is still in review, ask Bo"), "{}", got[0].prompt);
+        office.tick(moved.due_at + chrono::Duration::hours(1)).unwrap();
+        assert_eq!(runs().len(), 2);
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
