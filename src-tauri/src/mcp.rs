@@ -89,6 +89,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "notify" => office.notify_tool(&run_id, &me, args),
         "close_ask" => office.close_ask_tool(&me, s("key"), s("reason")),
         "propose_company_line" => office.propose_company_line_tool(&run_id, &me, args),
+        "update_profile" => office.update_profile_tool(&run_id, &me, args),
         "report_number" => office.report_number_tool(&run_id, args),
         "catalog" => office.catalog_tool(),
         "propose_hire" => office.propose_hire_tool(&run_id, &me, args),
@@ -244,6 +245,15 @@ fn tools() -> Value {
                 "line": { "type": "string", "description": "One fact, at most 300 characters, e.g. 'Refunds over 100 go to Bo.'" },
                 "why": { "type": "string", "description": "One line, at most 140 characters: why everyone should know it." }
             }), &["section", "line", "why"]),
+        },
+        {
+            "name": "update_profile",
+            "description": "Change your own profile: your title, the description under it, or your objective, which head your handbook. Use it when the person you work for gives you a new title, role or responsibility, or asks you to fix your profile. In a conversation with them it changes at once; from any other run it goes to them on a card first. Give only the fields that change, each written in full as it should now read.",
+            "inputSchema": obj(json!({
+                "title": { "type": "string", "description": "Optional. Your job title, at most 60 characters, e.g. 'Member of technical staff'." },
+                "description": { "type": "string", "description": "Optional. What you do, in a sentence or two, at most 1000 characters." },
+                "objective": { "type": "string", "description": "Optional. What success looks like in your work, at most 1000 characters." }
+            }), &[]),
         },
         {
             "name": "report_number",

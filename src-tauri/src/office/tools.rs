@@ -402,6 +402,39 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         Ok(json!({ "notified": notified, "note": note }))
     }
 
+    /// Changes the caller's own title, description or objective (`cards::profile_change`): at once in a run you are in
+    /// (`ceo_present`), where you asked for it, and from any other run on a card that makes the change when you tap Use
+    /// it (`carry_out`). Its file shows each field now and proposed; a newer change takes the older one's place.
+    pub fn update_profile_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
+        let change = cards::profile_change(args)?;
+        let (run, ceo) = {
+            let db = self.db();
+            (db.run(caller_run)?.ok_or_else(|| AppError::not_found("run not found"))?.run, ceo_of(&db)?)
+        };
+        if ceo_present(&run) {
+            let db = self.db();
+            self.change_profile(&db, &caller.id, &change)?;
+            let note = format!("Done: your profile reads this now, and your handbook shows it from your next run. Tell {ceo} what changed in your reply.");
+            return Ok(json!({ "updated": true, "note": note }));
+        }
+        let fields = change.fields(caller);
+        let text = fields.iter().map(|(name, now, to)| format!("## {name}\n\nNow: {}\n\nProposed: {to}\n", if now.trim().is_empty() { "not set" } else { now.trim() })).collect::<Vec<_>>().join("\n");
+        let names = fields.iter().map(|(name, ..)| name.to_lowercase()).collect::<Vec<_>>().join(" and ");
+        let dir = self.employee_dir(&caller.id).join("workspace").join("proposals");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("profile.md");
+        own_skills::write_recorded(&path, own_skills::NOTES, Some(&text))?;
+        let key = format!("profile:{}", caller.slug);
+        let why = claude::clip(&format!("Changes their {names}."), cards::WHY_CHARS);
+        let mut card = Card::new(&format!("Use {}'s update to their profile?", caller.name), Some(why), Some(key.clone()), CardAsk::Choices { choices: vec!["Use it".into()], recommended: 0, details: vec![] });
+        card.file = Some(fs::canonicalize(&path)?.to_string_lossy().into_owned());
+        card.proposal = Some(Proposal::Profile(change));
+        let edit = !self.own_pending(caller, &key)?.is_empty();
+        let (_, notified) = self.ask_card(caller_run, caller, card, edit)?;
+        let note = format!("Recorded. {ceo} sees it on a card, and OmegaStar changes your profile when they tap Use it. Their answer comes back to you. Finish this run now; do not wait for it.");
+        Ok(json!({ "updated": false, "notified": notified, "note": note }))
+    }
+
     /// Whether run `run_id` is a turn of a conversation you sent a message in within LIVE of `at`, where its cards show
     /// anyway.
     pub(super) fn in_live_conversation(&self, run_id: &str, at: chrono::DateTime<chrono::Utc>) -> Result<bool> {
@@ -1006,6 +1039,51 @@ mod tests {
         o.db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
         let told = Arc::new(Told::default());
         (Office::open(o.dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap(), told)
+    }
+
+    #[tokio::test]
+    async fn a_profile_changes_at_once_in_a_conversation_and_on_a_card_elsewhere() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let chat = saved_run(&o.db, &ada, RunKind::Chat, "You're our member of technical staff now.", RunState::Succeeded, 5, None);
+        let alone = saved_run(&o.db, &ada, standup("s1"), "Review your week.", RunState::Succeeded, 5, None);
+        let (office, told) = told_office(&o).await;
+        let profile = || office.db().employee(&ada.id).unwrap().unwrap();
+
+        let v = office.update_profile_tool(&chat.id, &ada, &json!({ "title": "  Member of technical staff\n" })).unwrap();
+        assert_eq!(v["updated"], true, "{v}");
+        let now = profile();
+        assert_eq!((now.title.as_str(), now.description.as_str()), ("Member of technical staff", ada.description.as_str()), "only the field given changes");
+        assert!(saved(&o.db, &chat.id).cards.is_empty(), "you asked for it, so no card");
+
+        let change = json!({ "description": "Runs the test machines.", "objective": "Every PR verified." });
+        let v = office.update_profile_tool(&alone.id, &now, &change).unwrap();
+        assert_eq!((v["updated"].clone(), v["notified"].clone()), (json!(false), json!(true)), "{v}");
+        assert_eq!(profile(), now, "nothing changes until you use it");
+        let card = saved(&o.db, &alone.id).cards.remove(0);
+        assert_eq!((card.message.as_str(), card.key.as_deref(), card.why.as_deref()), ("Use Ada's update to their profile?", Some("profile:ada"), Some("Changes their description and objective.")));
+        let file = fs::read_to_string(card.file.as_deref().unwrap()).unwrap();
+        assert!(file.contains("## Description\n\nNow: ") && file.contains("Proposed: Runs the test machines.") && !file.contains("## Title"), "{file}");
+        let v = office.update_profile_tool(&alone.id, &now, &change).unwrap();
+        assert_eq!(v["notified"], false, "the same update again is the same card");
+        assert_eq!(saved(&o.db, &alone.id).cards.len(), 1);
+
+        let replies = office.answer_card(&alone.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        let used = profile();
+        assert_eq!((used.title.as_str(), used.description.as_str(), used.objective.as_str()), ("Member of technical staff", "Runs the test machines.", "Every PR verified."));
+        assert!(replies[0].prompt.ends_with("Used: your profile reads your update now, and your handbook shows it from your next run."), "{}", replies[0].prompt);
+        assert_eq!(told.0.lock().unwrap().len(), 1);
+        drop(office);
+    }
+
+    #[test]
+    fn a_profile_change_needs_a_field_and_keeps_each_short() {
+        assert!(cards::profile_change(&json!({})).unwrap_err().to_string().contains("at least one of title"));
+        assert!(cards::profile_change(&json!({ "title": " " })).is_err(), "a blank field is refused, not a clear");
+        assert!(cards::profile_change(&json!({ "title": "x".repeat(61) })).is_err());
+        assert!(cards::profile_change(&json!({ "objective": "x".repeat(1001) })).is_err());
+        let change = cards::profile_change(&json!({ "title": "Lead", "name": "Someone else", "clearance": "full" })).unwrap();
+        assert_eq!(change, ProfileChange { title: Some("Lead".into()), ..Default::default() }, "only title, description and objective");
     }
 
     #[tokio::test]

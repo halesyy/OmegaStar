@@ -111,6 +111,19 @@ impl Office {
         Ok(())
     }
 
+    /// Changes an employee's own title, description or objective as `change` says.
+    pub(super) fn change_profile(&self, db: &Store, employee_id: &str, change: &ProfileChange) -> Result<Employee> {
+        let mut e = db.employee(employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+        change.apply(&mut e);
+        Self::edit_org(db, |org| {
+            org.employees.retain(|x| x.id != e.id);
+            org.employees.push(e.clone());
+            Ok(())
+        })?;
+        self.sink().org_changed();
+        Ok(e)
+    }
+
     /// Carries out a proposal card `run` raised, now that you went ahead: adds a line to the company page, or writes the
     /// employee's saved version (the card's file) into what they own or the company page. You decided, so it stands like
     /// your own edit: a run that changed the same file meanwhile has its change shown to you, not put back over it.
@@ -130,6 +143,9 @@ impl Office {
             }
             Some(Proposal::Owns) => {
                 record(db, &self.employee_dir(&run.employee_id), &run.employee_id, own_skills::OWN, own_skills::OWN_FILE, Some(&saved()?))?;
+            }
+            Some(Proposal::Profile(change)) => {
+                self.change_profile(db, &run.employee_id, change)?;
             }
             // Its reply run, which `answer_card` starts with the rest of the answers, is all it does.
             Some(Proposal::Resume { .. }) | None => {}

@@ -425,6 +425,32 @@ pub fn wants_attachment(card: &Card) -> bool {
     text.contains("pull request") || text.split(|c: char| !c.is_alphanumeric()).any(|w| NAMES.contains(&w))
 }
 
+/// The longest title `update_profile` sets.
+const PROFILE_TITLE_CHARS: usize = 60;
+/// The longest description or objective `update_profile` sets.
+const PROFILE_TEXT_CHARS: usize = 1000;
+
+/// The change `update_profile` asks for, from its title, description and objective, at least one of them given.
+pub fn profile_change(args: &Value) -> Result<ProfileChange> {
+    let field = |k: &str, max: usize| -> Result<Option<String>> {
+        let Some(raw) = args.get(k).and_then(Value::as_str) else { return Ok(None) };
+        let v = if k == "title" { one_line(raw) } else { raw.trim().to_string() };
+        if v.is_empty() || v.chars().count() > max {
+            return Err(AppError::invalid(format!("{k} is at most {max} characters, and not blank: leave it out to keep yours.")));
+        }
+        Ok(Some(v))
+    };
+    let change = ProfileChange {
+        title: field("title", PROFILE_TITLE_CHARS)?,
+        description: field("description", PROFILE_TEXT_CHARS)?,
+        objective: field("objective", PROFILE_TEXT_CHARS)?,
+    };
+    if change == ProfileChange::default() {
+        return Err(AppError::invalid("Give at least one of title, description or objective."));
+    }
+    Ok(change)
+}
+
 /// The card `propose_company_line` raises: `line` as a bullet under the company page's `section`, with `why` under the
 /// question. Keyed by the section and the line, so the same line proposed again, by anyone, is the same card.
 pub fn company_line_card(section: &str, line: &str, why: &str) -> Result<Card> {
@@ -558,6 +584,7 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
         (Proposal::CompanyLine { .. }, false) => "Not added.".into(),
         (Proposal::Owns, true) => "Used: your update to what you own is in what-you-own.md now.".into(),
         (Proposal::CompanyPage, true) => "Used: your change to the company page is on it now.".into(),
+        (Proposal::Profile(_), true) => "Used: your profile reads your update now, and your handbook shows it from your next run.".into(),
         (_, false) => "Not used.".into(),
     }
 }

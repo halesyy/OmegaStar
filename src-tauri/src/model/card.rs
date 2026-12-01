@@ -170,6 +170,38 @@ pub enum Proposal {
     CompanyPage,
     /// Starts one run that finishes only what `helpers` were doing when Claude Code stopped them (`Run::loose_ends`).
     Resume { helpers: Vec<String> },
+    /// Changes the employee's own title, description or objective (`update_profile`).
+    Profile(ProfileChange),
+}
+
+/// What an employee changes on their own profile: each field given replaces theirs, and one left out stays as it is.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective: Option<String>,
+}
+
+impl ProfileChange {
+    /// The fields it changes, as (name, now, proposed), in the order the profile shows them.
+    pub fn fields<'a>(&'a self, e: &'a Employee) -> Vec<(&'static str, &'a str, &'a str)> {
+        [("Title", &e.title, &self.title), ("Description", &e.description, &self.description), ("Objective", &e.objective, &self.objective)]
+            .into_iter()
+            .filter_map(|(name, now, to)| to.as_deref().map(|to| (name, now.as_str(), to)))
+            .collect()
+    }
+
+    pub fn apply(&self, e: &mut Employee) {
+        for (field, to) in [(&mut e.title, &self.title), (&mut e.description, &self.description), (&mut e.objective, &self.objective)] {
+            if let Some(to) = to {
+                field.clone_from(to);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -355,6 +387,9 @@ mod tests {
         let resume = Proposal::Resume { helpers: vec!["Check the totals".into()] };
         assert_eq!(serde_json::to_value(&resume).unwrap(), json!({ "type": "resume", "helpers": ["Check the totals"] }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "resume", "helpers": ["Check the totals"] })).unwrap(), resume);
+        let profile = Proposal::Profile(ProfileChange { title: Some("Member of technical staff".into()), ..Default::default() });
+        assert_eq!(serde_json::to_value(&profile).unwrap(), json!({ "type": "profile", "title": "Member of technical staff" }));
+        assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "profile", "title": "Member of technical staff" })).unwrap(), profile);
         let reply = |v: Value| serde_json::from_value::<CardReply>(v).unwrap();
         let until: Ts = "2026-11-02T09:00:00Z".parse().unwrap();
         assert_eq!(reply(json!({ "type": "later", "until": "2026-11-02T09:00:00Z" })), CardReply::Later { until });

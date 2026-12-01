@@ -190,11 +190,13 @@ export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replace
 // held: not sent yet, since its run still asks something else; it goes with the rest once nothing is left open
 export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boolean };   // text: the fixed answer sent, empty when nothing was
 /** What a card proposes to change for everyone: a line for the company page under one of its headings, or a new
- *  version of what the employee owns or of the company page, which the card's file holds. resume: one run that
+ *  version of what the employee owns or of the company page, which the card's file holds. profile: the employee's own
+ *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
   | { type: "companyLine"; section: string; line: string } | { type: "owns" } | { type: "companyPage" }
-  | { type: "resume"; helpers: string[] };
+  | { type: "resume"; helpers: string[] }
+  | { type: "profile"; title?: string; description?: string; objective?: string };
 /** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
  *  so the same question from anyone is one Inbox item; null on cards asked before keys. file: the file it is about, as
  *  a full path: a draft (`card_file` reads it) or a video or recording (it plays from `omega-media`). files: two to four
