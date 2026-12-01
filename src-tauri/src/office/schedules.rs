@@ -3,8 +3,9 @@
 use super::*;
 use crate::gh::{Gh, GhError, PrLink};
 
-/// Checks an employee may hold open at once; more means they are using the tool as a notebook.
-const MAX_OPEN_CHECKS: usize = 20;
+/// Checks an employee may hold open at once: a stop for a run that sets checks without end, far above what real work
+/// holds. An open check costs nothing until it is due, and due checks already run one at a time per employee.
+const MAX_OPEN_CHECKS: usize = 1000;
 /// The soonest a check comes due: a check waits for something to show, it does not poll for it.
 const MIN_CHECK_HOURS: i64 = 6;
 /// Days a pull request watch waits before it comes due as a plain check: a pull request nobody merged or closed in a
@@ -1097,7 +1098,7 @@ mod tests {
         for i in 1..MAX_OPEN_CHECKS {
             office.db().save_check(&check(&ada.id, &format!("Did week {i} close?"), now() + chrono::Duration::days(1))).unwrap();
         }
-        assert!(set("Something new?", 1.0, "run-2").unwrap_err().message.contains("20 open checks"));
+        assert!(set("Something new?", 1.0, "run-2").unwrap_err().message.contains(&format!("{MAX_OPEN_CHECKS} open checks")));
         let before = now();
         let again = set("  did the LISTING go   live? ", 2.0, "run-2").unwrap();
         let after = now();
