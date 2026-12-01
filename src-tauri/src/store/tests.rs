@@ -726,6 +726,7 @@ fn every_kind(i: usize) -> Vec<RunKind> {
         RunKind::HireDecided { proposal_id: format!("proposal-{i}"), approved: true },
         RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None },
         RunKind::ReplyCheck { request_id: format!("request-{i}"), person_id: person() },
+        RunKind::WaitLook { check_id: format!("wait-{i}") },
         RunKind::Nudge { request_id: format!("request-{i}"), person_id: person() },
         RunKind::Unanswered { request_id: format!("request-{i}"), person_id: person() },
     ]

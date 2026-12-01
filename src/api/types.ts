@@ -150,6 +150,7 @@ export type RunKind =
   | { type: "replyCheck"; requestId: string; personId: string }
   | { type: "nudge"; requestId: string; personId: string }
   | { type: "unanswered"; requestId: string; personId: string }
+  | { type: "waitLook"; checkId: string }   // OmegaStar's own short look for something an open wait is waiting for
   | { type: "organize"; imported: ImportedSkill[]; settled: boolean }
   | { type: "reply"; toRunId: string; label: string; task: boolean; card: boolean }    // your reply to a report or in a conversation (task); label = what it was; card: OmegaStar wrote it from your answer on a card
   | { type: "task"; label: string; from: string | null; context: string }   // a conversation you started; from and context: an older build's chat it began in
@@ -286,7 +287,7 @@ export type Check = {
   id: string; employeeId: string; what: string; how: string;
   dueAt: string; state: CheckState; createdAt: string; runId: string | null;
   closedAt: string | null; result: string | null;
-  /** A wait for something from outside the office: its dueAt is the day to chase or drop it, and arrived is set once a colleague handed it over. */
+  /** A wait for something from outside the office: its dueAt is the day to chase or drop it, and arrived is set once a colleague handed it over or OmegaStar's look found it. */
   wait?: { arrived: { at: string; by: string; found: string } | null };
 };
 export type SkillRevision = SkillChange & {

@@ -10,6 +10,13 @@ fn locator_text(d: &Delivery) -> String {
     }
 }
 
+/// The frame of a look for something an employee is waiting for (`RunKind::WaitLook`): its wait is the first message.
+const LOOK_FRAME: &str = "OmegaStar started this short look for something you are waiting for; your wait is below. Look for it \
+only where its how says, read-only: send nothing, change nothing, raise no card, and start none of the work its how describes \
+for when it comes. Call `look_result` once: found, with who it is from, its subject or title, when it came, its message id or \
+link, and the gist; or notYet when it is not there. If it is there, the wait comes back to you at once to deal with. Then end \
+with one line. If you cannot reach the place, do not call it; say why in one line.";
+
 /// The frame of a reply check, nudge or give-up.
 fn watch_frame(s: &Snapshot, run: &Run, autonomous: &str) -> String {
     let person = s.replier.as_deref().unwrap_or("The person");
@@ -214,6 +221,7 @@ other work, so do only this: anything else you are doing carries on elsewhere. {
             format!("{ceo} decided on a hire you proposed; the decision is below. Act on it now, then finish with a short report. {autonomous}")
         }
         RunKind::ReplyCheck { .. } | RunKind::Nudge { .. } | RunKind::Unanswered { .. } => watch_frame(s, run, &autonomous),
+        RunKind::WaitLook { .. } => LOOK_FRAME.into(),
     }
 }
 

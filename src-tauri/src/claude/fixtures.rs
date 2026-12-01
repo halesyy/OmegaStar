@@ -68,6 +68,7 @@ pub(super) fn every_text() -> Vec<String> {
         request(|request_id, person_id| RunKind::ReplyCheck { request_id, person_id }),
         request(|request_id, person_id| RunKind::Nudge { request_id, person_id }),
         request(|request_id, person_id| RunKind::Unanswered { request_id, person_id }),
+        RunKind::WaitLook { check_id: "c1".into() },
     ];
     let mut texts = vec![handbook(&s)];
     texts.extend(kinds.into_iter().map(|k| system_prompt(&s, &run(k))));

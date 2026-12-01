@@ -51,12 +51,12 @@ impl Store {
     }
 
     /// An employee's newest report since `since`: a work run that succeeded with something to say, other than a
-    /// turn of a conversation, a reply check, a nudge, a tidy or a quiet run that raised nothing.
+    /// turn of a conversation, a reply check, a look for a wait, a nudge, a tidy or a quiet run that raised nothing.
     pub fn last_report(&self, employee_id: &str, since: Ts) -> Result<Option<Run>> {
         Ok(self
             .runs_where(
                 "WHERE employee_id = ? AND created_at >= ? AND lane = 'work' AND state = 'succeeded' AND json_valid(data)
-                   AND json_extract(data, '$.kind.type') NOT IN ('task', 'reply', 'replyCheck', 'nudge', 'tidy')
+                   AND json_extract(data, '$.kind.type') NOT IN ('task', 'reply', 'replyCheck', 'waitLook', 'nudge', 'tidy')
                    AND json_extract(data, '$.kind.thread') IS NULL
                    AND NOT (COALESCE(json_extract(data, '$.kind.quiet'), 0) = 1 AND COALESCE(json_array_length(data, '$.needsYou'), 0) = 0)
                    AND trim(COALESCE(json_extract(data, '$.summary'), '')) != ''
@@ -90,6 +90,7 @@ impl Store {
                  AND lane = 'work'
                  AND json_extract(data, '$.kind.type') IS NOT 'reply'
                  AND json_extract(data, '$.kind.type') IS NOT 'replyCheck'
+                 AND json_extract(data, '$.kind.type') IS NOT 'waitLook'
                  AND json_extract(data, '$.kind.type') IS NOT 'task'
                  AND NOT (json_extract(data, '$.kind.type') = 'answered' AND json_extract(data, '$.kind.thread') IS NOT NULL)
                  AND ((employee_id IN (SELECT value FROM json_each(?)) AND parent_run_id IS NULL)

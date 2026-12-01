@@ -45,6 +45,7 @@ pub fn kind_label(k: &RunKind) -> String {
         RunKind::ReplyCheck { .. } => "reply check".into(),
         RunKind::Nudge { .. } => "nudge to a person".into(),
         RunKind::Unanswered { .. } => "no reply to a request".into(),
+        RunKind::WaitLook { .. } => "look for a wait".into(),
     }
 }
 

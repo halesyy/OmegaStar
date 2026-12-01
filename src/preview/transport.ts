@@ -199,7 +199,7 @@ export function previewTransport(): Transport {
     return { root, replies, related: related ? (w.related[rootId] ?? []).filter(byId).map((id) => threadOf(id, false)) : [] };
   }
   // Conversations, the replies to reports and the checks on requests run beside the work an employee is given.
-  const workLane = (r: Run) => !["task", "reply", "chat", "answered", "replyCheck", "nudge", "unanswered"].includes(r.kind.type);
+  const workLane = (r: Run) => !["task", "reply", "chat", "answered", "replyCheck", "nudge", "unanswered", "waitLook"].includes(r.kind.type);
 
   function view(e: Employee): EmployeeView {
     const mine = w.runs.filter((r) => r.employeeId === e.id);

@@ -140,15 +140,22 @@ fn interval(age: Duration, native: bool, in_hours: bool, s: &WatchSettings, fail
 pub fn plan<Tz: TimeZone>(f: &Facts, s: &WatchSettings, tz: &Tz) -> WatchPlan {
     let h = &s.hours;
     let base = f.acked_at.map_or(f.start, |a| a.max(f.start));
-    let prev = f.last_checked_at.unwrap_or(f.start);
-    let next = prev + interval((prev - f.start).max(Duration::zero()), f.native, in_hours(prev, h, tz), s, f.failures);
-    let next_check_at = if f.native { next } else { open_at(next, h, tz) };
+    let next_check_at = next_check_at(f.start, f.last_checked_at, f.failures, f.native, s, tz);
     let nudge_at = (s.nudge_after_days > 0 && !f.nudged).then(|| match f.due_at {
         Some(due) if due > base => open_at(due, h, tz),
         _ => add_business_days(base, s.nudge_after_days, h, tz),
     });
     let give_up_at = add_business_days(f.due_at.map_or(base, |d| d.max(base)), s.give_up_after_days, h, tz);
     WatchPlan { next_check_at, nudge_at, give_up_at }
+}
+
+/// When the next look falls after the last one (`last`, else `start`), spaced by how long it has waited and how many
+/// looks in a row failed. One the Office cannot read itself (not `native`) falls in business hours.
+pub fn next_check_at<Tz: TimeZone>(start: Ts, last: Option<Ts>, failures: u32, native: bool, s: &WatchSettings, tz: &Tz) -> Ts {
+    let h = &s.hours;
+    let prev = last.unwrap_or(start);
+    let next = prev + interval((prev - start).max(Duration::zero()), native, in_hours(prev, h, tz), s, failures);
+    if native { next } else { open_at(next, h, tz) }
 }
 
 fn is_business_day(date: NaiveDate, h: &BusinessHours) -> bool {

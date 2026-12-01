@@ -44,8 +44,8 @@ impl Office {
         let working = live.iter().filter(|r| r.state == RunState::Running).count() as u32;
         let waiting = live.len() as u32 - working;
         let recent = db.work_runs(&e.id, 10)?;
-        // A reply check that failed shows on its request's card; it is not the employee's problem.
-        let last_finished = recent.iter().filter(|r| !matches!(r.kind, RunKind::ReplyCheck { .. })).find(|r| r.state.is_finished());
+        // A reply check or a look that failed is OmegaStar's to retry; it is not the employee's problem.
+        let last_finished = recent.iter().filter(|r| !matches!(r.kind, RunKind::ReplyCheck { .. } | RunKind::WaitLook { .. })).find(|r| r.state.is_finished());
         let last_worked_at = db
             .recent_runs(Some(&e.id), 10)?
             .iter()

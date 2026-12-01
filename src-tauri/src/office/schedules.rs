@@ -373,9 +373,9 @@ impl Office {
     }
 
     /// `wait_for`: sets `caller` a wait, an open check for something from outside the office that a colleague who sees
-    /// it turn up hands over with `arrived`. Its date, which must be given, is the day to chase or drop it, at least
-    /// `MIN_CHECK_HOURS` out. A wait whose what reads the same as one of the caller's open waits not handed over yet moves
-    /// that one to the new date instead.
+    /// it turn up hands over with `arrived`, and that OmegaStar looks for too unless `look` is false. Its date, which must
+    /// be given, is the day to chase or drop it, at least `MIN_CHECK_HOURS` out. A wait whose what reads the same as one of
+    /// the caller's open waits not handed over yet moves that one to the new date instead, and takes `look` if given.
     pub fn wait_for_tool(&self, run_id: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let text = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let (what, how) = (text("waitingFor"), text("how"));
@@ -384,6 +384,10 @@ impl Office {
                 "waitingFor and how are both required: what you are waiting for, from whom and where it would land, and how you will look for it, what you will do when it comes and what you will do if the date passes without it",
             ));
         }
+        let look = match args.get("look") {
+            Some(v) if !v.is_null() && !v.is_boolean() => return Err(AppError::invalid("look is true or false")),
+            v => v.and_then(Value::as_bool),
+        };
         let at = now();
         let tz = self.settings()?.zone();
         let wanted = due_from(args, at, &tz)?
@@ -393,9 +397,12 @@ impl Office {
         let (c, moved) = {
             let db = self.db();
             let open = db.checks(&caller.id, Some(CheckState::Open))?;
-            match open.iter().find(|c| c.wait.as_ref().is_some_and(|w| w.arrived.is_none()) && same_check(&c.what, &what)) {
+            match open.iter().find(|c| c.waiting() && same_check(&c.what, &what)) {
                 Some(c) => {
-                    let c = Check { due_at, ..c.clone() };
+                    let mut c = Check { due_at, ..c.clone() };
+                    if let (Some(look), Some(w)) = (look, c.wait.as_mut()) {
+                        w.look = look;
+                    }
                     db.save_check(&c)?;
                     (c, true)
                 }
@@ -415,7 +422,7 @@ impl Office {
                         closed_at: None,
                         result: None,
                         pr: None,
-                        wait: Some(Wait::default()),
+                        wait: Some(Wait { look: look.unwrap_or(true), ..Wait::default() }),
                     };
                     db.save_check(&c)?;
                     (c, false)
@@ -430,8 +437,13 @@ impl Office {
         if moved {
             note.push_str("You were already waiting for this, so that wait moved to the new date instead of adding another. ");
         }
+        let looks = if c.wait.as_ref().is_some_and(|w| w.look) {
+            ", and OmegaStar also looks for it now and then in working hours, in a short run of yours that only looks where how says"
+        } else {
+            ""
+        };
         note.push_str(&format!(
-            "Colleagues now see this wait at the start of their runs and bring it to you with arrived when it turns up in their work. If it has not come by {}, it comes back to you then to chase or drop. Either way it comes into this conversation if you set it in one that is still open, or else as a quiet run of yours. So do not also set a check_later for it, and do not look for it yourself in the meantime.",
+            "Colleagues now see this wait at the start of their runs and bring it to you with arrived when it turns up in their work{looks}. If it has not come by {}, it comes back to you then to chase or drop. Either way it comes into this conversation if you set it in one that is still open, or else as a quiet run of yours. So do not also set a check_later for it, and do not look for it yourself in the meantime.",
             c.due_at.with_timezone(&tz).format("%A %-d %B at %-I:%M %P")
         ));
         Ok(json!({ "check": c, "note": note }))
@@ -454,14 +466,13 @@ impl Office {
                     "'{id}' is not a wait. Use a wait id from the list of what colleagues are waiting for, at the top of this run."
                 )));
             };
-            let Some(wait) = c.wait.as_mut().filter(|w| w.arrived.is_none() && c.state == CheckState::Open) else {
+            if !c.waiting() {
                 return Ok(json!({ "note": "That wait was already handed over, so there is nothing to do." }));
-            };
+            }
             if c.employee_id == caller.id {
                 return Ok(json!({ "note": "That wait is yours: carry on with it, and close it with check_done once it is dealt with." }));
             }
-            wait.arrived = Some(Arrival { at, by: caller.name.clone(), found: found.to_string() });
-            c.due_at = at;
+            c.arrive(Arrival { at, by: caller.name.clone(), found: found.to_string() });
             db.save_check(&c)?;
             db.employee(&c.employee_id)?.map_or_else(|| "Its owner".to_string(), |e| e.name)
         };
@@ -1877,6 +1888,7 @@ mod tests {
         let undated = set(json!({ "waitingFor": SUPPLIER, "how": "Search the support inbox" })).unwrap_err();
         assert_eq!(undated.message, "give inDays or at: the day you will chase it, or give up on it, if it has not come by then");
         assert!(set(json!({ "waitingFor": SUPPLIER, "inDays": 3 })).unwrap_err().message.starts_with("waitingFor and how are both required"));
+        assert_eq!(set(json!({ "waitingFor": SUPPLIER, "how": "Search the support inbox", "inDays": 3, "look": "no" })).unwrap_err().message, "look is true or false");
         assert!(office.checks(&ada.id).unwrap().is_empty(), "nothing was set");
 
         let first = set(json!({ "waitingFor": SUPPLIER, "how": "Search the support inbox", "inDays": 3 })).unwrap();
@@ -1919,7 +1931,7 @@ mod tests {
         let arrival = stored.wait.clone().unwrap().arrived.unwrap();
         assert_eq!((arrival.by.as_str(), arrival.found.as_str()), ("Bo", FOUND));
         assert!(arrival.at >= before && arrival.at <= after);
-        assert_eq!(stored, Check { due_at: arrival.at, wait: Some(Wait { arrived: Some(arrival.clone()) }), ..wait.clone() }, "one write: the arrival, due now, nothing else");
+        assert_eq!(stored, Check { due_at: arrival.at, wait: Some(Wait { arrived: Some(arrival.clone()), ..Wait::default() }), ..wait.clone() }, "one write: the arrival, due now, nothing else");
 
         // The app restarts before the scheduler's next pass: the wait is still there to run, once.
         drop(office);

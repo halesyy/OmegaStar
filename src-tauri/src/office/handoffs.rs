@@ -775,7 +775,12 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
                 "This began with {}'s reply to a request from {employee}, not a message from {ceo}.",
                 chain.person.as_deref().unwrap_or("a former member")
             ),
-            RunKind::Tidy { .. } | RunKind::Organize { .. } | RunKind::ReplyCheck { .. } | RunKind::Nudge { .. } | RunKind::Unanswered { .. } => {
+            RunKind::Tidy { .. }
+            | RunKind::Organize { .. }
+            | RunKind::ReplyCheck { .. }
+            | RunKind::Nudge { .. }
+            | RunKind::Unanswered { .. }
+            | RunKind::WaitLook { .. } => {
                 format!("This began with {employee}'s {}, which OmegaStar started, not a message from {ceo}.", claude::kind_label(&r.kind))
             }
             // A hand-off is never an origin: the walk goes on past it.
