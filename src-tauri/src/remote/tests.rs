@@ -226,6 +226,11 @@ async fn a_phone_pairs_reads_acts_hears_changes_and_is_unpaired() {
     let inbox = phone.call("inbox", json!({}), None).await;
     assert_eq!(inbox["ok"], true);
     assert!(inbox["ret"]["threads"].as_array().unwrap().iter().any(|t| t["root"]["id"] == f.carded.as_str()));
+    let save = json!({ "runId": f.carded, "card": 0, "base": "Two belts and a pump.", "text": "Two belts, a pump and a seal kit." });
+    let saved_file = phone.call("save_card_file", save, Some("5e7a1c2b-3d4f-4a6b-8c9d-0e1f2a3b4c5d")).await;
+    assert_eq!((&saved_file["ok"], &saved_file["ret"]), (&json!(true), &Value::Null));
+    assert_eq!(std::fs::read_to_string(f.dir.join("order.md")).unwrap(), "Two belts, a pump and a seal kit.");
+    assert!(f.office.run(&f.carded).unwrap().cards[0].edited);
     let answer = json!({ "runId": f.carded, "card": 0, "answer": { "type": "choice", "index": 1 } });
     assert_eq!(phone.call("answer_card", answer, Some("0b5c6d3e-8f1a-4b2c-9d7e-6a5f4e3d2c1b")).await["ok"], true);
     assert!(f.office.run(&f.carded).unwrap().cards[0].answer.is_some());

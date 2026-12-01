@@ -292,6 +292,7 @@ Only these commands are accepted. Anything else returns `not_allowed`. Type name
 |---|---|---|---|
 | `start_task` | `{ employeeId, text }` | `Run` | Existing, always with no attachments. Starts a conversation, as typing to them on the computer does. |
 | `answer_card` | `{ runId, card, answer: CardReply }` | `Run[]` | Existing. Includes Later, through `{ type: "later", until }`. |
+| `save_card_file` | `{ runId, card, base, text }` | `null` | Existing. Edit on a card's one file (never a file it compares or an item's), before answering: writes `text` over it and marks the card `edited`, so the answer tells the employee to use the file as it is now. `base` is the text from `card_file` the edit started from. Refused with `conflict` once the card is answered, while its run works, or when the file no longer reads `base` (the phone keeps the text and says to copy it and press Edit again). Refused with `invalid` over 200 KB or for a video or recording. Unchanged text writes nothing. Save before sending any answer, and send no answer if the save fails. |
 | `reply_to_run` | `{ runId, text, archive }` | `Run` | Existing, always with no attachments. |
 | `approve_blocked` | `{ runId, rules, always }` | `Run` | Existing. Allow once or Always allow. |
 | `approve_tidy` | `{ runId }` | `Run` | Existing. |
@@ -527,7 +528,9 @@ not the owner's shows on the computer.
 `pair` answer and `approve_proposal_as_proposed` for `approve_proposal`. `card_image` must take the path from the card
 itself, never from the phone. `card_image` and `card_file` read a regular file only, through the one handle they
 checked, opened without waiting so a pipe in its place is refused, and stop at their size limit. On Mac and Linux a
-link put in the file's place is refused as it opens, not followed. Reads run off the link's
+link put in the file's place is refused as it opens, not followed. `save_card_file` also takes the path from the card
+itself, reads it as `card_file` does, and writes only over the text the phone started from, through a new file
+beside it moved into its place, never through a link. Reads run off the link's
 task, on a blocking thread, and are answered with an error after 10 seconds, so a slow disk never holds up the link.
 
 **The saved pairing** lives in `remote.json` in the office folder:

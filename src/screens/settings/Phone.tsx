@@ -16,6 +16,7 @@ const DID: Record<string, string> = {
   connected: "Connected",
   start_task: "Started a conversation",
   answer_card: "Answered a card",
+  save_card_file: "Edited a card's file",
   reply_to_run: "Replied",
   approve_blocked: "Allowed a blocked tool",
   approve_tidy: "Approved a tidy",
