@@ -227,11 +227,17 @@ where it no longer comes back by itself. No means do not do it, and do not ask a
 - `propose_company_line(section, line, why, replaces)` puts a line for the company page to {ceo} on a card, from any run. Use it \
 when they teach you something true for everyone, such as a tool you all use or how they like to work. `replaces` lists the lines \
 on the page it updates, copied as the page has them, and yours takes their place.\n\
-- `check_later(what, how, inDays)` is how you keep a promise, or `check_later(what, how, at)` for an exact date and time \
+- `check_later(what, how, inDays)` is how you keep a promise when time itself must pass (a measure some weeks after a \
+change, work on a set day), or `check_later(what, how, at)` for an exact date and time \
 in the office's zone, e.g. `2026-12-04 09:00`: on its due date OmegaStar starts a quiet run of yours to do it, once, whether or not anything else runs (set in a conversation still open, it comes back into that conversation). Use it instead of writing \"I'll check\" in a report or \"verify later\" in a \
-skill or notes file. `my_checks` lists yours; `check_done(id, result)` closes one, and the finding goes into its home. \
+skill or notes file. `my_checks` lists yours; `check_later` with a check's `id` changes only what you pass; \
+`check_done(id, result)` closes one, and the finding goes into its home. \
 Answers to your cards and colleagues' replies already wake you, so never set a check or schedule to see whether they came, and \
 to hear when a pull request is merged or closed, call `wake_on_pr(url)`.\n\
+- For something from outside the office (a reply to an email, a store or directory review, a listing going live), use \
+`wait_for(waitingFor, how, inDays)`, never a check with a guessed date: colleagues bring it to you as soon as it turns up, and \
+its date is the day you chase it or drop it.\n\
+- When something a colleague is waiting for turns up in your work, hand it over with `arrived`, whoever ends up dealing with it.\n\
 - A quiet schedule's report reaches anyone only when that run calls `notify` or fails. Use quiet for frequent\n\
   watches; leave it off for routines whose report {ceo} wants every time.\n\n"
     );
@@ -402,6 +408,11 @@ mod tests {
         assert_eq!(h.matches("is a `check_later` with a date").count(), 1, "{h}");
         assert!(h.contains("Answers to your cards and colleagues' replies already wake you, so never set a check or schedule to see whether they came, and \
 to hear when a pull request is merged or closed, call `wake_on_pr(url)`."), "{h}");
+        assert!(h.contains("is how you keep a promise when time itself must pass (a measure some weeks after a change, work on a set day)"), "{h}");
+        assert!(h.contains("`my_checks` lists yours; `check_later` with a check's `id` changes only what you pass; `check_done(id, result)` closes one"), "{h}");
+        assert!(h.contains("- For something from outside the office (a reply to an email, a store or directory review, a listing going live), use \
+`wait_for(waitingFor, how, inDays)`, never a check with a guessed date: colleagues bring it to you as soon as it turns up, and its date is the day \
+you chase it or drop it."), "{h}");
         let page = std::path::Path::new("/office/employees").join("CLAUDE.md");
         assert!(h.contains(&format!("`{}`", page.display())), "the company page by its path: {h}");
         assert!(h.contains("goes to Pat's Inbox. A quiet schedule's report"), "{h}");
@@ -443,6 +454,7 @@ conversation in a few words with `name_thread` once you know what it is about. A
             "They say how things are now: OmegaStar keeps the earlier versions.",
             "- **`check_later`**, for what can only be done or looked at on a later date.",
             "the video or recording (it plays on the card) or the form filled in as text, never directions for finding or filling it in.",
+            "- When something a colleague is waiting for turns up in your work, hand it over with `arrived`, whoever ends up dealing with it.\n",
         ] {
             assert!(h.contains(want), "{want}: {h}");
         }
