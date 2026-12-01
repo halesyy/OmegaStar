@@ -145,6 +145,31 @@ pub struct Check {
     /// The pull request OmegaStar watches for it (`wake_on_pr`): the check comes due as soon as it is merged or closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<PrWatch>,
+    /// What it waits for from outside the office (`wait_for`): its `what` names it, and a colleague who sees it turn
+    /// up hands it over with `arrived`, which brings the check due at once. Its due date is the day to chase or drop it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<Wait>,
+}
+
+/// A check that waits on something outside the office, such as a reply to an email or a store review.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Wait {
+    /// Once a colleague handed it over: the wait is over.
+    #[serde(default)]
+    pub arrived: Option<Arrival>,
+}
+
+/// What a colleague saw turn up for someone else's wait, and when they handed it over.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Arrival {
+    /// When it was handed over.
+    pub at: Ts,
+    /// The name of the colleague who handed it over.
+    pub by: String,
+    /// What they found, in their words: who it is from, its subject or title, when, and where to open it.
+    pub found: String,
 }
 
 /// A pull request an employee asked to be woken for, watched with the GitHub CLI.
@@ -199,10 +224,11 @@ mod tests {
     }
 
     #[test]
-    fn a_check_saved_before_pull_request_watches_still_loads() {
+    fn a_check_saved_before_pull_request_watches_and_waits_still_loads() {
         let old = r#"{"id":"c1","employeeId":"e1","what":"Did it ship","how":"Look","dueAt":"2026-11-29T00:00:00Z","state":"open","createdAt":"2026-11-28T00:00:00Z","runId":null,"closedAt":null,"result":null}"#;
         let c: Check = serde_json::from_str(old).unwrap();
-        assert_eq!(c.pr, None);
-        assert!(!serde_json::to_string(&c).unwrap().contains("\"pr\""), "a plain check saves as it did");
+        assert_eq!((&c.pr, &c.wait), (&None, &None));
+        let saved = serde_json::to_string(&c).unwrap();
+        assert!(!saved.contains("\"pr\"") && !saved.contains("\"wait\""), "a plain check saves as it did: {saved}");
     }
 }
