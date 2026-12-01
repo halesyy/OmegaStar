@@ -393,7 +393,7 @@ impl Office {
         let (c, moved) = {
             let db = self.db();
             let open = db.checks(&caller.id, Some(CheckState::Open))?;
-            match open.iter().find(|c| c.wait.as_ref().is_some_and(|w| w.arrived.is_none()) && same_check(&c.what, &what)) {
+            match open.iter().find(|c| c.waiting() && same_check(&c.what, &what)) {
                 Some(c) => {
                     let c = Check { due_at, ..c.clone() };
                     db.save_check(&c)?;
@@ -454,14 +454,13 @@ impl Office {
                     "'{id}' is not a wait. Use a wait id from the list of what colleagues are waiting for, at the top of this run."
                 )));
             };
-            let Some(wait) = c.wait.as_mut().filter(|w| w.arrived.is_none() && c.state == CheckState::Open) else {
+            if !c.waiting() {
                 return Ok(json!({ "note": "That wait was already handed over, so there is nothing to do." }));
-            };
+            }
             if c.employee_id == caller.id {
                 return Ok(json!({ "note": "That wait is yours: carry on with it, and close it with check_done once it is dealt with." }));
             }
-            wait.arrived = Some(Arrival { at, by: caller.name.clone(), found: found.to_string() });
-            c.due_at = at;
+            c.arrive(Arrival { at, by: caller.name.clone(), found: found.to_string() });
             db.save_check(&c)?;
             db.employee(&c.employee_id)?.map_or_else(|| "Its owner".to_string(), |e| e.name)
         };
@@ -1919,7 +1918,7 @@ mod tests {
         let arrival = stored.wait.clone().unwrap().arrived.unwrap();
         assert_eq!((arrival.by.as_str(), arrival.found.as_str()), ("Bo", FOUND));
         assert!(arrival.at >= before && arrival.at <= after);
-        assert_eq!(stored, Check { due_at: arrival.at, wait: Some(Wait { arrived: Some(arrival.clone()) }), ..wait.clone() }, "one write: the arrival, due now, nothing else");
+        assert_eq!(stored, Check { due_at: arrival.at, wait: Some(Wait { arrived: Some(arrival.clone()), ..Wait::default() }), ..wait.clone() }, "one write: the arrival, due now, nothing else");
 
         // The app restarts before the scheduler's next pass: the wait is still there to run, once.
         drop(office);

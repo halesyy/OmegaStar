@@ -2245,7 +2245,7 @@ mod tests {
             c
         };
         let open = Some(Wait::default());
-        let arrived = Some(Wait { arrived: Some(Arrival { at: now(), by: "Ada".into(), found: "The reply came.".into() }) });
+        let arrived = Some(Wait { arrived: Some(Arrival { at: now(), by: "Ada".into(), found: "The reply came.".into() }), ..Wait::default() });
         let bos = saved(&bo, "Reply from the supplier Northwind to our quote request", open.clone(), CheckState::Open);
         saved(&ada, "Ada's own wait for the directory review", open.clone(), CheckState::Open);
         saved(&cy, "Cy left while waiting for the store review", open.clone(), CheckState::Open);

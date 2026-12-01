@@ -151,22 +151,57 @@ pub struct Check {
     pub wait: Option<Wait>,
 }
 
-/// A check that waits on something outside the office, such as a reply to an email or a store review.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Wait {
-    /// Once a colleague handed it over: the wait is over.
-    #[serde(default)]
-    pub arrived: Option<Arrival>,
+impl Check {
+    /// An open wait that nothing has turned up for yet.
+    pub fn waiting(&self) -> bool {
+        self.state == CheckState::Open && self.wait.as_ref().is_some_and(|w| w.arrived.is_none())
+    }
+
+    /// Ends a wait with what turned up, in one write: it comes due at once, so the next scheduler pass brings it to its
+    /// owner as any due check. Its what and how stay as the owner wrote them.
+    pub fn arrive(&mut self, arrival: Arrival) {
+        self.due_at = arrival.at;
+        self.wait.get_or_insert_with(Wait::default).arrived = Some(arrival);
+    }
 }
 
-/// What a colleague saw turn up for someone else's wait, and when they handed it over.
+/// A check that waits on something outside the office, such as a reply to an email or a store review.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Wait {
+    /// Once a colleague handed it over, or OmegaStar's own look found it: the wait is over.
+    #[serde(default)]
+    pub arrived: Option<Arrival>,
+    /// OmegaStar also starts a short look for it now and then, as its owner's how says. On for waits saved before looks.
+    #[serde(default = "look_on")]
+    pub look: bool,
+    /// When OmegaStar last started a look for it: the next one is spaced from it like a reply check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looked_at: Option<Ts>,
+    /// Looks in a row that ended without saying what they found: each one spaces the next further out.
+    #[serde(default)]
+    pub failures: u32,
+}
+
+impl Default for Wait {
+    /// A wait nothing has turned up for, that OmegaStar looks for.
+    fn default() -> Wait {
+        Wait { arrived: None, look: true, looked_at: None, failures: 0 }
+    }
+}
+
+/// OmegaStar looks for a wait unless its owner said not to, including for waits saved before it could.
+fn look_on() -> bool {
+    true
+}
+
+/// What turned up for a wait, and when it was handed over: by a colleague who saw it, or by OmegaStar's own look.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Arrival {
     /// When it was handed over.
     pub at: Ts,
-    /// The name of the colleague who handed it over.
+    /// The name of the colleague who handed it over, or OmegaStar when its own look found it.
     pub by: String,
     /// What they found, in their words: who it is from, its subject or title, when, and where to open it.
     pub found: String,
@@ -230,5 +265,13 @@ mod tests {
         assert_eq!((&c.pr, &c.wait), (&None, &None));
         let saved = serde_json::to_string(&c).unwrap();
         assert!(!saved.contains("\"pr\"") && !saved.contains("\"wait\""), "a plain check saves as it did: {saved}");
+    }
+
+    #[test]
+    fn a_wait_saved_before_looks_is_looked_for() {
+        let old = r#"{"id":"c1","employeeId":"e1","what":"Reply from Northwind","how":"Look in the shared inbox","dueAt":"2026-11-29T00:00:00Z","state":"open","createdAt":"2026-11-28T00:00:00Z","runId":null,"closedAt":null,"result":null,"wait":{"arrived":null}}"#;
+        let c: Check = serde_json::from_str(old).unwrap();
+        assert_eq!(c.wait, Some(Wait::default()));
+        assert!(c.wait.unwrap().look);
     }
 }
