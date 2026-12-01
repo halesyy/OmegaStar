@@ -145,12 +145,13 @@ fn tools() -> Value {
     let wait_tools = [
         json!({
             "name": "wait_for",
-            "description": "Wait for something from outside the office: a reply to an email or message you sent someone not on the org chart, a store or directory review result, a listing going live, a publication. Colleagues see your wait at the start of their runs and bring it to you with arrived as soon as it turns up in their work: it comes back into this conversation if you set it in one that is still open, or else as a quiet run of yours. If nobody hands it over, it comes back on its date for you to chase it or drop it. It shows in my_checks; close it with check_done, or change it with check_later and its id. Not for cards, colleagues, pull requests or people on the org chart: those already wake you, and a pull request is wake_on_pr's.",
+            "description": "Wait for something from outside the office: a reply to an email or message you sent someone not on the org chart, a store or directory review result, a listing going live, a publication. Colleagues see your wait at the start of their runs and bring it to you with arrived as soon as it turns up in their work, and unless you pass look false, OmegaStar also looks for it now and then in working hours, in a short run of yours that only looks where how says. Either way it comes back into this conversation if you set it in one that is still open, or else as a quiet run of yours. If it has not turned up by its date, it comes back then for you to chase it or drop it. It shows in my_checks; close it with check_done, or change it with check_later and its id. Not for cards, colleagues, pull requests or people on the org chart: those already wake you, and a pull request is wake_on_pr's.",
             "inputSchema": obj(json!({
                 "waitingFor": { "type": "string", "description": "What you are waiting for, so a colleague would recognise it: who or where it comes from, what it is about, and where it would land, e.g. 'Reply from the supplier Northwind to our quote request of 3 March, to our support inbox'." },
                 "how": { "type": "string", "description": "How you will look for it yourself, what you will do when it comes, and what you will do if the date passes without it." },
                 "inDays": { "type": "number", "description": "Days from now until the day you will chase it or give up on it (0.25, six hours, to 180). Give this or at: there is no default." },
-                "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time you will chase it or give up on it, in the office's time zone, e.g. '2026-12-04 09:00'. At least six hours away and at most 180 days." }
+                "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time you will chase it or give up on it, in the office's time zone, e.g. '2026-12-04 09:00'. At least six hours away and at most 180 days." },
+                "look": { "type": "boolean", "description": "Whether OmegaStar also looks for it now and then, as how says (default true). Pass false when a colleague's routine already reads that place, or when it cannot be looked for without the person you work for, such as a page behind their own sign-in." }
             }), &["waitingFor", "how"]),
         }),
         json!({
@@ -506,6 +507,7 @@ mod tests {
         assert!(description("check_later").contains("For something from outside the office, such as a reply to an email or a store review, use wait_for: never guess a date for it."));
         assert!(description("wait_for").contains("Not for cards, colleagues, pull requests or people on the org chart: those already wake you"));
         assert!(description("arrived").contains("Call it whoever ends up dealing with it, you included."));
+        assert!(description("wait_for").contains("unless you pass look false, OmegaStar also looks for it now and then in working hours, in a short run of yours that only looks where how says."));
         assert!(description("my_checks").contains("A wait (from wait_for) has wait set, with arrived once a colleague handed it over"));
         for tool in ["check_later", "schedule"] {
             let d = description(tool);
