@@ -110,6 +110,13 @@ pub fn answered(t: &Thread) -> bool {
     std::iter::once(&t.root).chain(&t.replies).all(|r| r.state.is_finished()) && t.replies.last().unwrap_or(&t.root).ended_at.is_some()
 }
 
+/// A thread waits for you even where it files under no Inbox row of its own: the employee answered (`answered`), or
+/// a run that has ended left a card with no answer yet, news included, so a later turn does not hide it. Mirrors
+/// `threadStatus` in `lib/status.ts`.
+pub fn waits_for_you(t: &Thread) -> bool {
+    answered(t) || std::iter::once(&t.root).chain(&t.replies).any(|r| r.state.is_finished() && r.cards.iter().any(|c| c.pending()))
+}
+
 /// The thread asks you something: a card you have not answered or news you have not seen anywhere in it, the changes
 /// a tidy finished by proposing and you have not approved, or its newest finished run flagged something or was blocked
 /// on a tool. A flag on an earlier run was answered by what came after it, and a block is no longer yours once a later
