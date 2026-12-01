@@ -89,7 +89,8 @@ export type World = {
 export const HOME = "/Users/maren";
 const BUILD: RunBuild = { version: "0.5.1", commit: "a41c2e9", channel: "release", claude: "2.3.8", org: "Fernbrook" };
 
-function setupStatus(company: Company | null, claude = true, signedIn = true): SetupStatus {
+/** What setup_status answers: Claude Code found (and signed in) unless `claude` (or `signedIn`) says otherwise. */
+export function setupStatus(company: Company | null, claude = true, signedIn = true): SetupStatus {
   return {
     claude: claude ? { found: true, path: `${HOME}/.local/bin/claude`, version: "2.3.8" } : { found: false, path: null, version: null },
     account: claude ? (signedIn ? { loggedIn: true, email: "maren@fernbrook.app", orgName: "Fernbrook", plan: "Max" } : { loggedIn: false, email: null, orgName: null, plan: null }) : null,

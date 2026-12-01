@@ -16,7 +16,7 @@ import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/thre
 import { toast } from "../lib/toasts";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
-  onDay, own, quietOffice, review, reviewCardsOffice, tool, type World,
+  onDay, own, quietOffice, review, reviewCardsOffice, setupStatus, tool, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
@@ -30,7 +30,8 @@ const STATES = [
   "full", "empty", "first-run", "first-run-no-claude", "first-run-signed-out", "loading", "loading-boot", "error", "error-boot",
   "update-failed", "usage-limit", "rate-limit", "api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
-  "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "star-ask", "review-cards",
+  "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask",
+  "review-cards",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -42,6 +43,7 @@ const UPDATE_ERROR = { code: "update", message: "Couldn't download the update: t
 const CREATE_ERROR = { code: "io", message: "Couldn't create the office: the folder ~/Library/Application Support/OmegaStar is read-only." };
 const LOGIN_ITEM_ERROR = { code: "io", message: "Couldn't turn on start at login: macOS didn't allow it. You can turn it on later in Settings." };
 const SAVE_ERROR = { code: "io", message: "Couldn't save: the office folder is read-only." };
+const RELAY_ERROR = { code: "io", message: "Couldn't reach OmegaStar's relay: the connection timed out." };
 const THREAD_ERROR = { code: "io", message: "Couldn't load this conversation: its transcript file is locked by another program." };
 /** What Settings saves through; the slow-saves and failed-saves states slow or fail exactly these. */
 const SAVES: CommandName[] = ["save_settings", "set_background", "backup_now"];
@@ -73,6 +75,7 @@ function worldFor(state: State): World {
       if (state === "rate-limit") w.usage = { ...w.usage, heldUntil: ahead(13), heldForRateLimit: true };
       if (state === "api-key") w.usage = { ...w.usage, fiveHour: null, sevenDay: null, subscription: false };
       if (state === "star-ask") w.update = null;
+      if (state === "claude-missing") w.setup = setupStatus(w.company, false);
       if (state === "proxy-no-key") {
         w.settings.proxy = { url: "http://127.0.0.1:8317", apiKey: "preview-key", managementKey: "" };
         w.usage = { ...w.usage, fiveHour: null, sevenDay: null, observedAt: null, accounts: [], proxyIssue: "Add the CLI proxy's management key in Settings to see its accounts' usage limits." };
@@ -840,6 +843,7 @@ export function previewTransport(): Transport {
     open_backup_dir: () => null,
     remote_status: () => remote,
     remote_pair_start: () => {
+      if (state === "phone-error") throw RELAY_ERROR;
       const code = { qr: pairQr, link: "omegastar://pair?v=1&relay=relay.example.com&room=preview&key=preview", expiresAt: iso(Date.now() + 5 * 60_000) };
       remote = { ...remote, state: "pairing", code };
       emit("remote:updated", remote);
