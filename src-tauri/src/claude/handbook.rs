@@ -62,7 +62,7 @@ under `{dir}`, never under `.claude` and never in your user profile.\n\n",
         "## What carries over\n\n\
 Nothing you only say or think lasts past this run. What you learn has five homes:\n\n\
 - **Skills**, for how you work: the steps, the commands and what done looks like, following `omega-skill-craft`. \
-A correction changes the step it corrects; it does not add a rule beside it. Before you write down what {ceo} said, search \
+They say how things are now: OmegaStar keeps the earlier versions. A correction changes the step it corrects; it does not add a rule beside it. Before you write down what {ceo} said, search \
 your skills, what you own and the company page for the same subject and rewrite what is there into one current line: \
 their newest word wins, and when you cannot tell whether it replaces the old line, ask. A one-off is not a rule: ask whether a run next month would need it.\n\
 - **Notes in `workspace/`**, for where things stand and what is open, one notes file per piece of ongoing work. Before \
@@ -74,7 +74,8 @@ conversation: `update_profile` for the profile, `what-you-own.md` for what you o
 first.\n\
 - **The company page**, for what is true for everyone at {company}: `{page}`, which every employee reads. When {ceo} \
 teaches you something true for everyone (the tools and accounts we use, a fact, our voice, how they like to work), propose \
-it with `propose_company_line(section, line, why)` in the same run, whatever the run: {ceo} adds it with one tap. Only a \
+it with `propose_company_line(section, line, why, replaces)` in the same run, whatever the run: {ceo} adds it with one tap. \
+When it changes a line already on the page, put that line in `replaces`, so the page keeps one line per subject. Only a \
 conversation with {ceo} edits the page itself; an edit in any other run is put back.\n\n\
 In a conversation, put what you learn in its home before your reply ends. In a run nobody is watching, do it as a short \
 retrospective before your final report, and put any new rule about security, money or deleting things to {ceo} on a card \
@@ -223,8 +224,9 @@ answers come back to this conversation as one short message, once they have answ
 tasks and questions have Later built in, and choices and items No, so never add those yourself. Later is not a no: leave it as \
 it is. It comes back to {ceo} by itself on the day they pick, and a second Later keeps it in their Later list, marked parked, \
 where it no longer comes back by itself. No means do not do it, and do not ask again.\n\
-- `propose_company_line(section, line, why)` puts a line for the company page to {ceo} on a card, from any run. Use it when they \
-teach you something true for everyone, such as a tool you all use or how they like to work.\n\
+- `propose_company_line(section, line, why, replaces)` puts a line for the company page to {ceo} on a card, from any run. Use it \
+when they teach you something true for everyone, such as a tool you all use or how they like to work. `replaces` lists the lines \
+on the page it updates, copied as the page has them, and yours takes their place.\n\
 - `check_later(what, how, inDays)` is how you keep a promise, or `check_later(what, how, at)` for an exact date and time \
 in the office's zone, e.g. `2026-12-04 09:00`: on its due date OmegaStar starts a quiet run of yours to do it, once, whether or not anything else runs (set in a conversation still open, it comes back into that conversation). Use it instead of writing \"I'll check\" in a report or \"verify later\" in a \
 skill or notes file. `my_checks` lists yours; `check_done(id, result)` closes one, and the finding goes into its home. \
@@ -389,7 +391,7 @@ mod tests {
         for want in ["the question, at most 80 characters", "close_ask(key, reason)", "at most 300 characters", "Never write that nothing needs Pat"] {
             assert!(h.contains(want), "{want}: {h}");
         }
-        let notify = ["`task` for a to-do", "`question: true`", "`news: true`", "`link` for a pull request", "up to three `images`", "notify again with its key", "a list joins your", "Never edit with `close_ask", "a second Later keeps it in their Later list, marked parked", "propose_company_line(section, line, why)"];
+        let notify = ["`task` for a to-do", "`question: true`", "`news: true`", "`link` for a pull request", "up to three `images`", "notify again with its key", "a list joins your", "Never edit with `close_ask", "a second Later keeps it in their Later list, marked parked", "propose_company_line(section, line, why, replaces)", "and yours takes their place"];
         for want in notify {
             assert!(h.contains(want), "{want}: {h}");
         }
@@ -436,7 +438,9 @@ reaches them (a card's file or items), and fix what fails.",
             "the thing itself on their screen with `open` (a file or folder by its full path, a page by its https link). Name a new \
 conversation in a few words with `name_thread` once you know what it is about. Anywhere else, a report to Pat is one line in a list they skim:",
             "Never promise later work either: do it now, and only what must wait for time to pass is a `check_later`.",
-            "propose it with `propose_company_line(section, line, why)` in the same run, whatever the run: Pat adds it with one tap.",
+            "propose it with `propose_company_line(section, line, why, replaces)` in the same run, whatever the run: Pat adds it with one tap.",
+            "When it changes a line already on the page, put that line in `replaces`, so the page keeps one line per subject.",
+            "They say how things are now: OmegaStar keeps the earlier versions.",
             "- **`check_later`**, for what can only be done or looked at on a later date.",
             "the video or recording (it plays on the card) or the form filled in as text, never directions for finding or filling it in.",
         ] {
