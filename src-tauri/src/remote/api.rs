@@ -19,8 +19,8 @@ const OPS_KEPT: usize = 200;
 const OPS_FOR: Duration = Duration::from_secs(600);
 
 const READS: [&str; 7] = ["inbox", "proposals", "team", "member_image", "thread", "card_file", "card_image"];
-const WRITES: [&str; 10] = [
-    "start_task", "answer_card", "reply_to_run", "approve_blocked", "approve_tidy", "approve_proposal", "decline_proposal", "set_archived", "unarchive_runs", "retry_run",
+const WRITES: [&str; 11] = [
+    "start_task", "answer_card", "save_card_file", "reply_to_run", "approve_blocked", "approve_tidy", "approve_proposal", "decline_proposal", "set_archived", "unarchive_runs", "retry_run",
 ];
 
 /// The room a request came in.
@@ -238,6 +238,15 @@ struct AnswerArgs {
     answer: CardReply,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveFileArgs {
+    run_id: String,
+    card: usize,
+    base: String,
+    text: String,
+}
+
 /// `reply_to_run`'s arguments: never attachments.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -308,6 +317,10 @@ pub fn call(office: &Office, req: &Request) -> Answer {
         "answer_card" => {
             let a: AnswerArgs = args(req)?;
             ok(office.answer_card(&a.run_id, a.card, a.answer))
+        }
+        "save_card_file" => {
+            let a: SaveFileArgs = args(req)?;
+            ok(office.save_card_file(&a.run_id, a.card, &a.base, &a.text))
         }
         "reply_to_run" => {
             let a: ReplyArgs = args(req)?;
@@ -444,6 +457,24 @@ mod tests {
         let later = run(&f.office, &mut ops, Kind::Write, &archive, now + OPS_FOR + Duration::from_secs(1)).unwrap();
         assert_eq!(later, first);
         assert!(f.office.run(&f.done).unwrap().archived_at.is_some(), "after ten minutes the op runs again");
+    }
+
+    #[tokio::test]
+    async fn a_resent_save_of_a_cards_file_is_answered_from_the_saved_result() {
+        let f = Fixture::new("remote-api-save").await;
+        let mut ops = Ops::default();
+        let now = Instant::now();
+        let path = f.dir.join("order.md");
+        let save = req(1, "save_card_file", json!({"runId": f.carded, "card": 0, "base": "Two belts and a pump.", "text": "Three belts and a pump."}), Some(OP));
+        assert_eq!(run(&f.office, &mut ops, Kind::Write, &save, now), Ok(Value::Null));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Three belts and a pump.");
+        assert!(f.office.run(&f.carded).unwrap().cards[0].edited);
+
+        assert_eq!(run(&f.office, &mut ops, Kind::Write, &save, now + Duration::from_secs(60)), Ok(Value::Null), "not refused as changed since");
+        let again = req(2, "save_card_file", json!({"runId": f.carded, "card": 0, "base": "Two belts and a pump.", "text": "Four belts."}), Some(&uuid::Uuid::new_v4().to_string()));
+        let refused = run(&f.office, &mut ops, Kind::Write, &again, now).unwrap_err();
+        assert_eq!(serde_json::to_value(&refused).unwrap()["code"], "conflict", "a new op from an old base");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Three belts and a pump.");
     }
 
     #[tokio::test]

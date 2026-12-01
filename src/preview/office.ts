@@ -186,7 +186,7 @@ export function mk(id: string, employeeId: string, kind: RunKind, prompt: string
 }
 
 function card(message: string, ask: CardAsk, extra: Partial<Card> = {}): Card {
-  return { message, why: null, key: null, file: null, files: [], ask, answer: null, link: null, images: [], backAt: null, timesBack: 0, parked: false, proposal: null, brief: [], ...extra };
+  return { message, why: null, key: null, file: null, files: [], ask, answer: null, link: null, images: [], backAt: null, timesBack: 0, parked: false, proposal: null, brief: [], edited: false, ...extra };
 }
 
 const sched = (s: Schedule, slot: string): RunKind => ({ type: "scheduled", scheduleId: s.id, slot, label: s.label, quiet: s.quiet, ...(s.review ? { review: true } : {}) });

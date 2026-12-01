@@ -1,8 +1,9 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { call } from "../../api/client";
+import { call, errorMessage } from "../../api/client";
 import type { Card, CardAnswer, CardItem, CardReply, EmployeeView, LabelledFile, Proposal, Run } from "../../api/types";
 import { answerCard, askAboutCard, backDay, onCard, undoAnswer, usePendingAnswers, type PendingAnswer } from "../../lib/cardAnswers";
+import { registerEditBox, saveEdit } from "../../lib/cardEdits";
 import { firstName, MOD } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { textFile } from "../../lib/reader";
@@ -82,7 +83,7 @@ export function CardList({ runId, cards, e, working, onAnswer, lead = false, lat
     const needs = lead && open ? NEEDS[c.ask.type] : undefined;
     return (
       <div key={index} className={`card-ask cv-ask ${lead ? (open ? "cv-ask-open" : "cv-ask-done") : ""}`}>
-        <CardWork card={c} runId={runId} index={index} name={firstName(e.name)} />
+        <CardWork card={c} runId={runId} index={index} name={firstName(e.name)} working={working} />
         {needs ? <div className="cv-needs"><span className="dot dot-attn" />{needs}</div> : null}
         <div className="card-q">{keepIds(c.message)}</div>
         {c.why ? <div className="card-why">{keepIds(c.why)}</div> : null}
@@ -149,7 +150,7 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
   const busy = sending || working;
   const send = async (reply: CardReply): Promise<boolean> => {
     setSending(true);
-    try { return (await onAnswer(reply)) !== false; } finally { setSending(false); }
+    try { return (await saveEdit(runId, index)) && (await onAnswer(reply)) !== false; } finally { setSending(false); }
   };
   const askAbout = async (text: string): Promise<boolean> => {
     setSending(true);
@@ -402,11 +403,15 @@ export function CardText({ name, hint, text, setText, sending, onText, onAsk, au
 
 /** The work a card is about, above its question, so you review it first: its file (a draft, a video or a recording),
  *  or the files it compares. Nothing when it has neither. `name`: the employee's first name. */
-export function CardWork({ card, runId, index, name }: { card: Card; runId: string; index: number; name: string }) {
+export function CardWork({ card, runId, index, name, working }: { card: Card; runId: string; index: number; name: string; working: boolean }) {
+  const going = usePendingAnswers().some(onCard(runId, index));
   if (card.files.length) return <div className="cv-work"><CardFiles runId={runId} index={index} files={card.files} /></div>;
   if (!card.file) return null;
   if (card.proposal?.type === "companyPage") return <div className="cv-work"><CardPageDiff runId={runId} index={index} path={card.file} /></div>;
-  return <div className="cv-work"><Attachment runId={runId} index={index} slot="file" path={card.file} label={proposedVersion(card.proposal, name)} /></div>;
+  const label = proposedVersion(card.proposal, name);
+  if (mediaKind(card.file)) return <div className="cv-work"><Attachment runId={runId} index={index} slot="file" path={card.file} label={label} /></div>;
+  const editable = !working && !going && !card.proposal && (isOpen(card) || card.parked);
+  return <div className="cv-work"><CardFile runId={runId} index={index} path={card.file} label={label} edited={card.edited} editable={editable} /></div>;
 }
 
 /** The files a card compares, each under its label: two side by side, more one at a time with Previous and Next. */
@@ -439,19 +444,63 @@ function Attachment({ unless, ...p }: { runId: string; index: number; slot: stri
  *  `slot`: which of the card's files (`file`, `files/<n>` or `item/<n>`). `label`: what it is, in place of its name,
  *  such as "Before" or the version a proposal would put in place. `unless`: text already shown, so a file that says
  *  just that (trimmed) shows nothing. */
-export function CardFile({ runId, index, path, label, slot = "file", unless }: { runId: string; index: number; path: string; label?: string; slot?: string; unless?: string }) {
+export function CardFile({ runId, index, path, label, slot = "file", unless, editable = false, edited = false }: {
+  runId: string; index: number; path: string; label?: string; slot?: string; unless?: string; editable?: boolean; edited?: boolean;
+}) {
   const file = useQuery(() => call("card_file", { runId, card: index, slot }), [runId, index, slot, path], ["run:updated"]);
   const [all, setAll] = useState(false);
   const [long, setLong] = useState(false);
+  const [edit, setEdit] = useState<{ base: string; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (body.current && !all) setLong(body.current.scrollHeight > body.current.clientHeight + 1);
   }, [file.data, all]);
+  const save = async (): Promise<boolean> => {
+    if (!edit) return true;
+    // A text box hands back every line break as \n, so a file written with \r\n gets its own breaks back.
+    const text = edit.base.includes("\r\n") ? edit.text.replace(/\r?\n/g, "\r\n") : edit.text;
+    if (text !== edit.base) {
+      setSaving(true);
+      setError(null);
+      try {
+        await call("save_card_file", { runId, card: index, base: edit.base, text });
+      } catch (err) {
+        setError(errorMessage(err));
+        return false;
+      } finally {
+        setSaving(false);
+      }
+      file.set(text);
+    }
+    setEdit(null);
+    return true;
+  };
+  const saveNow = useRef(save);
+  saveNow.current = save;
+  const open = edit !== null;
+  useEffect(() => (open ? registerEditBox(runId, index, () => saveNow.current()) : undefined), [open, runId, index]);
   if (unless !== undefined && !file.error && (file.data === undefined || file.data.trim() === unless.trim())) return null;
+  const current = file.data;
+  const canEdit = editable && !open && !file.error && current !== undefined;
   return (
     <div className="card-file">
-      <FileHead path={path} label={label} />
-      {file.error ? <p className="card-file-note">{file.error}</p> : file.data === undefined ? null : (
+      <FileHead path={path} label={label} edited={edited} onEdit={canEdit ? () => { setError(null); setEdit({ base: current, text: current }); } : undefined} />
+      {edit ? (
+        <div className="card-file-editing">
+          <textarea
+            className="input card-file-edit" value={edit.text} readOnly={saving} autoFocus aria-label={`Edit ${label ?? path.split("/").pop()}`}
+            onChange={(ev) => setEdit({ ...edit, text: ev.target.value })}
+            ref={(el) => { if (el) { el.style.height = "auto"; el.style.height = `${el.scrollHeight + 2}px`; } }}
+          />
+          <div className="card-file-edit-row">
+            <button className="btn btn-sm" disabled={saving} onClick={() => void saveEdit(runId, index)}>Save</button>
+            <button className="btn btn-ghost btn-sm" disabled={saving} onClick={() => { setError(null); setEdit(null); }}>Cancel</button>
+            {error ? <span className="card-file-edit-error" role="alert">{error}</span> : null}
+          </div>
+        </div>
+      ) : file.error ? <p className="card-file-note">{file.error}</p> : file.data === undefined ? null : (
         <>
           <div ref={body} className={`card-file-body ${all ? "" : "card-file-clip"} ${long && !all ? "card-file-fade" : ""}`}>
             <FileText path={path} text={file.data} />
@@ -463,13 +512,14 @@ export function CardFile({ runId, index, path, label, slot = "file", unless }: {
   );
 }
 
-/** A card file's head: what it is (its label, else its name) and Open, which opens the whole file in its app. */
-function FileHead({ path, label }: { path: string; label?: string }) {
+function FileHead({ path, label, edited = false, onEdit }: { path: string; label?: string; edited?: boolean; onEdit?: () => void }) {
   return (
     <div className="card-file-head">
       <Icon name="file" size={13} />
       <span className={label ? "card-file-label" : "card-file-name"} title={path}>{label ?? path.split("/").pop()}</span>
+      {edited ? <span className="card-file-edited">Edited by you</span> : null}
       <span className="grow" />
+      {onEdit ? <button className="btn btn-ghost btn-sm" title="Change the draft yourself" onClick={onEdit}><Icon name="edit" size={12} /> Edit</button> : null}
       <button className="btn btn-ghost btn-sm" title="Open in its app" onClick={() => void openInApp(path)}><Icon name="external" size={12} /> Open</button>
     </div>
   );

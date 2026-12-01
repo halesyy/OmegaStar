@@ -204,13 +204,15 @@ export type Proposal =
  *  a full path: a draft (`card_file` reads it) or a video or recording (it plays from `omega-media`). files: two to four
  *  labelled files to compare, in place of file (slot `files/<n>`). link: a web address it is about, such as a
  *  pull request. images: up to 3 full local image paths. backAt: when a card you put off comes back; timesBack: how
- *  often it has; parked: you put it off again once it came back, so it waits in Later, marked parked, and never comes back by itself. */
+ *  often it has; parked: you put it off again once it came back, so it waits in Later, marked parked, and never comes back by itself.
+ *  edited: you changed its file yourself with Edit before answering (`save_card_file`). */
 export type Card = {
   message: string; why: string | null; key: string | null; file: string | null; files: LabelledFile[]; ask: CardAsk; answer: CardAnswer | null;
   link: string | null; images: string[];
   backAt: string | null; timesBack: number; parked: boolean;
   proposal: Proposal | null;
   brief: BriefRow[];
+  edited: boolean;
 };
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };
@@ -501,6 +503,9 @@ export type Commands = {
   /** The text of the file a run's card shows (`card`: its index in `cards`), as it is now. `slot`: which of its files
    *  (`file`, `files/<n>` or `item/<n>`); `file` when not given. */
   card_file: { args: { runId: string; card: number; slot?: string }; ret: string };
+  /** Saves your change to a card's one file, made with Edit before answering, and marks the card edited, so your answer tells the
+   *  employee to use it as it is now. `base`: the text you started from; a file changed since is refused, never overwritten. */
+  save_card_file: { args: { runId: string; card: number; base: string; text: string }; ret: null };
   card_media: { args: { runId: string; card: number; slot: string }; ret: ArrayBuffer };
   /** Runs with a card you parked: put off again after it came back, so it never comes back by itself. */
   parked_runs: { args: Record<string, never>; ret: Run[] };

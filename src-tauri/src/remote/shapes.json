@@ -251,6 +251,7 @@
                   "text": "string"
                 }
               ],
+              "edited": "boolean",
               "file": "string",
               "files": [],
               "images": [
@@ -463,6 +464,7 @@
     "transientRetries": "number",
     "turns": "null"
   },
+  "save_card_file": "null",
   "set_archived": [
     "string"
   ],
@@ -563,6 +565,7 @@
               "text": "string"
             }
           ],
+          "edited": "boolean",
           "file": "string",
           "files": [],
           "images": [

@@ -582,6 +582,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         let mut closed = 0;
         let (runs, said) = {
             let db = self.db();
+            let ceo = super::ceo_of(&db)?;
             let mine = |r: &Run| r.employee_id == caller.id && keep != Some(r.id.as_str());
             let mut runs: Vec<Run> = db.open_topic_runs(topic)?.into_iter().filter(mine).collect();
             for r in db.parked_runs()? {
@@ -596,7 +597,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
                         close(c);
                         closed += 1;
                     }
-                    said.push(super::inbox::take_held(r));
+                    said.push(super::inbox::take_held(r, &ceo));
                     db.save_run(r)?;
                 }
                 Ok(())

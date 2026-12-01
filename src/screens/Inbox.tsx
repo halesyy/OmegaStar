@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, HireProposal, Run, Thread } from "../api/types";
 import { answerCard, answering, undoAnswer, undoLatest, UNDO_MS } from "../lib/cardAnswers";
+import { saveEdit } from "../lib/cardEdits";
 import { decisions, inboxLists, type Decision } from "../lib/decisions";
 import { dayHeading, firstName, typing, whenInline } from "../lib/format";
 import { refreshConversations, useOrg, useProposals, useQuery, useSkillScan } from "../lib/hooks";
@@ -116,6 +117,7 @@ export function InboxScreen() {
   const marked = useRef(new Set<string>());
   /** Undo for answers sent together, newest last, for Z. */
   const undos = useRef<(() => void)[]>([]);
+  const savingMany = useRef(false);
   const pressing = useRef(false);
   const lastIndex = useRef(0);
   // While the pointer is over the list, rows that leave by themselves stay where they were, faded, until it leaves.
@@ -324,7 +326,14 @@ export function InboxScreen() {
         // Quiet: the settle's own toast, with its Undo, is the only one.
         settle([d.id], () => answerCard(run, index, reply, name(run), { quiet: true }), { text: said(run.cards[index], reply, name(run)), undo: () => undoAnswer(run.id, index) });
       },
-      answerMany: (picks, ids) => {
+      answerMany: async (picks, ids) => {
+        if (savingMany.current || ids.some((id) => marked.current.has(id))) return;
+        savingMany.current = true;
+        try {
+          for (const p of picks) if (!(await saveEdit(p.card.run.id, p.card.index))) return;
+        } finally {
+          savingMany.current = false;
+        }
         let cancel = () => {};
         const go = () => new Promise<boolean>((done) => {
           const timer = window.setTimeout(() => done(true), UNDO_MS);
