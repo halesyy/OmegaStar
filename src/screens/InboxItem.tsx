@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { call, errorMessage } from "../api/client";
 import type { BriefRow, Card, CardReply, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, SkillInfo, Thread } from "../api/types";
 import { askAboutCard, askAboutCards, usePendingAnswers } from "../lib/cardAnswers";
+import { saveEdit, savingEdit } from "../lib/cardEdits";
 import type { CardDecision, Decision, Group } from "../lib/decisions";
 import { dateLong, firstName, listNames, plural, shortAge, taskLabel, threadTitle, whenInline } from "../lib/format";
 import { useThread } from "../lib/hooks";
@@ -48,7 +49,7 @@ export type ItemActions = {
   /** Answer the card at `index` of `run`'s cards. */
   answer: (run: Run, index: number, reply: CardReply) => Promise<void>;
   /** Answer these cards together once the Undo window has passed, settling the entries `ids`. */
-  answerMany: (picks: { card: OpenCard; reply: CardReply }[], ids: string[]) => void;
+  answerMany: (picks: { card: OpenCard; reply: CardReply }[], ids: string[]) => Promise<void>;
 };
 
 const handOff = (r: Run): boolean => r.kind.type === "asked" || r.kind.type === "delegated" || r.kind.type === "answered";
@@ -502,7 +503,7 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
       {failures
         ? <From e={null} verb={<><b>{names(failures.map((f) => f.run.employeeId), employees)}</b> couldn't finish</>} about={null} at={since(d)} />
         : <From e={e} verb={d.type === "card" ? null : verbOf(d)} about={d.type === "answered" ? null : topic(d.thread, employees, people)} at={since(d)} />}
-      {lead ? <CardWork card={lead.card} runId={lead.run.id} index={lead.index} name={who} /> : null}
+      {lead ? <CardWork card={lead.card} runId={lead.run.id} index={lead.index} name={who} working={isLive(lead.run)} /> : null}
       <Title text={d.type === "answered" ? topic(d.thread, employees, people) : title} memo={memo} />
       {why ? <p className="d-why">{why}</p> : null}
       {body}
@@ -588,7 +589,7 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
           const titled = n === 0;
           return (
             <li key={c.index} className="d-q">
-              {titled ? null : <CardWork card={c.card} runId={c.run.id} index={c.index} name={who} />}
+              {titled ? null : <CardWork card={c.card} runId={c.run.id} index={c.index} name={who} working={isLive(c.run)} />}
               {titled ? null : <div className="d-q-t">{c.card.message}</div>}
               {!titled && c.card.why ? <div className="d-q-why">{c.card.why}</div> : null}
               {a.type === "choices" && isOpen(c.card) && !on(c) ? (<>
@@ -613,7 +614,8 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
                     <CardText
                       name={who} hint={`Your answer for ${who}, or a question about it`} autoFocus sending={working || asking}
                       text={texts[c.index] ?? ""} setText={(t) => setTexts((x) => ({ ...x, [c.index]: t }))}
-                      onText={(t) => void act.answer(c.run, c.index, { type: "text", text: t })} onAsk={askAbout(c)}
+                      onText={(t) => { if (!savingEdit(c.run.id, c.index)) void saveEdit(c.run.id, c.index).then((ok) => { if (ok) void act.answer(c.run, c.index, { type: "text", text: t }); }); }}
+                      onAsk={askAbout(c)}
                     />
                   </div>
                 ) : null}
@@ -749,7 +751,7 @@ function OtherChoices({ cards, employees, act }: { cards: OpenCard[]; employees:
         return (
           <div key={`${c.run.id}:${c.index}`} className="d-other">
             <h3 className="d-sec-h">{firstName(e.name)} asks the same{c.card.ask.type === "choices" ? ", with other choices" : ""}</h3>
-            <CardWork card={c.card} runId={c.run.id} index={c.index} name={firstName(e.name)} />
+            <CardWork card={c.card} runId={c.run.id} index={c.index} name={firstName(e.name)} working={isLive(c.run)} />
             <p className="d-q-t">{c.card.message}</p>
             {c.card.why ? <p className="d-q-why">{c.card.why}</p> : null}
             <div className="d-card"><CardView card={c.card} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} /></div>
@@ -795,7 +797,7 @@ function ParkedBody({ run, ctx, slot }: { run: Run; ctx: DetailContext; slot: HT
   return (
     <>
       <From e={e} verb="asked, and you parked it" about={topic({ root: run, replies: [], related: [] }, ctx.employees, ctx.people)} at={run.endedAt ?? run.createdAt} />
-      {one ? <CardWork card={one.card} runId={run.id} index={one.index} name={who} /> : null}
+      {one ? <CardWork card={one.card} runId={run.id} index={one.index} name={who} working={working} /> : null}
       <Title text={one ? one.card.message : `${Count(cards.length)} parked questions`} memo={memo} />
       {one?.card.why && !memo ? <p className="d-why">{one.card.why}</p> : null}
       {one && memo ? <Brief card={one.card} /> : null}

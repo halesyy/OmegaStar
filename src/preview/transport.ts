@@ -679,6 +679,19 @@ export function previewTransport(): Transport {
       if (text === undefined) throw notFound("That file is no longer there.");
       return text;
     },
+    save_card_file: ({ runId, card, base, text }) => {
+      const r = need(runId);
+      const c = r.cards[card];
+      if (!c?.file) throw notFound("That card shows no file.");
+      if (c.answer) throw { code: "conflict", message: "That card was already answered." };
+      if (isLive(r)) throw { code: "conflict", message: "It is still working, so edit the file when it finishes." };
+      if (w.textFiles[c.file] !== base) throw { code: "conflict", message: "The file changed since you opened it, so your text was not saved. Copy it, then press Edit again." };
+      if (text === base) return null;
+      w.textFiles[c.file] = text;
+      c.edited = true;
+      emitRun(r);
+      return null;
+    },
     card_media: () => {
       throw notFound("The preview plays a card's file from its address.");
     },

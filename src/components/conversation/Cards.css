@@ -188,3 +188,9 @@
 .card-sub .card-choices { flex-wrap: nowrap; }
 .card-sub-steps { grid-column: 2 / -1; margin-top: 6px; }
 .card-item > .card-sub { padding: 2px 14px 10px 40px; }
+
+:is(.cv-card, .cv-slot, .cv-work) .card-file-editing { padding: 10px; }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-edit { display: block; width: 100%; min-height: 160px; resize: vertical; padding: 10px 12px; font: inherit; font-size: 14px; line-height: 1.6; }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-edit-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-edit-error { margin-left: 6px; font-size: var(--t-sm); color: var(--err-text); }
+:is(.cv-card, .cv-slot, .cv-work) .card-file-edited { flex: none; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--line-strong); }
