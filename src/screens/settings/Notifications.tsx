@@ -3,8 +3,7 @@ import type { BusinessHours, CheckFrequency, IsoWeekday, NotificationSettings, N
 import { clockHM, plural } from "../../lib/format";
 import { usePresence } from "../../lib/motion";
 import { Switch } from "../../components/ui";
-import { Row, Swap, type Change } from "./rows";
-import { Group } from "./frame";
+import { Row, Swap, dots, type Change } from "./rows";
 
 const CHECK_FREQUENCIES: { value: CheckFrequency; label: string }[] = [
   { value: "eager", label: "Often" },
@@ -39,7 +38,39 @@ const NOTIFY_MODES: { value: NotifyMode; label: string; desc: string }[] = [
 /** Quiet hours when you first turn them on: overnight, 10 pm to 8 am. */
 const QUIET_HOURS: QuietHours = { startMinute: 22 * 60, endMinute: 8 * 60 };
 
-export function NotificationsGroup({ n, change }: { n: NotificationSettings; change: Change }) {
+/** The Notifications group's line: the mode, then the quiet hours unless notifications are off. */
+export function notifySummary(n: NotificationSettings): string {
+  const mode = NOTIFY_MODES.find((m) => m.value === n.mode)?.label ?? n.mode;
+  if (n.mode === "off") return mode;
+  return dots(mode, n.quiet ? `quiet from ${minuteLabel(n.quiet.startMinute)} to ${minuteLabel(n.quiet.endMinute)}` : "at any hour");
+}
+
+/** Working days in short: "Mon to Fri", "Mon, Wed, Fri", "Mon to Thu, Sat", "every day". */
+function daysWords(days: IsoWeekday[]): string {
+  if (days.length === 7) return "every day";
+  const label = (d: number) => WEEKDAYS[d - 1].label;
+  const runs: [number, number][] = [];
+  for (const d of [...days].sort((a, b) => a - b)) {
+    const last = runs[runs.length - 1];
+    if (last && d === last[1] + 1) last[1] = d;
+    else runs.push([d, d]);
+  }
+  return runs.map(([a, b]) => (b - a >= 2 ? `${label(a)} to ${label(b)}` : a === b ? label(a) : `${label(a)}, ${label(b)}`)).join(", ");
+}
+
+/** The Replies from people group's line: business hours and days, then when the reminder goes. */
+export function repliesSummary(w: WatchSettings): string {
+  const h = w.hours;
+  return dots(`${minuteLabel(h.startMinute)} to ${minuteLabel(h.endMinute)}, ${daysWords(h.days)}`, w.nudgeAfterDays > 0 ? `nudge after ${businessDays(w.nudgeAfterDays)}` : "no reminders");
+}
+
+/** Desktop notifications and quiet hours. */
+export function NotificationRows({ n, change }: {
+  /** The notification settings as they show. */
+  n: NotificationSettings;
+  /** Saves a change to the settings, row by row. */
+  change: Change;
+}) {
   const q = n.quiet;
   const setN = (row: string, next: Partial<NotificationSettings>) => change(row, (x) => ({ ...x, notifications: { ...x.notifications, ...next } }));
   const mode = NOTIFY_MODES.find((m) => m.value === n.mode);
@@ -50,7 +81,7 @@ export function NotificationsGroup({ n, change }: { n: NotificationSettings; cha
   if (q && (q.startMinute !== kept.startMinute || q.endMinute !== kept.endMinute)) setKept(q);
   const t = q ?? kept;
   return (
-    <Group title="Notifications" sub="Desktop notifications when an employee needs you.">
+    <>
       <Row title="Desktop notifications" desc={<Swap on={n.mode}>{mode?.desc}</Swap>}>
         <div className="seg" role="group" aria-label="Desktop notifications">
           {NOTIFY_MODES.map((m) => (
@@ -72,11 +103,18 @@ export function NotificationsGroup({ n, change }: { n: NotificationSettings; cha
         ) : null}
         <Switch checked={!!q} onChange={(v) => setN("Quiet hours", { quiet: v ? kept : null })} label="Quiet hours" />
       </Row>
-    </Group>
+    </>
   );
 }
 
-export function RepliesGroup({ w, change }: { w: WatchSettings; change: Change }) {
+/** When an employee asks someone on your org chart, OmegaStar watches for the reply and reminds them once: business
+ *  hours, how often it checks, and when it nudges and gives up. */
+export function RepliesRows({ w, change }: {
+  /** The reply-watching settings as they show. */
+  w: WatchSettings;
+  /** Saves a change to the settings, row by row. */
+  change: Change;
+}) {
   const h = w.hours;
   const nudging = w.nudgeAfterDays > 0;
   const setWatch = (row: string, next: Partial<WatchSettings>) => change(row, (x) => ({ ...x, watch: { ...x.watch, ...next } }));
@@ -85,7 +123,7 @@ export function RepliesGroup({ w, change }: { w: WatchSettings; change: Change }
     setHours({ days: h.days.includes(day) ? h.days.filter((d) => d !== day) : [...h.days, day].sort((a, b) => a - b) });
 
   return (
-    <Group title="Replies from people" sub="When an employee asks someone on your org chart, OmegaStar watches for the reply and reminds them once.">
+    <>
       <Row title="Business hours" desc="Reminders and give-ups count only these hours. Teams chats are still checked outside them, less often.">
         <div className="set-hours">
           <span className="set-times">
@@ -127,6 +165,6 @@ export function RepliesGroup({ w, change }: { w: WatchSettings; change: Change }
           {withCurrent(GIVE_UP_DAYS, w.giveUpAfterDays).map((d) => <option key={d} value={d} disabled={nudging && d <= w.nudgeAfterDays}>{businessDays(d)}</option>)}
         </select>
       </Row>
-    </Group>
+    </>
   );
 }

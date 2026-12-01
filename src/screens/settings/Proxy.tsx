@@ -2,20 +2,27 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ProxySettings } from "../../api/types";
 import { ms, reducedMotion } from "../../lib/motion";
 import { FailLine, FieldError, Row, SaveButton, Swap, useRowSave } from "./rows";
-import { Group } from "./frame";
 
 type ProxyErrors = Partial<Record<"url" | "managementKey", string>>;
 
-/** Sends every run through a CLI proxy (CLIProxyAPI) instead of the signed-in account. While it is off the section is
- *  one row and Set up; its fields open in place. `confirmed` is what the app last saved, so a failed save keeps what
- *  you typed. */
-export function ProxyGroup({ confirmed, onEdit, onSave }: {
-  confirmed: ProxySettings; onEdit: () => void; onSave: (proxy: ProxySettings, then: () => void) => void;
+/** The CLI proxy (CLIProxyAPI), inside the Claude Code group: runs go through it instead of the signed-in account.
+ *  While it is off these rows stay closed until `setup` (the Account row's link) opens them; `onClose` closes them
+ *  again. `confirmed` is what the app last saved, so a failed save keeps what you typed. */
+export function ProxyRows({ confirmed, setup, onClose, onEdit, onSave }: {
+  /** The saved proxy settings. */
+  confirmed: ProxySettings;
+  /** Whether the Account row's link opened these rows. */
+  setup: boolean;
+  /** Ends setup: on Cancel, or once a save turns the proxy off. */
+  onClose: () => void;
+  /** Clears a failed save once you edit. */
+  onEdit: () => void;
+  /** Saves the settings; `then` runs once they saved. */
+  onSave: (proxy: ProxySettings, then: () => void) => void;
 }) {
   const confirmedKey = JSON.stringify(confirmed);
   const [draft, setDraft] = useState(confirmed);
   useEffect(() => { setDraft(JSON.parse(confirmedKey) as ProxySettings); }, [confirmedKey]);
-  const [setup, setSetup] = useState(false);
   const [errs, setErrs] = useState<ProxyErrors>({});
   const save = useRowSave("CLI proxy");
   const address = useRef<HTMLInputElement>(null);
@@ -30,7 +37,7 @@ export function ProxyGroup({ confirmed, onEdit, onSave }: {
   const reveal = useCallback(() => {
     const scroller = form.current?.closest<HTMLElement>(".pagecol-scroll");
     const foot = form.current?.querySelector<HTMLElement>(".set-foot");
-    const first = form.current?.parentElement?.previousElementSibling;
+    const first = form.current?.previousElementSibling;
     if (!scroller || !foot || !first) return;
     const view = scroller.getBoundingClientRect();
     const short = 48 - (view.bottom - foot.getBoundingClientRect().bottom);
@@ -65,12 +72,12 @@ export function ProxyGroup({ confirmed, onEdit, onSave }: {
     setErrs(found);
     if (found.url) return address.current?.focus();
     if (found.managementKey) return;
-    onSave(next, () => { if (!next.url) setSetup(false); });
+    onSave(next, () => { if (!next.url) onClose(); });
   };
   const cancel = () => {
     setDraft(confirmed);
     setErrs({});
-    setSetup(false);
+    onClose();
     onEdit();
   };
   const field = (key: "url" | "apiKey" | "managementKey", label: string, extra: { placeholder?: string; type?: string } = {}) => {
@@ -86,14 +93,12 @@ export function ProxyGroup({ confirmed, onEdit, onSave }: {
     );
   };
   return (
-    <Group title="CLI proxy" sub="Send every run through a CLIProxyAPI server, so employees share its pool of Claude accounts.">
-      <Row
-        title="Status"
-        desc={<Swap on={confirmed.url}>{on ? `Runs go through ${confirmed.url}. Claude in Chrome and claude.ai connectors still use Claude Code's own sign-in.` : "Off. Runs use the account Claude Code is signed in to."}</Swap>}
-      >
-        {open ? null : <button type="button" className="btn" onClick={() => setSetup(true)}>Set up</button>}
-      </Row>
-      <div className="collapse" data-open={open} inert={!open}>
+    <div className="collapse" data-open={open} inert={!open}>
+      <div>
+        <Row
+          title="CLI proxy" mark={false} fail={false}
+          desc={<Swap on={confirmed.url}>{on ? `Runs go through ${confirmed.url}. Claude in Chrome and claude.ai connectors still use Claude Code's own sign-in.` : "Send every run through a CLIProxyAPI server, so employees share its pool of Claude accounts."}</Swap>}
+        />
         <form ref={form} onSubmit={(e) => { e.preventDefault(); submit(); }} noValidate>
           <Row title="Address" desc={on ? "Leave empty to turn the proxy off." : undefined} mark={false} fail={false}>
             {field("url", "CLI proxy address", { placeholder: "http://127.0.0.1:8317" })}
@@ -116,6 +121,6 @@ export function ProxyGroup({ confirmed, onEdit, onSave }: {
           </div>
         </form>
       </div>
-    </Group>
+    </div>
   );
 }
