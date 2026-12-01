@@ -118,6 +118,10 @@ pub enum HealthKind {
     Unreachable,
     /// Lines that read like an unfinished note ("TODO", "not yet verified", "revisit").
     LooseNotes,
+    /// Two rules the person taught, in different places, say nearly the same thing.
+    SaidTwice,
+    /// A line carries several dates or marks, so it reads as a log of changes instead of how things are now.
+    History,
     /// The same file was edited again and again within a day.
     Churn,
     /// A notes file repeats the same entry over and over.
@@ -139,12 +143,15 @@ pub enum HealthKind {
 }
 
 impl HealthKind {
+    /// How the finding is named to the employee in a tidy.
     pub fn label(self) -> &'static str {
         match self {
             HealthKind::OverdueCheck => "Check overdue",
             HealthKind::Dangling => "Broken pointer",
             HealthKind::Unreachable => "Not reachable",
             HealthKind::LooseNotes => "Unfinished notes",
+            HealthKind::SaidTwice => "Said twice",
+            HealthKind::History => "Reads as history",
             HealthKind::Churn => "Rewritten repeatedly",
             HealthKind::RepeatedEntries => "Diary building up",
             HealthKind::TooLong => "Getting long",

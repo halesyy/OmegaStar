@@ -169,17 +169,21 @@ fn mark_at(lower: &str) -> Option<usize> {
     ["(taught", "(confirmed by"].into_iter().filter_map(|m| lower.find(m)).min()
 }
 
-/// The words of a line, without its "(taught 2026-09-20)" provenance: that is bookkeeping, and a rule
-/// folded into another line keeps its meaning without it.
+/// A lowercased line without its provenance: a "(taught 2026-09-20)" mark, or an older closing "(Ada, 5 Nov 2026)".
+fn body(lower: &str) -> &str {
+    without_dated_tail(&lower[..mark_at(lower).unwrap_or(lower.len())])
+}
+
+/// The words of a line, without its provenance: that is bookkeeping, and a rule folded into another line, or
+/// given a new mark, keeps its meaning without it.
 pub(crate) fn tokens(s: &str) -> BTreeSet<String> {
     let lower = s.to_lowercase();
-    let body = &lower[..mark_at(&lower).unwrap_or(lower.len())];
-    body.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2).map(String::from).collect()
+    body(&lower).split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2).map(String::from).collect()
 }
 
 /// (heading, line) of every taught line in `text`: bullets under a taught heading, and any line that
 /// carries a `(taught ...)` or `(confirmed by ...)` provenance mark.
-fn taught_lines(text: &str) -> Vec<(String, String)> {
+pub(crate) fn taught_lines(text: &str) -> Vec<(String, String)> {
     let mut out = vec![];
     let (mut heading, mut fence) = (String::new(), false);
     for line in text.lines() {
@@ -222,7 +226,7 @@ fn without_dated_tail(line: &str) -> &str {
 /// Whether two lines say nearly the same thing: most of the shorter one's words sit in the other. Lines of
 /// fewer than three words say too little to compare.
 pub(crate) fn near_duplicate(a: &str, b: &str) -> bool {
-    let (a, b) = (tokens(without_dated_tail(a)), tokens(without_dated_tail(b)));
+    let (a, b) = (tokens(a), tokens(b));
     let shorter = a.len().min(b.len());
     shorter >= 3 && a.intersection(&b).count() * 100 >= shorter * NEAR_DUPLICATE_PERCENT
 }
@@ -294,8 +298,7 @@ impl Family {
 /// too little to look for and are left out.
 fn clauses(line: &str) -> Vec<BTreeSet<String>> {
     let lower = line.to_lowercase();
-    let body = &lower[..mark_at(&lower).unwrap_or(lower.len())];
-    body.split(". ").flat_map(|s| s.split([';', '!', '?'])).map(tokens).filter(|w| w.len() >= 3).collect()
+    body(&lower).split(". ").flat_map(|s| s.split([';', '!', '?'])).map(tokens).filter(|w| w.len() >= 3).collect()
 }
 
 /// The words of a line in order, without its provenance, for finding a quote in it.
@@ -473,6 +476,10 @@ mod tests {
         let moved = ROLE.replace("- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n", "");
         let facts = "# Facts\n\n- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n";
         assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &moved), ("ada", "facts.md", facts)]), &[]).is_empty(), "a line moved into facts.md stays put");
+
+        let old = snap(&[("ada", "SKILL.md", "# Ada\n\n## Rules\n\n- Ship on Fridays only (Ada, 4 and 5 Nov 2026)\n")]);
+        let marked = snap(&[("ada", "SKILL.md", "# Ada\n\n## Rules\n\n- Ship on Fridays only (taught 2026-11-05)\n")]);
+        assert!(dropped(&old, &marked, &[]).is_empty(), "an old mark rewritten as one taught date keeps the rule");
     }
 
     #[test]
