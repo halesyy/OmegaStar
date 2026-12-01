@@ -323,6 +323,9 @@ pub struct Opening {
     pub replaced: Vec<(Ts, Card)>,
     /// The employee's cards you answered in the last 7 days, outside this session, with your answers, newest first.
     pub answers: Vec<Card>,
+    /// Colleagues' open waits nobody has handed over yet, with the colleague's name, soonest due first: never the
+    /// employee's own, nor those of someone who has left.
+    pub waits: Vec<(String, Check)>,
 }
 
 /// The request a reply check, nudge or give-up is about.

@@ -58,6 +58,8 @@ const ANSWER_LINES: usize = 10;
 
 const SEEN_LINES: usize = 10;
 
+const WAIT_LINES: usize = 10;
+
 fn ended(r: &Run) -> Ts {
     r.ended_at.unwrap_or(r.created_at)
 }
@@ -171,12 +173,31 @@ fn render(sections: Vec<(String, Vec<String>)>) -> Vec<String> {
         .collect()
 }
 
-/// The note at the top of a run's first message: the time, what you approved for the employee and your
-/// answers to their cards, news from colleagues and the reports held for the employee, what waits and which
-/// of their cards were replaced, what they did lately, what their team finished, what else is running and
-/// which notes changed. With `since`, only what is new since then. `None` when the run gets no note; a
-/// quiet routine with nothing new gets only what you approved and answered, so its first message stays the
-/// same from run to run.
+/// Colleagues' waits, soonest due first, at most `WAIT_LINES` and then how many were left out, under a heading that asks
+/// the reader to hand over any that turns up. Every run sees them all, so whatever turns up in its work reaches whoever
+/// waits for it; a resumed conversation saw the rest at its start, so it gets only those set since its last turn.
+fn waits(o: &Opening, resume: bool, tz: &chrono_tz::Tz) -> (String, Vec<String>) {
+    let mut waits: Vec<&(String, Check)> = o.waits.iter().filter(|(_, c)| !resume || o.since.is_none_or(|since| c.created_at > since)).collect();
+    waits.sort_by_key(|(_, c)| c.due_at);
+    let left = waits.len().saturating_sub(WAIT_LINES);
+    let mut lines: Vec<String> = waits
+        .into_iter()
+        .take(WAIT_LINES)
+        .map(|(who, c)| format!("{who}, since {}: {} (wait id `{}`)", office_day(c.created_at, tz), clip(&one_line(&c.what), 300), c.id))
+        .collect();
+    if left > 0 {
+        lines.push(format!("({left} more left out)"));
+    }
+    let which = if resume { "Colleagues started waiting for these from outside the office since your last turn here" } else { "Colleagues are waiting for these from outside the office" };
+    (format!("{which}. If one turns up in this run, hand it over with `arrived`, whoever ends up dealing with it:"), lines)
+}
+
+/// The note at the top of a run's first message: the time, what you approved for the employee, your answers
+/// to their cards and what colleagues wait for from outside the office, news from colleagues and the reports
+/// held for the employee, what waits and which of their cards were replaced, what they did lately, what their
+/// team finished, what else is running and which notes changed. With `since`, only what is new since then.
+/// `None` when the run gets no note; a quiet routine with nothing new gets only what you approved and answered
+/// and colleagues' waits, so its first message stays the same while they do.
 pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
     let o = s.opening.as_ref()?;
     let (ceo, tz) = (&s.company.ceo_name, &s.zone);
@@ -205,6 +226,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
         .collect();
     let when = if s.resume { "since your last turn here" } else { "in the last 7 days, newest first" };
     standing.extend(render(vec![(format!("{ceo}'s answers to your cards {when}:"), answers)]));
+    standing.extend(render(vec![waits(o, s.resume, tz)]));
 
     let news = o.news.iter().map(|(at, who, text)| format!("{who}, {}: {}", office_time(*at, tz), clip(&one_line(text), 1500))).collect();
     sections.push(("News from colleagues. It needs no reply:".into(), news));
@@ -495,5 +517,46 @@ mod tests {
         let note = text.split_once("\n\n").unwrap().1;
         assert!(note.starts_with("Now: ") && note.contains(".\n</omega-star>"), "only the time: {text}");
         assert_eq!(first_message(&snapshot(None, false), &quiet), quiet.prompt, "no note at all");
+    }
+
+    #[test]
+    fn colleagues_waits_show_in_every_run_soonest_first_and_a_resumed_turn_gets_only_new_ones() {
+        let now = chrono::Utc::now();
+        let since = now - chrono::Duration::hours(1);
+        let wait = |i: i64| Check {
+            id: format!("w{i}"),
+            employee_id: "e2".into(),
+            what: format!("Reply from the supplier Northwind to quote {i}"),
+            how: "Search the support inbox".into(),
+            due_at: now + chrono::Duration::days(30 - i),
+            state: CheckState::Open,
+            created_at: if i == 4 { now - chrono::Duration::minutes(10) } else { now - chrono::Duration::days(2) },
+            run_id: None,
+            closed_at: None,
+            result: None,
+            pr: None,
+            wait: Some(Wait::default()),
+        };
+        let opening = || Opening { waits: (0..12).map(|i| ("Bo".to_string(), wait(i))).collect(), ..now_opening(Some(since)) };
+        let heading = "Colleagues are waiting for these from outside the office. If one turns up in this run, hand it over with `arrived`, whoever ends up dealing with it:\n- Bo, since ";
+
+        // A quiet routine with nothing else new still sees every wait, so what turns up in its work reaches its owner.
+        let quiet = first_message(&snapshot(Some(opening()), false), &run(scheduled("s1", true)));
+        assert!(quiet.contains(heading), "{quiet}");
+        assert!(quiet.contains(": Reply from the supplier Northwind to quote 11 (wait id `w11`)\n- Bo, since "), "{quiet}");
+        assert!(quiet.find("(wait id `w11`)").unwrap() < quiet.find("(wait id `w10`)").unwrap(), "soonest first: {quiet}");
+        assert!(quiet.contains("(wait id `w2`)\n- (2 more left out)"), "at most 10: {quiet}");
+        assert!(!quiet.contains("`w1`") && !quiet.contains("`w0`"), "{quiet}");
+        assert!(!quiet.contains("Now: "), "nothing else is new: {quiet}");
+        assert_eq!(first_message(&snapshot(Some(opening()), false), &run(scheduled("s1", true))), quiet, "the same every time");
+
+        let turn = first_message(&snapshot(Some(opening()), true), &run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: true, card: false }));
+        assert!(
+            turn.contains("Colleagues started waiting for these from outside the office since your last turn here. If one turns up in this run, hand it over with `arrived`, whoever ends up dealing with it:\n- Bo, since "),
+            "{turn}"
+        );
+        assert!(turn.contains(": Reply from the supplier Northwind to quote 4 (wait id `w4`)"), "{turn}");
+        assert!(!turn.contains("`w11`") && !turn.contains("left out"), "only the wait set since its last turn: {turn}");
+        assert!(!quiet.contains('\u{2014}') && !turn.contains('\u{2014}'));
     }
 }

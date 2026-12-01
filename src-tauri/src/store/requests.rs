@@ -143,4 +143,15 @@ impl Store {
         let v = readable("checks", st.query_map([ms(now)], |r| from_row(r, 0))?)?;
         Ok(v)
     }
+
+    /// Every employee's open waits that nobody has handed over yet, soonest due first: what an opening note lists.
+    pub fn open_waits(&self) -> Result<Vec<Check>> {
+        let mut st = self.conn.prepare(
+            "SELECT data FROM checks WHERE state = 'open' AND json_valid(data)
+               AND json_type(data, '$.wait') = 'object' AND json_extract(data, '$.wait.arrived') IS NULL
+             ORDER BY due_at",
+        )?;
+        let v = readable("checks", st.query_map([], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
 }
