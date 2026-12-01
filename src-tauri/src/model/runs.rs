@@ -625,46 +625,31 @@ pub struct RunUsage {
     pub routines: Vec<RoutineUsage>,
 }
 
-/// What the team got done and what it asked of you, for the Analytics page, all time: the page slices it by range.
-/// Days are this computer's local dates.
+/// What the Analytics page reads, all time: who works here, what each person asked you, every weekly number they
+/// reported and the tokens they used. Days are this computer's local dates.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamStats {
-    /// Everyone ever hired, including those who have left, so the page knows the team's size and age.
+    /// Everyone ever hired, including those who have left.
     pub staff: Vec<StaffSpan>,
-    /// One row per employee per day they finished runs.
-    pub days: Vec<TeamDay>,
     /// Every card that asked you something (never news), oldest first.
     pub asks: Vec<TeamAsk>,
-    /// Each employee's latest weekly number, from their newest weekly review that reported one.
+    /// Every weekly number ever reported, oldest first.
     pub numbers: Vec<TeamNumber>,
-    /// Tokens used, one row per day, employee, model and who handed the work over.
+    /// Tokens finished runs used, one row per local day and employee.
     pub tokens: Vec<TeamTokens>,
 }
 
+/// Someone ever hired, and when they left if they have.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StaffSpan {
     pub employee_id: String,
     pub name: String,
-    pub hired_at: Ts,
     pub departed_at: Option<Ts>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct TeamDay {
-    /// `YYYY-MM-DD`, local.
-    pub day: String,
-    pub employee_id: String,
-    pub runs: u32,
-    /// Time the runs spent working, in milliseconds.
-    pub work_ms: i64,
-    /// The part of `work_ms` from runs begun between 10 pm and 7 am local: work done while you were likely asleep.
-    pub night_ms: i64,
-}
-
-/// Tokens an employee's finished runs used on one model in a local day.
+/// Tokens an employee's finished runs used in a local day.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamTokens {
@@ -672,9 +657,6 @@ pub struct TeamTokens {
     pub day: String,
     /// Who did the work, and so used the tokens.
     pub employee_id: String,
-    /// The colleague who asked for it or delegated it; `None` for their own work.
-    pub handed_over_by: Option<String>,
-    pub model: String,
     pub tokens: u64,
 }
 
@@ -683,6 +665,8 @@ pub struct TeamTokens {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamAsk {
+    /// Who asked: the employee whose run raised the card.
+    pub employee_id: String,
     pub at: Ts,
     /// When you answered it yourself, Later and No included. None when it is still open, or when a newer card replaced
     /// it or the employee withdrew it, since then you never answered.
@@ -691,11 +675,13 @@ pub struct TeamAsk {
     pub open: bool,
 }
 
-/// The number an employee answers for, as their newest weekly review reported it.
+/// The number an employee answers for, as one weekly review reported it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamNumber {
     pub employee_id: String,
+    /// When the review that reported it was made.
+    pub at: Ts,
     pub metric: String,
     pub value: String,
     /// Against last week, in the employee's own words, e.g. "+3" or "first count".
