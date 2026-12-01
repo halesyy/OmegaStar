@@ -298,8 +298,72 @@ fn clauses(line: &str) -> Vec<BTreeSet<String>> {
     body.split(". ").flat_map(|s| s.split([';', '!', '?'])).map(tokens).filter(|w| w.len() >= 3).collect()
 }
 
-/// Taught lines of `before` that no longer appear in `after`, anywhere in the family.
-pub fn dropped(before: &Snapshot, after: &Snapshot) -> Vec<Taught> {
+/// The words of a line in order, without its provenance, for finding a quote in it.
+fn in_order(s: &str) -> Vec<String> {
+    let lower = s.to_lowercase();
+    body(&lower).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
+/// The latest date `s` carries, if any.
+fn latest(s: &str) -> Option<chrono::NaiveDate> {
+    dates(s).into_iter().max()
+}
+
+/// The taught lines of the family in `snap`, leaving out notes and files that are not markdown.
+fn taught_in(snap: &Snapshot) -> Vec<String> {
+    snap.iter().filter(|((skill, file), _)| skill != own_skills::NOTES && file.ends_with(".md")).flat_map(|(_, t)| taught_lines(t)).map(|(_, l)| l).collect()
+}
+
+/// Whether the person's newer word `by` lets a tidy replace the taught `rule`. `before` is the family as the tidy
+/// found it, `told` what the person said to the employee, as (when, words), and `page` the company page. Every word
+/// of `by` must be found in one of them, in order, or in another taught line, from no earlier a day than the rule when
+/// both carry a date, and `by` must share a word with the rule. Ok holds the taught lines `rule` names, word for word; Err says why not.
+pub fn supersede(rule: &str, by: &str, before: &Snapshot, told: &[(Ts, String)], page: &str) -> std::result::Result<Vec<String>, String> {
+    let clip = |s: &str| crate::claude::clip(s, 200);
+    let named = Family { lines: vec![tokens(rule)] };
+    let taught = taught_in(before);
+    // The closest taught line is the one meant: another rule on the same subject stays protected.
+    let share = |t: &str| {
+        let w = tokens(t);
+        w.intersection(&named.lines[0]).count() * 100 / w.len().max(1)
+    };
+    let best = taught.iter().filter(|t| named.keeps(t) || named.near(t)).map(|t| share(t)).max();
+    let (rules, others): (Vec<String>, Vec<String>) = taught.into_iter().partition(|t| (named.keeps(t) || named.near(t)) && Some(share(t)) == best);
+    if rules.is_empty() {
+        return Err(format!("\"{}\" is not a rule you were taught, in your skills as this tidy found them.", clip(rule)));
+    }
+    let words = tokens(by);
+    if words.len() < 3 {
+        return Err("by quotes their newer word as they put it, in three words or more.".into());
+    }
+    if rules.iter().any(|r| words.is_subset(&tokens(r))) {
+        return Err(format!("\"{}\" says what the rule already says, so it replaces nothing.", clip(by)));
+    }
+    // About the same subject: a longer word of the rule is in the newer word too.
+    const FILLER: [&str; 16] = ["every", "with", "from", "that", "this", "when", "then", "your", "their", "have", "into", "only", "each", "also", "just", "after"];
+    if !words.iter().any(|w| w.chars().count() >= 4 && !FILLER.contains(&w.as_str()) && rules.iter().any(|r| tokens(r).contains(w))) {
+        return Err(format!("\"{}\" is about something else than the rule. Quote their words on the same subject.", clip(by)));
+    }
+    let run = in_order(by);
+    let said = |source: &str| in_order(source).windows(run.len()).any(|w| w == run.as_slice());
+    let told = told.iter().filter(|(_, words)| said(words)).map(|(at, _)| Some(at.with_timezone(&chrono::Local).date_naive()));
+    let bullets = page.lines().filter_map(crate::cards::page_bullet).filter(|b| said(b)).map(latest);
+    let lines = others.iter().filter(|l| said(l)).map(|l| latest(l));
+    let sources: Vec<Option<chrono::NaiveDate>> = told.chain(bullets).chain(lines).collect();
+    if sources.is_empty() {
+        return Err(format!("\"{}\" is not in their own words: not in what they told you, on the company page, or in another rule you were taught.", clip(by)));
+    }
+    let since = rules.iter().filter_map(|r| latest(r)).max();
+    let not_older = |at: &Option<chrono::NaiveDate>| !matches!((at, since), (Some(at), Some(since)) if *at < since);
+    if !sources.iter().any(not_older) {
+        return Err(format!("Where they said \"{}\" is older than the rule, so it does not replace it.", clip(by)));
+    }
+    Ok(rules)
+}
+
+/// Taught lines of `before` that no longer appear in `after`, anywhere in the family, leaving out the ones the
+/// person's newer word replaced (`superseded`, word for word).
+pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String]) -> Vec<Taught> {
     let family = Family::new(after);
     let mut out = vec![];
     for ((skill, file), text) in before {
@@ -307,12 +371,17 @@ pub fn dropped(before: &Snapshot, after: &Snapshot) -> Vec<Taught> {
             continue;
         }
         for (heading, line) in taught_lines(text) {
-            if !family.keeps(&line) && !family.near(&line) {
+            if !family.keeps(&line) && !family.near(&line) && !superseded.contains(&line) {
                 out.push(Taught { skill: skill.clone(), file: file.clone(), heading, line });
             }
         }
     }
     out
+}
+
+/// Whether `line` is still in the family in `snap` word for word.
+pub fn still_there(snap: &Snapshot, line: &str) -> bool {
+    snap.iter().filter(|((skill, _), _)| skill != own_skills::NOTES).any(|(_, t)| t.lines().any(|l| l.trim() == line))
 }
 
 /// Puts dropped taught lines back where they were: at the end of the same section of the same file,
@@ -399,24 +468,24 @@ mod tests {
         let before = snap(&[("ada", "SKILL.md", ROLE)]);
         // Seven of the ten words stay: under a clause's bar, over a near-duplicate's.
         let reworded = ROLE.replace("Send the weekly supplier summary to finance every Friday morning", "Send the weekly supplier summary to finance each Monday afternoon");
-        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &reworded)])).is_empty());
+        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &reworded)]), &[]).is_empty());
 
         let moved = ROLE.replace("- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n", "");
         let facts = "# Facts\n\n- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n";
-        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &moved), ("ada", "facts.md", facts)])).is_empty(), "a line moved into facts.md stays put");
+        assert!(dropped(&before, &snap(&[("ada", "SKILL.md", &moved), ("ada", "facts.md", facts)]), &[]).is_empty(), "a line moved into facts.md stays put");
     }
 
     #[test]
     fn deleted_taught_lines_are_restored() {
         let before = snap(&[("ada", "SKILL.md", ROLE)]);
         let without_confirmed = ROLE.replace("- Route receipts to Bo (confirmed by Ada 2026-10-03)\n", "");
-        assert_eq!(lines(&dropped(&before, &snap(&[("ada", "SKILL.md", &without_confirmed)]))), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"]);
+        assert_eq!(lines(&dropped(&before, &snap(&[("ada", "SKILL.md", &without_confirmed)]), &[])), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"]);
 
         let marked = "# Ada\n\n## Notes\n\nRoute receipts to Bo on the first of each month (confirmed by Ada 2026-10-03)\n";
-        assert_eq!(dropped(&snap(&[("ada", "SKILL.md", marked)]), &snap(&[("ada", "SKILL.md", "# Ada\n\n## Notes\n")])).len(), 1, "a confirmed mark protects a line under any heading");
+        assert_eq!(dropped(&snap(&[("ada", "SKILL.md", marked)]), &snap(&[("ada", "SKILL.md", "# Ada\n\n## Notes\n")]), &[]).len(), 1, "a confirmed mark protects a line under any heading");
 
         let gone = ROLE.replace("- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)\n", "");
-        let lost = dropped(&before, &snap(&[("ada", "SKILL.md", &gone)]));
+        let lost = dropped(&before, &snap(&[("ada", "SKILL.md", &gone)]), &[]);
         assert_eq!(lines(&lost), vec!["- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)"]);
 
         let dir = std::env::temp_dir().join(format!("omegastar-tidy-{}", uuid::Uuid::new_v4()));
@@ -426,6 +495,37 @@ mod tests {
         let back = fs::read_to_string(dir.join("ada/SKILL.md")).unwrap();
         assert!(back.contains("## Standing preferences\n\n- Route receipts to Bo (confirmed by Ada 2026-10-03)\n- Keep every reply to a customer under five sentences\n- Send the weekly supplier"), "{back}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_newer_word_replaces_a_taught_rule_and_an_older_or_unknown_one_does_not() {
+        let kofi = "- Send the weekly supplier summary to Kofi every Monday (taught 2026-10-05)\n";
+        let before = snap(&[("ada", "SKILL.md", ROLE), ("ada", "suppliers.md", kofi), (own_skills::NOTES, "state.md", "- Send the weekly supplier summary to Bo on Tuesdays (taught 2026-10-06)\n")]);
+        let rule = "Send the weekly supplier summary to finance every Friday morning";
+        let at = |day: &str| format!("{day}T09:00:00Z").parse::<Ts>().unwrap();
+        let told = [(at("2026-09-20"), "Send the weekly supplier summary to finance every Friday morning.".to_string()), (at("2026-11-02"), "From now on send the weekly supplier summary to Maren on Mondays.".to_string())];
+        let newer = "send the weekly supplier summary to Maren on Mondays";
+        assert_eq!(supersede(rule, newer, &before, &told, ""), Ok(vec!["- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)".to_string()]));
+
+        let page = "## How things work here\n\n- Supplier summaries go to Maren on Mondays (Ada, 3 Nov 2026)\n- Supplier summaries go to Kofi (Ada, 1 Sep 2026)\n";
+        assert!(supersede(rule, "Supplier summaries go to Maren on Mondays", &before, &[], page).is_ok(), "a company page line backs it");
+        let older = supersede(rule, "Supplier summaries go to Kofi", &before, &[], page).unwrap_err();
+        assert!(older.contains("older than the rule"), "{older}");
+        let unknown = supersede(rule, "send the weekly supplier summary to Bo on Tuesdays", &before, &told, page).unwrap_err();
+        assert!(unknown.contains("is not in their own words"), "{unknown}");
+        assert!(supersede(rule, "Send the weekly supplier summary to Kofi every Monday", &before, &[], "").is_ok(), "another taught line backs it");
+        assert!(supersede(rule, "Send the weekly supplier summary to Bo on Tuesdays", &before, &[], "").is_err(), "notes are not their words");
+        assert!(supersede(rule, "Send the weekly supplier summary to finance", &before, &told, "").unwrap_err().contains("says what the rule already says"));
+        assert!(supersede("Water the plants on Thursdays", newer, &before, &told, "").unwrap_err().contains("is not a rule you were taught"));
+        let printer = [(at("2026-11-03"), "Please check the printer every day before the order goes out.".to_string())];
+        assert!(supersede(rule, "check the printer every day", &before, &printer, "").unwrap_err().contains("about something else"), "a newer word on another subject");
+        let jumbled = supersede(rule, "send the supplier summary weekly to Maren on Mondays", &before, &told, "").unwrap_err();
+        assert!(jumbled.contains("is not in their own words"), "their words, but not as they said them: {jumbled}");
+
+        let after = snap(&[("ada", "SKILL.md", &ROLE.replace("finance every Friday morning (taught 2026-10-01)", "Maren on Mondays (taught 2026-11-02)").replace("- Route receipts to Bo (confirmed by Ada 2026-10-03)\n", ""))]);
+        let replaced = supersede(rule, newer, &before, &told, "").unwrap();
+        assert_eq!(lines(&dropped(&before, &after, &replaced)), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"], "only what nothing newer replaced is put back");
+        assert!(!still_there(&after, &replaced[0]) && still_there(&before, &replaced[0]));
     }
 
     #[test]

@@ -84,6 +84,26 @@ impl Office {
         Ok(())
     }
 
+    /// Puts a tidy's version of the whole company page to you on a card (`propose_guarded`), with Use it to write it in.
+    /// Only a tidy proposes one, and it never writes the page itself, so nothing races a conversation you are in.
+    pub fn propose_company_page_tool(&self, caller_run: &str, caller: &Employee, text: &str) -> Result<Value> {
+        let run = self.run(caller_run)?;
+        if !matches!(run.kind, RunKind::Tidy { .. }) {
+            return Err(AppError::invalid("propose_company_page is only for a tidy run that is asked to tidy the company page"));
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AppError::invalid("text is the whole company page as it should read"));
+        }
+        let page = self.company_page()?.text;
+        if text == page.trim() {
+            return Err(AppError::invalid("That is the page as it is now, so there is nothing to propose."));
+        }
+        self.propose_guarded(&run, caller, own_skills::COMPANY, Some(&page), &format!("{text}\n"))?;
+        let ceo = ceo_of(&self.db())?;
+        Ok(json!({ "recorded": true, "note": format!("{ceo} sees what changes on a card and can use it with one tap. Do not write the page yourself.") }))
+    }
+
     /// Saves the version of what they own (`skill` OWN) or of the company page that `e`'s run wrote while nobody was
     /// watching to `workspace/proposals/` in their folder, and puts it to you on a card on that run: Use it writes it in
     /// (`carry_out`). A newer proposal about the same file takes the older one's place, with no new notification.
@@ -309,6 +329,36 @@ mod tests {
         assert_eq!(fs::read_to_string(&own).unwrap(), theirs, "Use it writes their version in");
         assert!(told[0].prompt.ends_with("Used: your update to what you own is in what-you-own.md now."), "{}", told[0].prompt);
         assert_eq!(office.skill_history(&e.id).unwrap()[0].after.as_deref(), Some(theirs.as_str()), "recorded, so it can be undone");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_tidy_puts_its_version_of_the_company_page_to_you_and_leaves_the_page_alone() {
+        let dir = temp_path("page-proposal");
+        let e = fixtures::employee();
+        let mut tidy = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
+        tidy.state = RunState::Running;
+        let manual = Run::new(&e.id, RunKind::Manual, "Review your week.".into(), now());
+        {
+            fs::create_dir_all(&dir).unwrap();
+            let db = Store::open(&dir.join("office.db")).unwrap();
+            db.save_employee(&e).unwrap();
+            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+            assert!(db.insert_run(&tidy, &tidy.id).unwrap() && db.insert_run(&manual, &manual.id).unwrap());
+        }
+        let office = open_office(&dir).await;
+        lock(&office.0.active).insert(tidy.id.clone(), Active { token: "t".into(), employee_id: e.id.clone(), ..Default::default() });
+        let page = "## What we sell\n\n- Garden tools (Ada, 5 Nov 2026)\n- Garden tools and seeds (Ada, 9 Nov 2026)\n";
+        office.save_company_page(page).unwrap();
+        let tidied = "## What we sell\n\n- Garden tools and seeds (Ada, 9 Nov 2026)";
+        assert_eq!(office.propose_company_page_tool(&manual.id, &e, tidied).unwrap_err().message, "propose_company_page is only for a tidy run that is asked to tidy the company page");
+        assert_eq!(office.propose_company_page_tool(&tidy.id, &e, page).unwrap_err().message, "That is the page as it is now, so there is nothing to propose.");
+        office.propose_company_page_tool(&tidy.id, &e, tidied).unwrap();
+        assert_eq!(office.company_page().unwrap().text, page, "only your tap writes it");
+        let card = lock(&office.0.active)[&tidy.id].cards[0].clone();
+        assert_eq!((card.message.as_str(), card.key.as_deref(), card.proposal), ("Use Ada's change to the company page?", Some("company-page:ada"), Some(Proposal::CompanyPage)));
+        assert_eq!(fs::read_to_string(card.file.unwrap()).unwrap(), format!("{tidied}\n"));
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

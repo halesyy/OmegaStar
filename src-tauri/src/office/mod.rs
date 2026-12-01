@@ -133,6 +133,8 @@ struct Active {
     score: Option<Score>,
     /// For a Tidy run: the bigger changes it proposed with `propose_changes`.
     proposed: Option<String>,
+    /// For a Tidy run: the taught lines your newer word replaced (`supersede_rule`), which the safety net leaves out.
+    superseded: Vec<String>,
     /// For a reply check or nudge: it recorded its finding with `check_result`.
     verdict: bool,
     /// The name it gave its own thread with `name_thread`, copied onto the run when it ends.

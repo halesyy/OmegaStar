@@ -96,6 +96,8 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "my_proposals" => office.my_proposals(&me),
         "withdraw_proposal" => office.withdraw_proposal_tool(&me, s("id")),
         "propose_changes" => office.propose_changes_tool(&run_id, s("plan")),
+        "supersede_rule" => office.supersede_rule_tool(&run_id, s("rule"), s("by")),
+        "propose_company_page" => office.propose_company_page_tool(&run_id, &me, s("text")),
         "check_later" => office.check_later_tool(&run_id, &me, args),
         "my_checks" => office.my_checks(&me),
         "check_done" => office.check_done_tool(&me, s("id"), s("result")),
@@ -121,6 +123,22 @@ fn tools() -> Value {
         &["steps"],
     );
     task["description"] = "A to-do only they can do, e.g. approving a new payee in the bank's site. They press Done or Can't.".into();
+    // The tidy's own tools are built apart too, for the same limit.
+    let tidy_tools = [
+        json!({
+            "name": "supersede_rule",
+            "description": "Only in a tidy run: say that a newer word from the person you work for replaces a rule you were taught, so you may rewrite or remove the older line. OmegaStar checks that the newer word is theirs (in what they told you, on the company page or in another rule you were taught) and not older than the rule. When it agrees, the older line is not put back after the tidy. When it refuses, keep the rule, or put both lines to them on your card.",
+            "inputSchema": obj(json!({
+                "rule": { "type": "string", "description": "The older taught line, copied as your skills had it when this tidy started." },
+                "by": { "type": "string", "description": "Their newer word on the same subject, quoted word for word as they put it." }
+            }), &["rule", "by"]),
+        }),
+        json!({
+            "name": "propose_company_page",
+            "description": "Only in a tidy run that is asked to tidy the company page: put your tidied version of the whole page to the person you work for on a card. They see what changes and can use it with one tap. Never write the page yourself.",
+            "inputSchema": obj(json!({ "text": { "type": "string", "description": "The whole company page as it should read, in markdown." } }), &["text"]),
+        }),
+    ];
     let notify = obj(
         json!({
             "message": { "type": "string", "description": "The question itself, at most 80 characters, e.g. 'Merge PR #12, the pricing page?', never a label such as 'PR #12'. For news, the headline. Never a code or password." },
@@ -176,7 +194,7 @@ fn tools() -> Value {
         }),
         &["message"],
     );
-    json!([
+    let mut list = json!([
         {
             "name": "schedules",
             "description": "List your recurring schedules (id, label, cron, instruction, quiet, enabled, next fire), the time now in the office's time zone, and that zone.",
@@ -268,7 +286,7 @@ fn tools() -> Value {
         },
         {
             "name": "propose_changes",
-            "description": "Only in a tidy run: record the bigger changes you want to make (splitting, merging, renaming or retiring a skill, or removing or rewording a rule you were taught) so the person you work for can approve them. Do not make those changes yourself. Call once with everything, written so a later run can carry it out without your report: for each change, the skills involved, exactly what moves or goes, and why. It also works in a reply about a tidy's proposal that still waits for approval: there it replaces the plan they see, so give the whole plan as it should now read.",
+            "description": "Only in a tidy run: record the bigger changes you want to make (splitting, merging, renaming or retiring a skill, changing a schedule, or removing or rewording a rule you were taught when no newer word of theirs replaces it) so the person you work for can approve them. Do not make those changes yourself. Call once with everything, written so a later run can carry it out without your report: for each change, the skills involved, exactly what moves or goes, and why. It also works in a reply about a tidy's proposal that still waits for approval: there it replaces the plan they see, so give the whole plan as it should now read.",
             "inputSchema": obj(json!({ "plan": { "type": "string", "description": "The proposed changes, one per paragraph." } }), &["plan"]),
         },
         {
@@ -423,7 +441,9 @@ fn tools() -> Value {
                 "response": { "type": "string" }
             }), &["id", "state"]),
         },
-    ])
+    ]);
+    list.as_array_mut().expect("a list").extend(tidy_tools);
+    list
 }
 
 #[cfg(test)]

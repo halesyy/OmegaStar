@@ -9,6 +9,9 @@ const PROPOSES: &str = "Proposes bigger changes that need your OK.";
 /// The flag on a reply that revised a tidy's proposed changes.
 const REVISED: &str = "Revised the changes it proposes. They wait for your OK.";
 
+/// How many of your messages to an employee `supersede_rule` looks for your newer word in, newest first.
+const TOLD_LIMIT: usize = 500;
+
 impl Office {
     /// What a Tidy run works from; none for any other run.
     pub(super) fn tidy_brief(&self, run: &Run, e: &Employee) -> Result<Option<claude::TidyBrief>> {
@@ -169,6 +172,33 @@ impl Office {
         Ok(json!({ "recorded": true, "note": "They see it in their Inbox with an Approve button. Do not make these changes in this run." }))
     }
 
+    /// Lets a tidy replace the taught `rule` with your newer word `by` (`tidy::supersede`), judged against its skills as
+    /// it found them, what you told the employee and the company page. An accepted rule is left out of the safety net,
+    /// so it is not put back. Only for a tidy you have not approved: an approved one prunes what its plan names.
+    pub fn supersede_rule_tool(&self, caller_run: &str, rule: &str, by: &str) -> Result<Value> {
+        let caller = self.run(caller_run)?;
+        if !matches!(caller.kind, RunKind::Tidy { reason, .. } if reason != TidyReason::Approved) {
+            return Err(AppError::invalid("supersede_rule is only for a tidy run that has not been approved yet"));
+        }
+        let (told, ceo) = {
+            let db = self.db();
+            (db.taught_since(&caller.employee_id, None, TOLD_LIMIT)?, ceo_of(&db)?)
+        };
+        let skills_dir = self.skills_dir(&caller.employee_id);
+        let before = own_skills::load_snapshot(&self.run_dir(caller_run).join(BEFORE_SNAPSHOT)).unwrap_or_else(|| own_skills::snapshot(&skills_dir));
+        let page = self.company_page()?.text;
+        let lines = tidy::supersede(rule, by, &before, &told, &page)
+            .map_err(|why| AppError::invalid(format!("{why} Keep the rule as it is, or put both lines to {ceo} on your card and ask which stands.")))?;
+        let mut active = lock(&self.0.active);
+        let a = active.get_mut(caller_run).ok_or_else(|| AppError::invalid("this run has ended"))?;
+        for l in &lines {
+            if !a.superseded.contains(l) {
+                a.superseded.push(l.clone());
+            }
+        }
+        Ok(json!({ "recorded": true, "replaced": lines, "note": format!("Rewrite or remove the older line now. OmegaStar will not put it back, and {ceo} can undo the change.") }))
+    }
+
     /// A reply about a tidy's waiting proposal revises it: `plan` replaces the plan on the tidy, and a thread you sent
     /// away with "Send & done" comes back at once with the new plan to approve. The reply is flagged, so it says why.
     fn revise_proposal(&self, reply_id: &str, root_id: &str, plan: &str) -> Result<Value> {
@@ -279,6 +309,35 @@ mod tests {
         r.needs_you.extend(a.needs_you);
         office.db().save_run(&r).unwrap();
         office.surface_thread(&r).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_tidy_replaces_a_taught_rule_only_with_your_newer_word() {
+        let dir = temp_path("tidy-supersede");
+        let e = fixtures::employee();
+        let mut tidy = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
+        tidy.state = RunState::Running;
+        let mut told = Run::new(&e.id, RunKind::Chat, "From now on send the weekly supplier summary to Maren on Mondays.".into(), now());
+        told.state = RunState::Succeeded;
+        let office = held(&dir, &e, &[&told, &tidy]).await;
+        let skill = office.skills_dir(&e.id).join("ada");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "# Ada\n\n- Send the weekly supplier summary to finance every Friday (taught 2026-10-01)\n").unwrap();
+        start(&office, &tidy);
+        let rule = "Send the weekly supplier summary to finance every Friday";
+        let unknown = office.supersede_rule_tool(&tidy.id, rule, "send the weekly supplier summary to Bo on Tuesdays").unwrap_err();
+        assert!(unknown.message.contains("is not in their own words") && unknown.message.ends_with("ask which stands."), "{}", unknown.message);
+        let ok = office.supersede_rule_tool(&tidy.id, rule, "send the weekly supplier summary to Maren on Mondays").unwrap();
+        assert_eq!(ok["replaced"], json!(["- Send the weekly supplier summary to finance every Friday (taught 2026-10-01)"]));
+        assert_eq!(lock(&office.0.active)[&tidy.id].superseded.len(), 1, "left out of the safety net");
+
+        let approved = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge the FAQ skills.".into()) }, "Tidy your skills.".into(), now());
+        office.db().insert_run(&approved, &approved.id).unwrap();
+        start(&office, &approved);
+        let refused = office.supersede_rule_tool(&approved.id, rule, "send the weekly supplier summary to Maren on Mondays").unwrap_err();
+        assert_eq!(refused.message, "supersede_rule is only for a tidy run that has not been approved yet");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
