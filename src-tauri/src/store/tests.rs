@@ -1094,68 +1094,13 @@ fn sql_fragments_match_the_rules_they_mirror() {
 }
 
 #[test]
-fn team_stats_counts_finished_work_per_day_and_keeps_who_left() {
+fn team_stats_lists_each_card_that_asked_you_who_asked_it_and_whether_you_answered() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     for e in [&ada, &bo] {
         db.save_employee(e).unwrap();
     }
-    db.depart_employee(&bo.id, Utc::now()).unwrap();
-    let insert = |e: &Employee, days: i64, state: RunState, ms: u64| {
-        let mut r = run(e, RunKind::Manual, state);
-        r.created_at = Utc::now() - chrono::Duration::days(days);
-        r.duration_ms = Some(ms);
-        assert!(db.insert_run(&r, &r.id).unwrap());
-    };
-    insert(&ada, 0, RunState::Succeeded, 60_000);
-    insert(&ada, 0, RunState::Failed, 30_000);
-    insert(&ada, 0, RunState::Running, 0);
-    insert(&ada, 3, RunState::Succeeded, 1_000);
-    insert(&bo, 0, RunState::Succeeded, 5_000);
-
-    let s = db.team_stats().unwrap();
-    assert_eq!(s.staff.len(), 2, "everyone ever hired, so headcount can be drawn for any day");
-    assert!(s.staff.iter().find(|x| x.employee_id == bo.id).unwrap().departed_at.is_some());
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let ada_today = s.days.iter().find(|d| d.employee_id == ada.id && d.day == today).unwrap();
-    assert_eq!((ada_today.runs, ada_today.work_ms), (2, 90_000), "finished runs only, failures counted");
-    assert_eq!(s.days.iter().filter(|d| d.employee_id == ada.id).count(), 2, "one row per day worked");
-    assert!(s.days.iter().any(|d| d.employee_id == bo.id), "work by someone who left still counts");
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn team_stats_counts_night_work_by_the_hour_a_run_began() {
-    use chrono::TimeZone;
-    let dir = temp_dir();
-    let db = Store::open(&dir.join("office.db")).unwrap();
-    let ada = employee("Ada", None);
-    db.save_employee(&ada).unwrap();
-    let day = (chrono::Local::now() - chrono::Duration::days(3)).date_naive();
-    for (h, m, ms) in [(6, 59, 1_000u64), (7, 0, 20_000), (21, 59, 300_000), (22, 0, 4_000_000)] {
-        let mut r = run(&ada, RunKind::Manual, RunState::Succeeded);
-        r.created_at = chrono::Local.from_local_datetime(&day.and_hms_opt(h, m, 0).unwrap()).single().unwrap().with_timezone(&Utc);
-        r.duration_ms = Some(ms);
-        assert!(db.insert_run(&r, &r.id).unwrap());
-    }
-
-    let s = db.team_stats().unwrap();
-    let d = s.days.iter().find(|d| d.day == day.format("%Y-%m-%d").to_string()).unwrap();
-    assert_eq!((d.runs, d.work_ms, d.night_ms), (4, 4_321_000, 4_001_000), "begun before 7 am or from 10 pm is night work");
-
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn team_stats_lists_each_card_that_asked_you_and_whether_you_answered() {
-    let dir = temp_dir();
-    let db = Store::open(&dir.join("office.db")).unwrap();
-    let ada = employee("Ada", None);
-    db.save_employee(&ada).unwrap();
     let ended = Utc::now() - chrono::Duration::hours(30);
     let answered = ended + chrono::Duration::minutes(8);
     let answer = |how| Some(CardAnswer { at: answered, how, text: String::new(), held: false });
@@ -1171,23 +1116,23 @@ fn team_stats_lists_each_card_that_asked_you_and_whether_you_answered() {
         Card::new("It shipped.", None, None, CardAsk::News),
     ];
     assert!(db.insert_run(&r, &r.id).unwrap());
-    let mut working = run(&ada, RunKind::Manual, RunState::Running);
+    let mut working = run(&bo, RunKind::Manual, RunState::Running);
     working.cards = vec![Card::new("Which one?", None, None, CardAsk::Choices { choices: vec!["A".into()], recommended: 0, details: vec![] })];
     assert!(db.insert_run(&working, &working.id).unwrap());
 
     let s = db.team_stats().unwrap();
-    let seen: Vec<_> = s.asks.iter().map(|a| (a.at, a.answered_at, a.open)).collect();
+    let seen: Vec<_> = s.asks.iter().map(|a| (a.employee_id.as_str(), a.at, a.answered_at, a.open)).collect();
     assert_eq!(
         seen,
         vec![
-            (ended, Some(answered), false),
-            (ended, Some(answered), false),
-            (ended, None, false),
-            (ended, None, false),
-            (ended, None, true),
-            (working.created_at, None, true),
+            (ada.id.as_str(), ended, Some(answered), false),
+            (ada.id.as_str(), ended, Some(answered), false),
+            (ada.id.as_str(), ended, None, false),
+            (ada.id.as_str(), ended, None, false),
+            (ada.id.as_str(), ended, None, true),
+            (bo.id.as_str(), working.created_at, None, true),
         ],
-        "your answers, Later included, carry a time; replaced and withdrawn ones never reached an answer; news is no ask; a run still working counts from when it began"
+        "each ask names who asked; your answers, Later included, carry a time; replaced and withdrawn ones never reached an answer; news is no ask; a run still working counts from when it began"
     );
 
     drop(db);
@@ -1195,27 +1140,41 @@ fn team_stats_lists_each_card_that_asked_you_and_whether_you_answered() {
 }
 
 #[test]
-fn team_stats_keeps_each_employees_newest_weekly_number() {
+fn team_stats_keeps_every_weekly_number_oldest_first_with_its_time() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     for e in [&ada, &bo] {
         db.save_employee(e).unwrap();
     }
-    let score = |value: &str, change: &str| Some(Score { metric: "Signups".into(), value: value.into(), change: change.into(), note: String::new() });
-    for (days, s) in [(14, score("30", "first count")), (7, score("42", "+12")), (1, None)] {
-        let mut r = run(&ada, RunKind::Manual, RunState::Succeeded);
+    let score = |metric: &str, value: &str, change: &str| Some(Score { metric: metric.into(), value: value.into(), change: change.into(), note: String::new() });
+    let mut made = vec![];
+    for (who, days, s) in [
+        (&ada, 7, score("Signups", "42", "+12")),
+        (&ada, 14, score("Signups", "30", "first count")),
+        (&bo, 10, score("Replies sent", "5", "first count")),
+        (&ada, 1, None),
+        (&ada, 0, score("Paid signups", "3", "first count")),
+    ] {
+        let mut r = run(who, RunKind::Manual, RunState::Succeeded);
         r.created_at = Utc::now() - chrono::Duration::days(days);
         r.score = s;
         assert!(db.insert_run(&r, &r.id).unwrap());
+        made.push(r.created_at);
     }
-    assert!(db.insert_run(&run(&bo, RunKind::Manual, RunState::Succeeded), "bo").unwrap());
 
     let s = db.team_stats().unwrap();
+    let ms = |t: Ts| Ts::from_timestamp_millis(t.timestamp_millis()).unwrap();
+    let seen: Vec<_> = s.numbers.iter().map(|n| (n.employee_id.as_str(), n.at, n.metric.as_str(), n.value.as_str(), n.change.as_str())).collect();
     assert_eq!(
-        s.numbers,
-        vec![TeamNumber { employee_id: ada.id.clone(), metric: "Signups".into(), value: "42".into(), change: "+12".into() }],
-        "a later run with no number leaves the last one standing; nobody without one is listed"
+        seen,
+        vec![
+            (ada.id.as_str(), ms(made[1]), "Signups", "30", "first count"),
+            (bo.id.as_str(), ms(made[2]), "Replies sent", "5", "first count"),
+            (ada.id.as_str(), ms(made[0]), "Signups", "42", "+12"),
+            (ada.id.as_str(), ms(made[4]), "Paid signups", "3", "first count"),
+        ],
+        "every report kept, oldest first, each with its review's time; a run with no number adds nothing"
     );
 
     drop(db);
@@ -1313,17 +1272,22 @@ fn answering_the_star_ask_before_it_is_due_keeps_it_away() {
 }
 
 #[test]
-fn team_stats_counts_tokens_to_whoever_did_the_work_and_names_who_handed_it_over() {
+fn team_stats_sums_tokens_per_employee_per_day_to_whoever_did_the_work() {
     let dir = temp_dir();
     let db = Store::open(&dir.join("office.db")).unwrap();
     let (ada, bo) = (employee("Ada", None), employee("Bo", None));
     for e in [&ada, &bo] {
         db.save_employee(e).unwrap();
     }
+    db.depart_employee(&bo.id, Utc::now()).unwrap();
     let used = |model: &str, tokens: u64| ModelTokens { model: model.into(), tokens };
     let mut own = run(&ada, RunKind::Manual, RunState::Succeeded);
     own.tokens = vec![used("claude-opus-4-5", 1_000), used("claude-haiku-4-5", 50)];
     assert!(db.insert_run(&own, &own.id).unwrap());
+    let mut earlier = run(&ada, RunKind::Manual, RunState::Failed);
+    earlier.created_at = Utc::now() - chrono::Duration::days(3);
+    earlier.tokens = vec![used("claude-opus-4-5", 70)];
+    assert!(db.insert_run(&earlier, &earlier.id).unwrap());
     let mut asked = run(&bo, RunKind::Asked { parent_run_id: own.id.clone(), asked_by: ada.id.clone(), task: true }, RunState::Succeeded);
     asked.tokens = vec![used("claude-opus-4-5", 300)];
     assert!(db.insert_run(&asked, &asked.id).unwrap());
@@ -1333,15 +1297,13 @@ fn team_stats_counts_tokens_to_whoever_did_the_work_and_names_who_handed_it_over
     assert!(db.insert_run(&run(&bo, RunKind::Manual, RunState::Succeeded), "old").unwrap());
 
     let s = db.team_stats().unwrap();
-    let mut seen: Vec<_> = s.tokens.iter().map(|t| (t.employee_id.as_str(), t.handed_over_by.as_deref(), t.model.as_str(), t.tokens)).collect();
+    let day = |t: Ts| t.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string();
+    let mut seen: Vec<_> = s.tokens.iter().map(|t| (t.day.clone(), t.employee_id.as_str(), t.tokens)).collect();
     seen.sort();
-    let mut want = vec![
-        (ada.id.as_str(), None, "claude-haiku-4-5", 50),
-        (ada.id.as_str(), None, "claude-opus-4-5", 1_000),
-        (bo.id.as_str(), Some(ada.id.as_str()), "claude-opus-4-5", 300),
-    ];
+    let mut want = vec![(day(earlier.created_at), ada.id.as_str(), 70), (day(own.created_at), ada.id.as_str(), 1_050), (day(asked.created_at), bo.id.as_str(), 300)];
     want.sort();
-    assert_eq!(seen, want, "finished runs only; a run from before tokens were kept adds nothing");
+    assert_eq!(seen, want, "every model summed, per day; asked-for work counts to whoever did it; finished runs only, failures counted; a run from before tokens were kept adds nothing");
+    assert!(s.staff.iter().find(|x| x.employee_id == bo.id).unwrap().departed_at.is_some(), "staff keeps who left");
 
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);

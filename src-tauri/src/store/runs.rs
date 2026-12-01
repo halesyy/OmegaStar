@@ -216,8 +216,8 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The Analytics page's numbers: everyone hired, finished runs per employee per local day, every card that asked you
-    /// something, each employee's latest weekly number, and the tokens finished runs used. A run's night is judged by when it was made, as its day is.
+    /// The Analytics page's numbers: everyone hired, every card that asked you something and who asked it, every weekly
+    /// number reported, and the tokens finished runs used per employee per local day.
     pub fn team_stats(&self) -> Result<TeamStats> {
         let mut st = self.conn.prepare("SELECT data, departed_at FROM employees")?;
         let staff = readable(
@@ -225,24 +225,11 @@ impl Store {
             st.query_map([], |r| {
                 let e: Employee = from_row(r, 0)?;
                 let departed_at = r.get::<_, Option<i64>>(1)?.and_then(Ts::from_timestamp_millis);
-                Ok(StaffSpan { employee_id: e.id, name: e.name, hired_at: e.hired_at, departed_at })
+                Ok(StaffSpan { employee_id: e.id, name: e.name, departed_at })
             })?,
         )?;
-        let mut st = self.conn.prepare(concat!(
-            "SELECT date(created_at / 1000, 'unixepoch', 'localtime') AS d, employee_id, COUNT(*),
-               TOTAL(COALESCE(json_extract(data, '$.durationMs'), 0)),
-               TOTAL(CASE WHEN CAST(strftime('%H', created_at / 1000, 'unixepoch', 'localtime') AS INTEGER) NOT BETWEEN 7 AND 21
-                 THEN COALESCE(json_extract(data, '$.durationMs'), 0) ELSE 0 END)
-             FROM runs WHERE state NOT IN ", active!(), " AND json_valid(data)
-             GROUP BY d, employee_id ORDER BY d",
-        ))?;
-        let days = st
-            .query_map([], |r| {
-                Ok(TeamDay { day: r.get(0)?, employee_id: r.get(1)?, runs: r.get(2)?, work_ms: r.get::<_, f64>(3)? as i64, night_ms: r.get::<_, f64>(4)? as i64 })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
         let mut st = self.conn.prepare(
-            "SELECT COALESCE(json_extract(r.data, '$.endedAt'), json_extract(r.data, '$.createdAt')) AS at,
+            "SELECT r.employee_id, COALESCE(json_extract(r.data, '$.endedAt'), json_extract(r.data, '$.createdAt')) AS at,
                json_extract(c.value, '$.answer.at'), json_extract(c.value, '$.answer.how')
              FROM runs r, json_each(r.data, '$.cards') c
              WHERE json_valid(r.data) AND json_extract(c.value, '$.ask.type') <> 'news'
@@ -250,39 +237,37 @@ impl Store {
         )?;
         let time = |s: Option<String>| s.and_then(|s| s.parse::<Ts>().ok());
         let asks = st
-            .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
-            .filter_map(|(at, answered, how)| {
+            .filter_map(|(employee_id, at, answered, how)| {
                 let yours = matches!(how.as_deref(), Some("tapped" | "typed" | "dismissed" | "rejected"));
-                Some(TeamAsk { at: time(at)?, answered_at: if yours { time(answered) } else { None }, open: how.is_none() })
+                Some(TeamAsk { employee_id, at: time(at)?, answered_at: if yours { time(answered) } else { None }, open: how.is_none() })
             })
             .collect();
-        // SQLite takes the other columns from the row MAX picked, so each is the newest review's.
         let mut st = self.conn.prepare(
-            "SELECT employee_id, MAX(created_at), json_extract(data, '$.score.metric'), json_extract(data, '$.score.value'),
+            "SELECT employee_id, created_at, json_extract(data, '$.score.metric'), json_extract(data, '$.score.value'),
                json_extract(data, '$.score.change')
              FROM runs WHERE json_valid(data) AND json_type(data, '$.score') = 'object'
-             GROUP BY employee_id",
+             ORDER BY created_at, rowid",
         )?;
         let text = |r: &Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
         let numbers = st
-            .query_map([], |r| Ok(TeamNumber { employee_id: r.get(0)?, metric: text(r, 2)?, value: text(r, 3)?, change: text(r, 4)? }))?
-            .collect::<rusqlite::Result<_>>()?;
-        // A run a colleague asked for or delegated has that colleague's run as its parent.
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, text(r, 2)?, text(r, 3)?, text(r, 4)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(employee_id, at, metric, value, change)| Some(TeamNumber { employee_id, at: Ts::from_timestamp_millis(at)?, metric, value, change }))
+            .collect();
         let mut st = self.conn.prepare(concat!(
-            "SELECT date(r.created_at / 1000, 'unixepoch', 'localtime') AS d, r.employee_id, p.employee_id, json_extract(t.value, '$.model') AS m,
-               TOTAL(json_extract(t.value, '$.tokens'))
-             FROM runs r JOIN json_each(r.data, '$.tokens') t LEFT JOIN runs p ON p.id = r.parent_run_id
+            "SELECT date(r.created_at / 1000, 'unixepoch', 'localtime') AS d, r.employee_id, TOTAL(json_extract(t.value, '$.tokens'))
+             FROM runs r JOIN json_each(r.data, '$.tokens') t
              WHERE r.state NOT IN ", active!(), " AND json_valid(r.data)
-             GROUP BY d, r.employee_id, p.employee_id, m ORDER BY d",
+             GROUP BY d, r.employee_id ORDER BY d",
         ))?;
         let tokens = st
-            .query_map([], |r| {
-                Ok(TeamTokens { day: r.get(0)?, employee_id: r.get(1)?, handed_over_by: r.get(2)?, model: r.get(3)?, tokens: r.get::<_, f64>(4)? as u64 })
-            })?
+            .query_map([], |r| Ok(TeamTokens { day: r.get(0)?, employee_id: r.get(1)?, tokens: r.get::<_, f64>(2)? as u64 }))?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(TeamStats { staff, days, asks, numbers, tokens })
+        Ok(TeamStats { staff, asks, numbers, tokens })
     }
 
     /// The newest `limit` runs of the employees still here whose instruction, report or a card's question

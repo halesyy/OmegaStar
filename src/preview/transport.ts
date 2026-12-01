@@ -82,6 +82,56 @@ function worldFor(state: State): World {
   }
 }
 
+/** Week-to-week moves before each person's latest one, oldest first, in steps of their number's own size. */
+const WEEKLY_MOVES = [1, -2, 1, 2, -1, 1, 2];
+/** How big one step is for each sample employee's number. */
+const STEP: Record<string, number> = { juniper: 1, otto: 0.01, rafi: 1, mae: 2, theo: 12 };
+/** Who changed their number three weeks ago, and what they counted before. */
+const BEFORE: Record<string, { metric: string; value: number; step: number }> = { mae: { metric: "Tickets closed", value: 58, step: 4 } };
+/** Who has not reported a number here yet: the newest hire. */
+const NO_NUMBER = "ines";
+
+/** When the latest review reported: this Monday at 7:40 am, as reviews run, once that has passed; else at `at`. */
+function thisWeeksReview(at: number): number {
+  const now = new Date(), monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7), 7, 40).getTime();
+  return monday <= now.getTime() ? monday : at;
+}
+
+/**
+ * Every weekly number the sample office reported, oldest first: each person's latest review, and before it one report a
+ * week (as far back as they were hired a week) that walks back from it. One person's number changed three weeks ago,
+ * so their older weeks count something else, and the newest hire has none yet.
+ */
+function weeklyNumbers(runs: Run[], employees: Employee[]): TeamStats["numbers"] {
+  const out: TeamStats["numbers"] = [];
+  const show = (template: string, n: number, step: number) =>
+    template.replace(/-?\d[\d,]*(\.\d+)?/, n.toLocaleString("en-US", { maximumFractionDigits: step < 1 ? 2 : 0, useGrouping: false }));
+  const signed = (d: number, step: number) => `${d < 0 ? "-" : "+"}${Math.abs(d).toLocaleString("en-US", { maximumFractionDigits: step < 1 ? 2 : 0 })}`;
+  for (const e of employees) {
+    const review = runs.find((r) => r.employeeId === e.id && r.score);
+    if (!review?.score || e.id === NO_NUMBER) continue;
+    const { metric, value, change } = review.score;
+    const step = STEP[e.id] ?? 1, latest = thisWeeksReview(Date.parse(review.createdAt)), hired = Date.parse(e.hiredAt);
+    const weeks = Math.min(WEEKLY_MOVES.length, Math.floor((latest - hired) / (7 * DAY)) - 1);
+    const before = BEFORE[e.id];
+    let v = Number(value.match(/-?\d[\d.]*/)?.[0] ?? 0), d = Number(change) || 0;
+    const back: TeamStats["numbers"] = [{ employeeId: e.id, at: iso(latest), metric, value, change }];
+    for (let i = 1; i <= weeks; i++) {
+      const at = iso(latest - i * 7 * DAY);
+      if (before && i >= 3) {
+        const old = before.value + before.step * WEEKLY_MOVES[i % WEEKLY_MOVES.length];
+        back.push({ employeeId: e.id, at, metric: before.metric, value: String(old), change: i === weeks ? "first count" : "" });
+        continue;
+      }
+      v = Math.round((v - d) * 100) / 100;
+      d = WEEKLY_MOVES[WEEKLY_MOVES.length - i] * step;
+      back.push({ employeeId: e.id, at, metric, value: show(value, v, step), change: i === weeks || (before && i === 2) ? "first count" : signed(d, step) });
+    }
+    out.push(...back.reverse());
+  }
+  return out.sort((a, b) => a.at.localeCompare(b.at));
+}
+
 /** Whether `n` is in a cron field: `*`, a number, a range `1-5` or a list `1,3,5` (and lists of ranges). */
 function cronHas(field: string, n: number): boolean {
   if (field === "*") return true;
@@ -559,15 +609,13 @@ export function previewTransport(): Transport {
       };
     },
     // An invented history: each employee works most days from their hire, a little more as weeks pass, and asks you
-    // less as their skills grow. Stable from load to load (no randomness).
+    // less as their skills grow, with two asks still waiting on you. Stable from load to load (no randomness).
     team_stats: () => {
       const now = Date.now(), today = new Date();
-      const days: TeamStats["days"] = [];
       const asks: TeamStats["asks"] = [];
       const tokens: TeamStats["tokens"] = [];
       // Tokens were kept for the last three weeks only, as from a build that began keeping them.
       const keptFrom = today.getTime() - 21 * DAY;
-      const models = ["claude-fable-5-2", "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929", "claude-haiku-4-5-20251001"];
       let k = 0;
       w.employees.forEach((e, ei) => {
         const hired = new Date(e.hiredAt);
@@ -576,34 +624,21 @@ export function previewTransport(): Transport {
           const weekend = d.getDay() === 0 || d.getDay() === 6;
           const runs = Math.max(0, Math.round((weekend ? 1 : 4) + i / 12 + wobble));
           if (!runs) continue;
-          const workMs = runs * (6 + ((ei + i) % 9)) * 60_000;
-          days.push({ day: dayKey(d), employeeId: e.id, runs, workMs, nightMs: Math.round(workMs * [0.1, 0.3, 0.2, 0.4][(ei + i) % 4]) });
-          if (d.getTime() >= keptFrom) {
-            // Each person leans on one main model, with Haiku for small steps; every third day a colleague asked for some of it.
-            const main = models[ei % 3], per = runs * (40_000 + ((ei * 31 + i * 7) % 9) * 15_000);
-            const asker = w.employees[(ei + 1) % w.employees.length].id;
-            tokens.push({ day: dayKey(d), employeeId: e.id, handedOverBy: null, model: main, tokens: per });
-            tokens.push({ day: dayKey(d), employeeId: e.id, handedOverBy: null, model: models[3], tokens: Math.round(per / 6) });
-            if (i % 3 === 0 && asker !== e.id) tokens.push({ day: dayKey(d), employeeId: e.id, handedOverBy: asker, model: main, tokens: Math.round(per / 2) });
-          }
+          if (d.getTime() >= keptFrom) tokens.push({ day: dayKey(d), employeeId: e.id, tokens: runs * (40_000 + ((ei * 31 + i * 7) % 9) * 15_000) * (ei === 1 ? 6 : 1) });
           for (let c = Math.round(runs / (2 + i / 10)); c > 0; c--, k++) {
             const at = d.getTime() + (8 + ((ei * 5 + c * 3) % 11)) * 3_600_000 + ((k * 17) % 60) * 60_000;
-            if (at > now) continue;
             const wait = k % 23 === 0 ? (26 + (k % 20)) * 3_600_000 : k % 11 === 0 ? 141 * 60_000 : (2 + ((k * 7) % 18)) * 60_000;
-            const replaced = k % 19 === 0, answered = !replaced && at + wait <= now;
-            asks.push({ at: iso(at), answeredAt: answered ? iso(at + wait) : null, open: !replaced && !answered });
+            if (at + wait > now) continue;
+            const replaced = k % 19 === 0;
+            asks.push({ employeeId: e.id, at: iso(at), answeredAt: replaced ? null : iso(at + wait), open: false });
           }
         }
       });
-      const numbers = w.employees.flatMap((e) => {
-        const score = w.runs.filter((r) => r.employeeId === e.id && r.score).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.score;
-        return score ? [{ employeeId: e.id, metric: score.metric, value: score.value, change: score.change }] : [];
-      });
+      for (const [id, ago] of [["mae", 40], ["theo", 190]] as const) asks.push({ employeeId: id, at: iso(now - ago * 60_000), answeredAt: null, open: true });
       return {
-        staff: w.employees.map((e) => ({ employeeId: e.id, name: e.name, hiredAt: e.hiredAt, departedAt: null })),
-        days: days.sort((a, b) => a.day.localeCompare(b.day)),
+        staff: w.employees.map((e) => ({ employeeId: e.id, name: e.name, departedAt: null })),
         asks: asks.sort((a, b) => a.at.localeCompare(b.at)),
-        numbers,
+        numbers: weeklyNumbers(w.runs, w.employees),
         tokens: tokens.sort((a, b) => a.day.localeCompare(b.day)),
       };
     },

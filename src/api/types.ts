@@ -319,20 +319,19 @@ export type RunEvent =
 export type TaskOutcome = "done" | "failed" | "stopped";
 export type RunDetail = { run: Run; events: RunEvent[]; children: Run[] };
 
-/** What the team got done and what it asked of you, all time, for the Analytics page to slice by range. */
+/** What the Analytics page reads, all time: who works here, what each person asked you, every weekly number reported and
+ *  the tokens each person used. */
 export type TeamStats = {
-  staff: { employeeId: string; name: string; hiredAt: string; departedAt: string | null }[];
-  /** One row per employee per local day (`YYYY-MM-DD`) they finished runs. nightMs: the part of workMs from runs that
-   *  started between 10 pm and 7 am local. */
-  days: { day: string; employeeId: string; runs: number; workMs: number; nightMs: number }[];
-  /** Every card that asked you something (never news): when its run ended (or began, while it works), when you answered,
-   *  and whether it still waits. */
-  asks: { at: string; answeredAt: string | null; open: boolean }[];
-  /** Each employee's latest weekly number, from their newest weekly review that reported one. */
-  numbers: { employeeId: string; metric: string; value: string; change: string }[];
-  /** Tokens finished runs used, per local day, employee (who did the work), model id and the colleague who handed the
-   *  work over (null for their own). Re-reads of the prompt cache are left out. Runs from before tokens were kept add none. */
-  tokens: { day: string; employeeId: string; handedOverBy: string | null; model: string; tokens: number }[];
+  /** Everyone ever hired, including those who have left. */
+  staff: { employeeId: string; name: string; departedAt: string | null }[];
+  /** Every card that asked you something (never news), oldest first: who asked, when its run ended (or began, while it
+   *  works), when you answered, and whether it still waits. */
+  asks: { employeeId: string; at: string; answeredAt: string | null; open: boolean }[];
+  /** Every weekly number ever reported, oldest first, `at` being when the weekly review that reported it was made. */
+  numbers: { employeeId: string; at: string; metric: string; value: string; change: string }[];
+  /** Tokens finished runs used, per local day (`YYYY-MM-DD`) and employee (who did the work). Re-reads of the prompt
+   *  cache are left out. Runs from before tokens were kept add none. */
+  tokens: { day: string; employeeId: string; tokens: number }[];
 };
 
 /** What runs did and used since a time. Usage (costUsd) is what runs cost at API list price, as Claude Code reckons it. */

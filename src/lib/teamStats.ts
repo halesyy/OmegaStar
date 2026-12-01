@@ -1,124 +1,103 @@
 import type { TeamStats } from "../api/types";
 
-/** How far back the Analytics page looks. */
-export type TeamRange = "7" | "30" | "all";
-export const RANGES: { id: TeamRange; label: string }[] = [{ id: "7", label: "7 days" }, { id: "30", label: "30 days" }, { id: "all", label: "All time" }];
+/** How many weeks a person's trend covers, the current one last. */
+export const TREND_WEEKS = 6;
 
-/** One column of the chart: a day, or a week once the range runs past a month. `day` is its first day. */
-export type TeamPoint = { day: string; workMs: number; asks: number };
-
-/** Someone on the team now: the hours they worked in the range and the number they answer for, if they have one yet. */
-export type TeamPerson = { employeeId: string; name: string; workMs: number; number: TeamStats["numbers"][number] | null };
-
-/** The model families the page names, in the order it shows them; any other model goes by its own id. */
-const FAMILIES = ["Fable", "Opus", "Sonnet", "Haiku"];
-/** A model id's family: `claude-opus-4-5-20251101` is Opus. */
-export const modelFamily = (id: string) => FAMILIES.find((f) => id.toLowerCase().includes(f.toLowerCase())) ?? id;
-
-/** Someone's tokens in the range: those their own runs used, by model family, and those used by work they handed over. */
-export type TokenPerson = { employeeId: string; name: string; used: Record<string, number>; total: number; handedOver: number };
-
-/** The Analytics page's numbers for one range: what the screen's two sentences, chart and table say. */
-export type TeamSummary = {
-  /** Who works here now. */
-  team: number;
-  /** When the first person was hired: where All time begins. */
-  since: Date;
-  runs: number; workMs: number; nightMs: number;
-  /** Time worked over the equal span just before. Null for All time, and when the team did not exist for all of it. */
-  workBefore: number | null;
-  /** Cards that asked you something in the range. */
+/** Someone on the team now, over the last seven days: the number they answer for and its weekly trend, their share of
+ *  the team's tokens, and what they asked you. */
+export type TeamRow = {
+  employeeId: string;
+  name: string;
+  /** Their newest weekly number; null when they have never reported one. */
+  number: { metric: string; value: string; change: string } | null;
+  /** One value per Monday-start week, oldest first, ending with this week: the week's last report as a number. Null
+   *  where nothing was reported, the value holds no number, or it was a different number from the newest one. */
+  trend: (number | null)[];
+  /** Their tokens over the team's, 0 to 1; null when the team used none. */
+  share: number | null;
+  /** Cards that asked you something this week. */
   asks: number;
-  /** Half the asks got an answer within this. Null when fewer than half have one: an open ask counts as not yet, and one
-   *  a newer card replaced or the employee withdrew is left out, since nobody waited on you for it. */
-  medianWaitMs: number | null;
-  /** Asks answered after more than a day, and asks still open more than a day after they came. */
-  overDay: number;
-  points: TeamPoint[];
-  per: "day" | "week";
-  /** Everyone here now, most hours first. */
-  people: TeamPerson[];
-  /** The model families any run used in the range, known ones first. */
-  models: string[];
-  /** Everyone here now who used tokens or handed over work that did, most tokens first. */
-  tokens: TokenPerson[];
-  /** The first day any run kept its tokens, in any range: runs before it count none. */
-  tokensSince: string | null;
+  /** Their cards still waiting on your answer, however old. */
+  waiting: number;
 };
 
-const DAY = 86_400_000;
+/** The Analytics page: one row per person here now, and the whole team's week as the sum of them. */
+export type TeamWeek = {
+  people: TeamRow[];
+  /** Tokens the team used this week. */
+  tokens: number;
+  /** Cards that asked you something this week. */
+  asks: number;
+  /** Cards still waiting on your answer, however old. */
+  waiting: number;
+  /** Half this week's asks got an answer within this. Null when fewer than half have one: an open ask counts as not yet,
+   *  and one a newer card replaced or the employee withdrew is left out, since nobody waited on you for it. */
+  medianWaitMs: number | null;
+};
+
 const pad = (n: number) => String(n).padStart(2, "0");
 /** A local date as `YYYY-MM-DD`, as the Office groups days. */
 export const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-/** The Analytics page's numbers for a range, from the Office's all-time rows. Days with nothing done still appear. */
-export function summarise(stats: TeamStats, range: TeamRange, now = new Date()): TeamSummary {
+/** The first number in a reported value, as a number: "1,240" is 1240, "−5" is -5, "62%" is 62; null when it has none. */
+export function valueNumber(value: string): number | null {
+  const m = value.replace(/−/g, "-").match(/-?\d[\d,]*(\.\d+)?/);
+  return m ? Number(m[0].replace(/,/g, "")) : null;
+}
+
+/** The team's week from the Office's all-time rows. This week is the last seven local days, today included. */
+export function teamWeek(stats: TeamStats, now = new Date()): TeamWeek {
   const day = (back: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
-  const since = new Date(Math.min(now.getTime(), ...stats.staff.map((s) => Date.parse(s.hiredAt))));
-  const teamAgeDays = Math.round((day(0).getTime() - new Date(since.getFullYear(), since.getMonth(), since.getDate()).getTime()) / DAY) + 1;
-  const span = range === "all" ? teamAgeDays : Math.min(Number(range), teamAgeDays);
-  const days = (from: number, n: number) => Array.from({ length: n }, (_, i) => dayKey(day(from + n - 1 - i)));
-  const before = range !== "all" && teamAgeDays >= 2 * Number(range) ? new Set(days(Number(range), Number(range))) : null;
+  const weekFrom = day(6).getTime();
+  const days = new Set(Array.from({ length: 7 }, (_, i) => dayKey(day(i))));
+  const monday = day((now.getDay() + 6) % 7);
+  const trendStarts = Array.from({ length: TREND_WEEKS }, (_, i) => new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() - 7 * (TREND_WEEKS - 1 - i)).getTime());
+  const trendWeek = (t: number) => trendStarts.filter((s) => t >= s).length - 1;
 
-  const byDay = new Map(days(0, span).map((d): [string, TeamPoint] => [d, { day: d, workMs: 0, asks: 0 }]));
-  const worked = new Map<string, number>();
-  let runs = 0, workMs = 0, nightMs = 0, workBefore = 0;
-  for (const r of stats.days) {
-    const p = byDay.get(r.day);
-    if (p) {
-      p.workMs += r.workMs; runs += r.runs; workMs += r.workMs; nightMs += r.nightMs;
-      worked.set(r.employeeId, (worked.get(r.employeeId) ?? 0) + r.workMs);
-    } else if (before?.has(r.day)) workBefore += r.workMs;
-  }
-
-  let asks = 0, overDay = 0;
-  const waits: number[] = [];
-  for (const a of stats.asks) {
-    const p = byDay.get(dayKey(new Date(a.at)));
-    if (!p) continue;
-    p.asks++; asks++;
-    const at = Date.parse(a.at);
-    if (a.answeredAt) { const w = Math.max(0, Date.parse(a.answeredAt) - at); waits.push(w); if (w > DAY) overDay++; }
-    else if (a.open) { waits.push(Infinity); if (now.getTime() - at > DAY) overDay++; }
-  }
-  const median = waits.sort((x, y) => x - y)[Math.ceil(waits.length / 2) - 1];
-
-  const all = [...byDay.values()];
-  const per = all.length > 31 ? "week" : "day";
-  // Weeks count back from today, so only the oldest can be short.
-  const points: TeamPoint[] = per === "day" ? all : [];
-  if (per === "week") for (let i = all.length; i > 0; i -= 7) {
-    const wk = all.slice(Math.max(0, i - 7), i);
-    points.unshift({ day: wk[0].day, workMs: wk.reduce((n, d) => n + d.workMs, 0), asks: wk.reduce((n, d) => n + d.asks, 0) });
-  }
-
-  const used = new Map<string, Record<string, number>>(), handed = new Map<string, number>(), seen = new Set<string>();
-  for (const t of stats.tokens) {
-    if (!byDay.has(t.day)) continue;
-    const family = modelFamily(t.model), mine = used.get(t.employeeId) ?? {};
-    mine[family] = (mine[family] ?? 0) + t.tokens;
-    used.set(t.employeeId, mine);
-    seen.add(family);
-    if (t.handedOverBy) handed.set(t.handedOverBy, (handed.get(t.handedOverBy) ?? 0) + t.tokens);
-  }
-  const rank = (f: string) => (FAMILIES.includes(f) ? FAMILIES.indexOf(f) : FAMILIES.length);
-  const models = [...seen].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const used = new Map<string, number>();
+  for (const t of stats.tokens) if (days.has(t.day)) used.set(t.employeeId, (used.get(t.employeeId) ?? 0) + t.tokens);
 
   const here = stats.staff.filter((s) => !s.departedAt);
-  const tokens = here
-    .map((s) => {
-      const mine = used.get(s.employeeId) ?? {};
-      return { employeeId: s.employeeId, name: s.name, used: mine, total: Object.values(mine).reduce((n, x) => n + x, 0), handedOver: handed.get(s.employeeId) ?? 0 };
-    })
-    .filter((p) => p.total || p.handedOver)
-    .sort((a, b) => b.total - a.total || b.handedOver - a.handedOver);
-  const people = here
-    .map((s) => ({ employeeId: s.employeeId, name: s.name, workMs: worked.get(s.employeeId) ?? 0, number: stats.numbers.find((n) => n.employeeId === s.employeeId) ?? null }))
-    .sort((a, b) => b.workMs - a.workMs);
+  const tokens = here.reduce((n, s) => n + (used.get(s.employeeId) ?? 0), 0);
+  const waits: number[] = [];
+  const people = here.map((s): TeamRow => {
+    let asks = 0, waiting = 0;
+    for (const a of stats.asks) {
+      if (a.employeeId !== s.employeeId) continue;
+      if (a.open) waiting++;
+      const at = Date.parse(a.at);
+      if (at < weekFrom) continue;
+      asks++;
+      if (a.answeredAt) waits.push(Math.max(0, Date.parse(a.answeredAt) - at));
+      else if (a.open) waits.push(Infinity);
+    }
+    const reports = stats.numbers.filter((n) => n.employeeId === s.employeeId);
+    const newest = reports.length ? reports[reports.length - 1] : null;
+    // A changed number starts its line afresh: only reports since the last one of another number count.
+    let from = reports.length;
+    while (from > 0 && reports[from - 1].metric === newest?.metric) from--;
+    const current = reports.slice(from);
+    const trend: (number | null)[] = Array(TREND_WEEKS).fill(null);
+    for (const n of current) {
+      const w = trendWeek(Date.parse(n.at));
+      if (w >= 0) trend[w] = valueNumber(n.value);
+    }
+    return {
+      employeeId: s.employeeId,
+      name: s.name,
+      number: newest ? { metric: newest.metric, value: newest.value, change: newest.change } : null,
+      trend,
+      share: tokens ? (used.get(s.employeeId) ?? 0) / tokens : null,
+      asks,
+      waiting,
+    };
+  });
+  const median = waits.sort((x, y) => x - y)[Math.ceil(waits.length / 2) - 1];
   return {
-    team: here.length, since, runs, workMs, nightMs,
-    workBefore: before ? workBefore : null,
-    asks, medianWaitMs: median !== undefined && Number.isFinite(median) ? median : null, overDay,
-    points, per, people, models, tokens, tokensSince: stats.tokens[0]?.day ?? null,
+    people,
+    tokens,
+    asks: people.reduce((n, p) => n + p.asks, 0),
+    waiting: people.reduce((n, p) => n + p.waiting, 0),
+    medianWaitMs: median !== undefined && Number.isFinite(median) ? median : null,
   };
 }
