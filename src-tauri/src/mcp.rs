@@ -291,13 +291,14 @@ fn tools() -> Value {
         },
         {
             "name": "check_later",
-            "description": "Set yourself a check: something you must find out or do later and cannot now (a change that needs a day to show up, a follow-up you promised). On its due date OmegaStar starts a quiet run of yours with what and how as its instruction, whether or not anything else runs; set in a conversation that is still open, it comes back into that conversation. Do what you can now: use it only for what must wait for time to pass, instead of writing 'I'll check' in a report or 'verify later' in a skill or notes file. One-off work at a set time is a check_later with at, never a recurring schedule that deletes itself. It runs once. One job per check, dated for when that job can be done. Answers to your cards and colleagues' replies already wake you, so never set a check to see whether they came, and a pull request's merge or close is watched with wake_on_pr.",
+            "description": "Set yourself a check: something you must find out or do later and cannot now (a change that needs a day to show up, a follow-up you promised). On its due date OmegaStar starts a quiet run of yours with what and how as its instruction, whether or not anything else runs; set in a conversation that is still open, it comes back into that conversation. Do what you can now: use it only for what must wait for time to pass, instead of writing 'I'll check' in a report or 'verify later' in a skill or notes file. One-off work at a set time is a check_later with at, never a recurring schedule that deletes itself. It runs once. One job per check, dated for when that job can be done. To reword a check, add a step or move its date, pass its id, never close and recreate it. Answers to your cards and colleagues' replies already wake you, so never set a check to see whether they came, and a pull request's merge or close is watched with wake_on_pr.",
             "inputSchema": obj(json!({
-                "what": { "type": "string", "description": "What you will find out, in one sentence." },
-                "how": { "type": "string", "description": "Where or how you will look: the command, the page, who to ask. Specific enough that a future run can do it cold." },
-                "inDays": { "type": "number", "description": "Days from now until it is worth checking (0.25, six hours, to 180; default 7). Checks are at least six hours away." },
+                "id": { "type": "string", "description": "Omit to set a new check; pass one of your open checks' ids (my_checks lists them) to change only the fields you pass." },
+                "what": { "type": "string", "description": "What you will find out, in one sentence. Required for a new check." },
+                "how": { "type": "string", "description": "Where or how you will look: the command, the page, who to ask. Specific enough that a future run can do it cold. Required for a new check." },
+                "inDays": { "type": "number", "description": "Days from now until it is worth checking (0.25, six hours, to 180; default 7 for a new check). Checks are at least six hours away." },
                 "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time it is due, in the office's time zone, e.g. '2026-12-04 09:00'. At least six hours away and at most 180 days." }
-            }), &["what", "how"]),
+            }), &[]),
         },
         {
             "name": "my_checks",
@@ -477,6 +478,7 @@ mod tests {
             assert!(!t.to_lowercase().contains("anything you will do later"), "{t}");
         }
         assert!(description("check_later").contains("Do what you can now: use it only for what must wait for time to pass"));
+        assert!(description("check_later").contains("To reword a check, add a step or move its date, pass its id, never close and recreate it."));
         for tool in ["check_later", "schedule"] {
             let d = description(tool);
             assert!(d.contains("Answers to your cards and colleagues' replies already wake you, so never set a"), "{d}");
