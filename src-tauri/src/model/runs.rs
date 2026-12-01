@@ -95,6 +95,9 @@ pub enum RunKind {
     Nudge { request_id: String, person_id: String },
     /// The give-up: go on without the answer or escalate. Resumes the asking run's session. Reaches the Inbox.
     Unanswered { request_id: String, person_id: String },
+    /// A quiet look for what an open wait (`Check::wait`) is waiting for, where its how says, that OmegaStar starts now
+    /// and then. haiku, low effort, fresh session.
+    WaitLook { check_id: String },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]

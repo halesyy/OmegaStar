@@ -1528,7 +1528,7 @@ fn allowed_rules(e: &Employee, once: &[String]) -> Vec<String> {
 
 /// A run of this kind starts with an opening note.
 pub(super) fn takes_opening(kind: &RunKind) -> bool {
-    !matches!(kind, RunKind::ReplyCheck { .. } | RunKind::Nudge { .. } | RunKind::Organize { .. })
+    !matches!(kind, RunKind::ReplyCheck { .. } | RunKind::Nudge { .. } | RunKind::Organize { .. } | RunKind::WaitLook { .. })
 }
 
 /// What a run's opening note is made from, read under the store lock: `waiting_on`, `notes`, and what
@@ -1552,7 +1552,7 @@ fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session:
             .finished_since(employee_id, start - day)?
             .into_iter()
             .filter(|r| r.run.ended_at.is_some_and(|t| t > start))
-            .filter(|r| !matches!(r.run.kind, RunKind::Tidy { .. } | RunKind::ReplyCheck { .. } | RunKind::Nudge { .. }))
+            .filter(|r| !matches!(r.run.kind, RunKind::Tidy { .. } | RunKind::ReplyCheck { .. } | RunKind::Nudge { .. } | RunKind::WaitLook { .. }))
             .collect())
     };
     let mut work: Vec<Run> =

@@ -404,8 +404,8 @@ const SESSION_ONLY_TOOLS: [&str; 6] = ["CronCreate", "CronDelete", "CronList", "
 /// `--model` and `--effort` for a run: the employee's own, unless its kind says otherwise.
 fn model_args(kind: &RunKind, e: &Employee) -> Vec<String> {
     let (model, effort) = match kind {
-        // A reply check only looks and reports: the smallest model does it.
-        RunKind::ReplyCheck { .. } => (Some("haiku".to_string()), Some(Effort::Low)),
+        // A reply check or a look only looks and reports: the smallest model does it.
+        RunKind::ReplyCheck { .. } | RunKind::WaitLook { .. } => (Some("haiku".to_string()), Some(Effort::Low)),
         RunKind::Scheduled { model, effort, .. } => (model.clone().or_else(|| e.model.clone()), effort.or(e.effort)),
         _ => (e.model.clone(), e.effort),
     };

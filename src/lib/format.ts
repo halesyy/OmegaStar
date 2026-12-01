@@ -168,6 +168,7 @@ export function runKindLabel(kind: RunKind, names: { manager?: string; person?: 
     case "replyCheck": return names.person ? `Reply check: ${names.person}` : "Reply check";
     case "nudge": return names.person ? `Nudge: ${names.person}` : "Nudge";
     case "unanswered": return names.person ? `No reply: ${names.person}` : "No reply";
+    case "waitLook": return "Look for a wait";
     case "organize": return `Organized ${kind.imported.length} imported ${kind.imported.length === 1 ? "skill" : "skills"}`;
     case "reply": return `Re: ${kind.label}`;
     case "task": return kind.label;

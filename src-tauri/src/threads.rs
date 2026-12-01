@@ -145,7 +145,7 @@ pub fn broken(t: &Thread) -> bool {
 /// A conversation you started never does, nor an answer that came back into one: you follow it as a
 /// conversation of its own.
 pub fn reaches_you(r: &Run, quiet_chain: bool, top: bool) -> bool {
-    let turn = matches!(r.kind, RunKind::Reply { .. } | RunKind::ReplyCheck { .. } | RunKind::Task { .. } | RunKind::Answered { thread: Some(_), .. });
+    let turn = matches!(r.kind, RunKind::Reply { .. } | RunKind::ReplyCheck { .. } | RunKind::WaitLook { .. } | RunKind::Task { .. } | RunKind::Answered { thread: Some(_), .. });
     if r.kind.lane() != Lane::Work || turn || !r.state.is_finished() {
         return false;
     }

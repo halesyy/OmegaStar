@@ -27,6 +27,7 @@ export function kindIcon(run: Run): IconName {
     case "replyCheck": return "search";
     case "nudge": return "bell";
     case "unanswered": return "clock";
+    case "waitLook": return "search";
     case "chat": return "chat";
     case "organize": return "layers";
     case "tidy": return "checklist";

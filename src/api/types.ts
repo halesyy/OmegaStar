@@ -150,6 +150,7 @@ export type RunKind =
   | { type: "replyCheck"; requestId: string; personId: string }
   | { type: "nudge"; requestId: string; personId: string }
   | { type: "unanswered"; requestId: string; personId: string }
+  | { type: "waitLook"; checkId: string }   // OmegaStar's own short look for something an open wait is waiting for
   | { type: "organize"; imported: ImportedSkill[]; settled: boolean }
   | { type: "reply"; toRunId: string; label: string; task: boolean; card: boolean }    // your reply to a report or in a conversation (task); label = what it was; card: OmegaStar wrote it from your answer on a card
   | { type: "task"; label: string; from: string | null; context: string }   // a conversation you started; from and context: an older build's chat it began in
