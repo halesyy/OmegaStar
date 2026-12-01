@@ -78,12 +78,12 @@ impl Office {
         let db = self.db();
         if db.reviews_seeded()? {
             let ceo = ceo_of(&db)?;
-            let (old, new) = (first_review_instruction(&ceo), review_instruction(&ceo));
+            let (earlier, new) = ([first_review_instruction(&ceo), review_instruction_before_moves(&ceo)], review_instruction(&ceo));
             return db.tx(|| {
                 for (mut s, last) in db.all_schedules()? {
                     let unflagged = lost_review_flag(&s);
                     let seeded = s.instruction.replace(crate::OLD_PRODUCT_NAME, "OmegaStar");
-                    if unflagged || (s.review && s.instruction != new && (seeded == old || seeded == new)) {
+                    if unflagged || (s.review && s.instruction != new && (earlier.contains(&seeded) || seeded == new)) {
                         if unflagged {
                             log!("schedule {} is the weekly review again: an older build saved it without its flag", s.id);
                         }
@@ -604,7 +604,7 @@ fn check_prompt(c: &Check, ceo: &str, tz: &chrono_tz::Tz) -> String {
     format!(
         "Your check is due (check id `{}`, set {}): {}\nHow: {}\n\nDo it now. Close it with check_done and what you found, and write the finding \
 where it belongs. Then act on it within your remit: fix it, hand it to whoever owns it, or put a card to {ceo} with notify if only they \
-can decide. If it cannot be settled yet, close it saying why and set a new check_later for the day it can.",
+can decide. If it cannot be settled yet, move it to the day it can with check_later and its id.",
         c.id,
         c.created_at.with_timezone(tz).format("%Y-%m-%d"),
         c.what,
@@ -619,11 +619,20 @@ fn review_instruction(ceo: &str) -> String {
 1. Measure your number with a command you can rerun, compare it with last week, and record it with report_number. If you have no number yet, pick one that shows your objective moving.
 2. For each routine, decide to keep it, reshape it or stop it, and change your own schedules to match.
 3. Act on the biggest lever your remit allows. Put each decision only {ceo} can make on a card of its own, with your recommendation.
-4. Close every check that is due or overdue with check_done, or close it and set a new check_later for the day it can be settled. Leave checks that are not due yet.
+4. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled. Leave checks that are not due yet.
 5. Remove each blocker you hit twice: fix it, hand it to a colleague, or raise one chore card.
 6. Check your skills and routing rules against the current team, and remove any rule your runs wrote this week that a run next month would not need. Leave every rule {ceo} taught you (marked taught or confirmed) as it is: to merge or drop one, put it to {ceo} on a card with your recommendation.
 7. Read what-you-own.md in your folder. If it is empty or out of date, write the version you propose there: the number you answer for, your limits, and what you decide alone. OmegaStar puts the file back and shows {ceo} your version: only they set it.
 Your report is one sentence on what you changed this week. Your number and your cards already reach {ceo}: do not repeat them."
+    )
+}
+
+/// The weekly review's instruction as OmegaStar seeded it before a check could be moved by its id, so a review
+/// nobody edited since can be brought up to date.
+fn review_instruction_before_moves(ceo: &str) -> String {
+    review_instruction(ceo).replace(
+        "or move it with check_later and its id to the day it can be settled",
+        "or close it and set a new check_later for the day it can be settled",
     )
 }
 
@@ -813,6 +822,7 @@ mod tests {
         }
         assert!(runs[0].prompt.contains(&format!("check id `{}`", older.id)));
         assert!(runs[0].prompt.contains("put a card to Pat with notify"));
+        assert!(runs[0].prompt.ends_with("If it cannot be settled yet, move it to the day it can with check_later and its id."), "{}", runs[0].prompt);
 
         let ada: HashSet<String> = ["ada".to_string()].into();
         let bo_only = |busy: &HashSet<String>, departed: &HashSet<String>| -> Vec<String> {
@@ -1058,17 +1068,24 @@ mod tests {
         let first = Schedule { instruction: old_name(first_review_instruction("Pat")), ..seeded.clone() };
         let latest = Schedule { id: "s2".into(), instruction: old_name(review_instruction("Pat")), ..seeded.clone() };
         let edited = Schedule { id: "s3".into(), instruction: format!("{}\nCount the signups too.", latest.instruction), ..seeded.clone() };
+        // As builds stored it before a check could be moved by its id.
+        let unmoved = Schedule { id: "s4".into(), instruction: review_instruction_before_moves("Pat"), ..seeded.clone() };
+        assert!(unmoved.instruction.contains("\n4. Close every check that is due or overdue with check_done, or close it and set a new check_later for the day it can be settled."));
+        let unmoved_edited = Schedule { id: "s5".into(), instruction: format!("{}\nCount the signups too.", unmoved.instruction), ..seeded.clone() };
         let last: Ts = "2026-10-19T04:30:00Z".parse().unwrap();
-        for s in [&first, &latest, &edited] {
+        for s in [&first, &latest, &edited, &unmoved, &unmoved_edited] {
             office.db().save_schedule(s, last).unwrap();
         }
 
         office.seed_reviews().unwrap();
-        for s in [&first, &latest] {
+        for s in [&first, &latest, &unmoved] {
             let stored = office.db().schedule(&s.id).unwrap().unwrap().0;
             assert_eq!(stored, Schedule { instruction: review_instruction("Pat"), ..s.clone() }, "today's wording, nothing else");
+            assert!(stored.instruction.contains("\n4. Close every check that is due or overdue with check_done, or move it with check_later and its id to the day it can be settled."));
         }
-        assert_eq!(office.db().schedule(&edited.id).unwrap().unwrap().0, edited, "an employee's own edit stands");
+        for s in [&edited, &unmoved_edited] {
+            assert_eq!(office.db().schedule(&s.id).unwrap().unwrap().0, *s, "an employee's own edit stands");
+        }
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
