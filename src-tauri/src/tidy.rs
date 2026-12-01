@@ -15,9 +15,25 @@ const HOLD_SEVEN_DAY_PERCENT: f64 = 85.0;
 /// How many of your words a tidy is handed to check against, newest first.
 pub const TAUGHT_LIMIT: usize = 40;
 
-/// What identifies a finding from one check to the next.
+/// What identifies a finding from one check to the next. A company page finding is the whole page, so it is
+/// told apart by what it found: a page you turned down waits until it has more lines to tidy or grows.
 fn key(f: &HealthFinding) -> String {
-    format!("{:?}|{}|{}", f.kind, f.skill.as_deref().unwrap_or(""), f.file.as_deref().unwrap_or(""))
+    let what = if f.file.as_deref() == Some(crate::health::PAGE) { without_line_numbers(&f.detail) } else { String::new() };
+    format!("{:?}|{}|{}{what}", f.kind, f.skill.as_deref().unwrap_or(""), f.file.as_deref().unwrap_or(""))
+}
+
+/// `detail` without the "line 12: " it cites: a line added above moves those, not what was found.
+fn without_line_numbers(detail: &str) -> String {
+    let mut parts = detail.split("line ");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let digits = part.chars().take_while(char::is_ascii_digit).count();
+        match part[digits..].strip_prefix(": ") {
+            Some(rest) if digits > 0 => out += rest,
+            _ => out = format!("{out}line {part}"),
+        }
+    }
+    out
 }
 
 pub fn signature(findings: &[HealthFinding]) -> Vec<String> {
@@ -533,6 +549,15 @@ mod tests {
         let replaced = supersede(rule, newer, &before, &told, "").unwrap();
         assert_eq!(lines(&dropped(&before, &after, &replaced)), vec!["- Route receipts to Bo (confirmed by Ada 2026-10-03)"], "only what nothing newer replaced is put back");
         assert!(!still_there(&after, &replaced[0]) && still_there(&before, &replaced[0]));
+    }
+
+    #[test]
+    fn a_page_finding_is_the_same_when_a_line_above_it_moves() {
+        let page = |detail: &str| key(&HealthFinding { kind: HealthKind::History, skill: None, file: Some(crate::health::PAGE.into()), detail: detail.into() });
+        assert_eq!(page("1 line(s) read as a log (line 4: \"Seeds (Ada, 2 and 9 Nov 2026)\")."), page("1 line(s) read as a log (line 9: \"Seeds (Ada, 2 and 9 Nov 2026)\")."));
+        assert_ne!(page("1 line(s) read as a log (line 4: \"Seeds\")."), page("2 line(s) read as a log (line 4: \"Seeds\")."), "one more to tidy is new");
+        assert_ne!(page("(line 4: \"Seeds\")"), page("(line 4: \"Garden tools\")"));
+        assert_eq!(without_line_numbers("Ask the line manager. line 7: \"x\""), "Ask the line manager. \"x\"");
     }
 
     #[test]

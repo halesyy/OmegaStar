@@ -341,6 +341,11 @@ pub struct TidyBrief {
     pub findings: Vec<HealthFinding>,
     /// (when, what they said) in conversations and in Inbox replies.
     pub taught: Vec<(Ts, String)>,
+    /// Their skills may still read as dated logs, from before OmegaStar kept skills as how things are now: this tidy
+    /// rewrites the whole family into that form.
+    pub restructure: bool,
+    /// What the health check found on the company page, when this tidy also proposes a tidied page.
+    pub page: Option<Vec<HealthFinding>>,
 }
 
 pub struct Invocation {

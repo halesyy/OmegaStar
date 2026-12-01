@@ -285,11 +285,14 @@ pub fn overdue_checks(open: &[Check], now: Ts) -> Vec<HealthFinding> {
         .collect()
 }
 
+/// Where a company page finding points.
+pub const PAGE: &str = "company page";
+
 /// What is worth a look on the company page. Kept out of `check`, which is per employee and decides
 /// when they tidy: nobody tidies the company page alone.
 pub fn page(text: &str) -> Vec<HealthFinding> {
     let mut f = vec![];
-    let file = Some("company page".to_string());
+    let file = Some(PAGE.to_string());
     let loose = loose_notes(text);
     if !loose.is_empty() {
         f.push(HealthFinding { kind: HealthKind::LooseNotes, skill: None, file: file.clone(), detail: format!("{} line(s) may be unfinished notes ({}).", loose.len(), sample(&loose)) });

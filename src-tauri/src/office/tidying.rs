@@ -12,6 +12,9 @@ const REVISED: &str = "Revised the changes it proposes. They wait for your OK.";
 /// How many of your messages to an employee `supersede_rule` looks for your newer word in, newest first.
 const TOLD_LIMIT: usize = 500;
 
+/// Why a tidy that rewrites an employee's skills as how things are now was queued.
+const RESTRUCTURE: &str = "OmegaStar now keeps skills as how things are now, so this tidy rewrites yours that way.";
+
 impl Office {
     /// What a Tidy run works from; none for any other run.
     pub(super) fn tidy_brief(&self, run: &Run, e: &Employee) -> Result<Option<claude::TidyBrief>> {
@@ -22,14 +25,67 @@ impl Office {
         let findings = self.skill_health(&e.id)?.findings.into_iter().filter(|f| f.kind != HealthKind::OverdueCheck).collect();
         let db = self.db();
         // What you taught since the last tidy that got as far as confirming it.
-        let since = db.tidy_runs(&e.id)?.into_iter().find(|r| r.id != run.id && r.state == RunState::Succeeded).map(|r| r.created_at);
-        let taught = db.taught_since(&e.id, since, tidy::TAUGHT_LIMIT)?;
-        Ok(Some(claude::TidyBrief { findings, taught }))
+        let last = db.tidy_runs(&e.id)?.into_iter().find(|r| r.id != run.id && r.state == RunState::Succeeded);
+        let taught = db.taught_since(&e.id, last.as_ref().map(|r| r.created_at), tidy::TAUGHT_LIMIT)?;
+        drop(db);
+        let approved = matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. });
+        let restructure = !approved && self.restructure_due(&e.id)?;
+        // The page's findings the last tidy already saw were put to you then, so a change you turned down is not
+        // proposed again until the page has something new.
+        let seen = match last.map(|r| r.kind) {
+            Some(RunKind::Tidy { signature, .. }) => signature,
+            _ => vec![],
+        };
+        let page = match self.page_to_tidy(e)? {
+            Some(found) if !approved && (restructure || tidy::signature(&found).iter().any(|k| !seen.contains(k))) => Some(found),
+            _ => None,
+        };
+        Ok(Some(claude::TidyBrief { findings, taught, restructure, page }))
+    }
+
+    /// Whether `employee_id` is still due the tidy that rewrites their skills as how things are now.
+    fn restructure_due(&self, employee_id: &str) -> Result<bool> {
+        Ok(self.db().restructure_due()?.1.iter().any(|id| id == employee_id))
+    }
+
+    /// Whether `e` looks after the company page: the longest-serving employee who reports to you, or the
+    /// longest-serving one when nobody does.
+    fn is_steward(&self, e: &Employee) -> Result<bool> {
+        let everyone = self.db().employees()?;
+        let steward = everyone.iter().find(|x| x.manager_id.is_none()).or(everyone.first());
+        Ok(steward.is_some_and(|s| s.id == e.id))
+    }
+
+    /// What the health check finds on the company page, when `e` looks after it and no page change of theirs is
+    /// already waiting on a card.
+    fn page_to_tidy(&self, e: &Employee) -> Result<Option<Vec<HealthFinding>>> {
+        if !self.is_steward(e)? || !self.db().open_topic_runs(&format!("company-page:{}", e.slug))?.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.company_page()?.findings))
+    }
+
+    /// What a tidy of `e` looks at: their skill health, and the company page's when they look after it. A page
+    /// change already on a card leaves the page's findings out until you answer it, unless `even_if_waiting`.
+    fn tidy_findings(&self, e: &Employee, even_if_waiting: bool) -> Result<Vec<HealthFinding>> {
+        let mut findings = self.skill_health(&e.id)?.findings;
+        if even_if_waiting && self.is_steward(e)? {
+            findings.extend(self.company_page()?.findings);
+        } else if let Some(page) = self.page_to_tidy(e)? {
+            findings.extend(page);
+        }
+        Ok(findings)
     }
 
     /// A finished tidy goes to your Inbox only when it proposes changes that need your OK. Everything else it
-    /// did is in the Archive, and every change can be reverted.
+    /// did is in the Archive, and every change can be reverted. It also rewrote the employee's skills as how things
+    /// are now, unless it was an approved one, which only makes the changes you approved.
     pub(super) fn review_tidy(&self, run: &mut Run) {
+        if !matches!(run.kind, RunKind::Tidy { reason: TidyReason::Approved, .. }) {
+            if let Err(e) = self.db().restructured(&run.employee_id) {
+                log!("recording that {}'s skills were restructured failed: {e}", run.employee_id);
+            }
+        }
         if run.proposed.is_some() {
             let name = self.db().employee(&run.employee_id).ok().flatten().map(|e| e.name).unwrap_or_default();
             run.needs_you.push(PROPOSES.into());
@@ -39,14 +95,16 @@ impl Office {
 
     /// Queues a tidy for the employee, unless one is already waiting or running.
     fn enqueue_tidy(&self, employee_id: &str, reason: TidyReason, why: &str, plan: Option<String>) -> Result<Run> {
-        let signature = tidy::signature(&self.skill_health(employee_id)?.findings);
-        {
+        let e = {
             let db = self.db();
             let e = db.employee(employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
             if db.active_runs_of(employee_id)?.iter().any(|r| matches!(r.kind, RunKind::Tidy { .. })) {
                 return Err(AppError::conflict(format!("{} is already tidying", e.name)));
             }
-        }
+            e
+        };
+        // Page findings count as seen even while a page change waits, so a page you turned down starts no new tidy.
+        let signature = tidy::signature(&self.tidy_findings(&e, true)?);
         let prompt = match reason {
             TidyReason::Approved => "Make the changes you proposed and I approved.".to_string(),
             _ => format!("Tidy your skills and notes: {}.", why.trim_end_matches('.')),
@@ -58,7 +116,8 @@ impl Office {
 
     /// You asked for a tidy.
     pub fn tidy(&self, employee_id: &str) -> Result<Run> {
-        self.enqueue_tidy(employee_id, TidyReason::Manual, "you asked for one", None)
+        let why = if self.restructure_due(employee_id)? { RESTRUCTURE } else { "you asked for one" };
+        self.enqueue_tidy(employee_id, TidyReason::Manual, why, None)
     }
 
     /// You approved the bigger changes a tidy proposed: a second run makes exactly those. Asking about them first
@@ -117,6 +176,7 @@ impl Office {
         }
         let mut queued = 0;
         let employees = self.db().employees()?;
+        let (restructure_since, restructure) = self.db().restructure_due()?;
         for e in employees.into_iter().filter(|e| e.auto_tidy) {
             let (busy, last, taught) = {
                 let db = self.db();
@@ -127,16 +187,22 @@ impl Office {
             if busy {
                 continue;
             }
-            let findings = self.skill_health(&e.id)?.findings;
-            let sizes = tidy::sizes(&self.employee_dir(&e.id), &e.slug, &findings);
-            // A tidy that failed saw nothing through, so its findings still count as new.
-            let seen: Vec<String> = match &last {
-                Some(Run { kind: RunKind::Tidy { signature, .. }, state: RunState::Succeeded, .. }) => signature.clone(),
-                _ => vec![],
+            // Their first tidy since restructures came due skips the wait. One that failed leaves the next to the usual pace.
+            let why = if restructure.contains(&e.id) && last.as_ref().is_none_or(|r| r.created_at < restructure_since) {
+                Some(RESTRUCTURE.to_string())
+            } else {
+                let findings = self.tidy_findings(&e, false)?;
+                let sizes = tidy::sizes(&self.employee_dir(&e.id), &e.slug, &findings);
+                // A tidy that failed saw nothing through, so its findings still count as new.
+                let seen: Vec<String> = match &last {
+                    Some(Run { kind: RunKind::Tidy { signature, .. }, state: RunState::Succeeded, .. }) => signature.clone(),
+                    _ => vec![],
+                };
+                let situation =
+                    tidy::Situation { now: at, findings: &findings, last: last.as_ref().map(|r| (r.created_at, seen.as_slice())), taught, slug: &e.slug, sizes: &sizes };
+                tidy::due(&situation)
             };
-            let situation =
-                tidy::Situation { now: at, findings: &findings, last: last.as_ref().map(|r| (r.created_at, seen.as_slice())), taught, slug: &e.slug, sizes: &sizes };
-            if let Some(why) = tidy::due(&situation) {
+            if let Some(why) = why {
                 match self.enqueue_tidy(&e.id, TidyReason::Auto, &why, None) {
                     Ok(_) => queued += 1,
                     Err(err) => log!("queueing a tidy for {} failed: {err}", e.name),
@@ -309,6 +375,49 @@ mod tests {
         r.needs_you.extend(a.needs_you);
         office.db().save_run(&r).unwrap();
         office.surface_thread(&r).unwrap();
+    }
+
+    #[tokio::test]
+    async fn everyone_hired_before_is_tidied_into_the_current_form_once() {
+        let dir = temp_path("tidy-restructure");
+        let ada = Employee { auto_tidy: true, ..fixtures::employee() };
+        let kofi = Employee { auto_tidy: true, manager_id: Some(ada.id.clone()), hired_at: ada.hired_at + chrono::Duration::days(1), ..fixtures::employee_named("Kofi") };
+        fs::create_dir_all(&dir).unwrap();
+        {
+            let db = Store::open(&dir.join("office.db")).unwrap();
+            db.save_employee(&ada).unwrap();
+            db.save_employee(&kofi).unwrap();
+            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+        }
+        // As an office from an older build: its employees, and no restructure marked yet.
+        rusqlite::Connection::open(dir.join("office.db")).unwrap().execute("DELETE FROM meta WHERE key = 'restructure_due'", []).unwrap();
+        let office = open_office(&dir).await;
+        office.save_company_page("## What we sell\n\n- Garden tools.\n").unwrap();
+        assert_eq!(office.tidy_tick(now()).unwrap(), 2, "right away, with no tidy behind them");
+        let queued = |e: &Employee| office.db().tidy_runs(&e.id).unwrap().remove(0);
+        let (mut first, second) = (queued(&ada), queued(&kofi));
+        assert_eq!(first.prompt, format!("Tidy your skills and notes: {}", RESTRUCTURE));
+        let brief = office.tidy_brief(&first, &ada).unwrap().unwrap();
+        assert!(brief.restructure && brief.page == Some(vec![]), "Ada reports to you, so she also tidies the company page");
+        let theirs = office.tidy_brief(&second, &kofi).unwrap().unwrap();
+        assert!(theirs.restructure && theirs.page.is_none());
+
+        first.state = RunState::Succeeded;
+        office.review_tidy(&mut first);
+        assert!(!office.tidy_brief(&first, &ada).unwrap().unwrap().restructure, "done once it succeeds");
+        assert!(office.tidy_brief(&first, &ada).unwrap().unwrap().page.is_none(), "a page with nothing to tidy waits");
+        office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n").unwrap();
+        assert_eq!(office.tidy_brief(&first, &ada).unwrap().unwrap().page.map(|f| f.len()), Some(1), "until it reads as history");
+
+        // That tidy put the page to you and you said No: the next tidy leaves it until the page has something new.
+        first.kind = RunKind::Tidy { reason: TidyReason::Auto, signature: tidy::signature(&office.company_page().unwrap().findings), plan: None };
+        office.db().save_run(&first).unwrap();
+        let next = Run::new(&ada.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
+        assert!(office.tidy_brief(&next, &ada).unwrap().unwrap().page.is_none(), "a page change you turned down is not proposed again");
+        office.save_company_page("## What we sell\n\n- Garden tools (Ada, 4 and 5 Nov 2026)\n- Seeds (Ada, 6 and 9 Nov 2026)\n").unwrap();
+        assert!(office.tidy_brief(&next, &ada).unwrap().unwrap().page.is_some(), "a new line to tidy on the page is");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

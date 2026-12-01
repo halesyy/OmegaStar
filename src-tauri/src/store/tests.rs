@@ -1344,3 +1344,31 @@ fn team_stats_counts_tokens_to_whoever_did_the_work_and_names_who_handed_it_over
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn everyone_already_hired_is_due_a_restructure_once() {
+    let dir = temp_dir();
+    let path = dir.join("office.db");
+    let db = Store::open(&path).unwrap();
+    assert!(db.restructure_due().unwrap().1.is_empty(), "a new office starts in the current form");
+    let (ada, kofi) = (employee("Ada", None), employee("Kofi", None));
+    db.save_employee(&ada).unwrap();
+    db.save_employee(&kofi).unwrap();
+    // As an office from an older build: employees, and no mark yet.
+    db.conn.execute("DELETE FROM meta WHERE key = 'restructure_due'", []).unwrap();
+    drop(db);
+    let db = Store::open(&path).unwrap();
+    let mut due = db.restructure_due().unwrap().1;
+    due.sort();
+    let mut both = vec![ada.id.clone(), kofi.id.clone()];
+    both.sort();
+    assert_eq!(due, both);
+    let maren = employee("Maren", None);
+    db.save_employee(&maren).unwrap();
+    db.restructured(&ada.id).unwrap();
+    drop(db);
+    let db = Store::open(&path).unwrap();
+    assert_eq!(db.restructure_due().unwrap().1, vec![kofi.id.clone()], "a new hire is never added, and it is set only once");
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
