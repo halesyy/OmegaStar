@@ -189,12 +189,13 @@ export type CardAsk =
 export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replaced" | "withdrawn";   // dismissed: Not now; rejected: No
 // held: not sent yet, since its run still asks something else; it goes with the rest once nothing is left open
 export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boolean };   // text: the fixed answer sent, empty when nothing was
-/** What a card proposes to change for everyone: a line for the company page under one of its headings, or a new
+/** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
+ *  bullets already on the page it takes the place of, without their leading "- ", empty when it only adds), or a new
  *  version of what the employee owns or of the company page, which the card's file holds. profile: the employee's own
  *  title, description or objective, each given one replacing theirs; the card's file shows each now and proposed. resume: one run that
  *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
 export type Proposal =
-  | { type: "companyLine"; section: string; line: string } | { type: "owns" } | { type: "companyPage" }
+  | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage" }
   | { type: "resume"; helpers: string[] }
   | { type: "profile"; title?: string; description?: string; objective?: string };
 /** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
@@ -274,7 +275,7 @@ export type OwnSkill = {
 /** Worst first: broken structure, then housekeeping. */
 export type HealthKind =
   | "overdueCheck" | "dangling" | "unreachable" | "looseNotes" | "churn" | "repeatedEntries"
-  | "tooLong" | "unused" | "datedLines" | "descriptionsHeavy" | "description" | "junk" | "nameMismatch";
+  | "tooLong" | "unused" | "datedLines" | "history" | "saidTwice" | "descriptionsHeavy" | "description" | "junk" | "nameMismatch";
 export type HealthFinding = { kind: HealthKind; skill: string | null; file: string | null; detail: string };
 export type SkillHealth = { findings: HealthFinding[] };
 /** The page every employee reads at the start of every run. */

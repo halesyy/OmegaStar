@@ -153,6 +153,8 @@ const SHOTS = [
   S("conversation", "thread-reader", "notes-gone", "#/chat/otto/thread~slow-1", { act: openNotes }),
   S("conversation", "thread-reader-text", "full", "#/chat/rafi/thread~flaky-1", { act: openNotes }),
   S("conversation", "thread-proposal-card", "full", "#/chat/mae/thread~refund-1"),
+  S("conversation", "thread-update-line-card", "full", "#/chat/mae/thread~price-line-1"),
+  S("conversation", "thread-page-diff-card", "full", "#/chat/juniper/thread~tidy-page-1"),
   S("conversation", "thread-report-card", "full", "#/chat/otto/thread~pg-1"),
   S("conversation", "thread-items-card", "full", "#/chat/rafi/thread~flaky-1"),
   S("conversation", "thread-two-cards", "full", "#/chat/theo/thread~news-1"),

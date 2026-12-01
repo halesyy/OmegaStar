@@ -351,6 +351,21 @@ still uses an old name.",
     )
 }
 
+/// One line per finding, saying where it was found.
+fn finding_lines(findings: &[HealthFinding]) -> String {
+    let mut b = String::new();
+    for f in findings {
+        let at = match (&f.skill, &f.file) {
+            (Some(sk), Some(file)) if file != "SKILL.md" => format!("`{sk}` / {file}"),
+            (Some(sk), _) => format!("`{sk}`"),
+            (None, Some(file)) => format!("`{file}`"),
+            (None, None) => "your skills".to_string(),
+        };
+        b += &format!("- {} ({at}): {}\n", f.kind.label(), one_line(&f.detail));
+    }
+    b
+}
+
 /// The procedure for a Tidy run: bring the employee's skills and notes back to the shape
 /// `omega-skill-craft` describes, closing loose ends first. Small changes are theirs to make now;
 /// changes that could lose something you taught them are proposed, and made in a second, approved run.
@@ -364,15 +379,7 @@ fn tidy_frame(s: &Snapshot, reason: TidyReason, plan: Option<&str>) -> String {
     if brief.findings.is_empty() {
         b += "Nothing flagged.\n\n";
     } else {
-        for f in &brief.findings {
-            let at = match (&f.skill, &f.file) {
-                (Some(sk), Some(file)) if file != "SKILL.md" => format!("`{sk}` / {file}"),
-                (Some(sk), _) => format!("`{sk}`"),
-                (None, Some(file)) => format!("`{file}`"),
-                (None, None) => "your skills".to_string(),
-            };
-            b += &format!("- {} ({at}): {}\n", f.kind.label(), one_line(&f.detail));
-        }
+        b += &finding_lines(&brief.findings);
         b += "\nThese are reasons to look, not orders: a long runbook may be one procedure that belongs together.\n\n";
     }
     if reason != TidyReason::Approved {
@@ -387,6 +394,30 @@ fn tidy_frame(s: &Snapshot, reason: TidyReason, plan: Option<&str>) -> String {
         }
     }
 
+    if brief.restructure && reason != TidyReason::Approved {
+        b += &format!(
+            "## Your skills, as how things are now\n\n\
+OmegaStar now keeps your skills as how things are now, and keeps every earlier version itself, so nothing needs to stay \
+as a log. This tidy rewrites your whole family into that form, with steps 3 and 4: each rule says how it is now, once, \
+with one date. Change an old mark such as `({ceo}, 5 Nov 2026)` into `(taught 2026-11-05)`, keeping its latest date. \
+Work worst first. What you do not finish goes in your notes for the next tidy.\n\n"
+        );
+    }
+
+    let page = match &brief.page {
+        Some(findings) if reason != TidyReason::Approved => {
+            let found = if findings.is_empty() { String::new() } else { format!("OmegaStar measured on the page:\n\n{}\n", finding_lines(findings)) };
+            format!(
+                "5. **Tidy the company page.** You look after the company page for everyone. Bring it to one line per subject \
+that says how it is now. Where two lines say the same, or a newer word from {ceo} changed an older line, keep one line with \
+the newest word and its date. Fold each line under \"Right now\" or \"Decisions\" into the section it affects, and drop the \
+ones that are no longer true. Remove sections left empty, and those two log sections. Keep every other line word for word. \
+Then call `propose_company_page(text)` once, with the whole page as it should read: {ceo} sees what changes on a card. \
+Never write the page yourself. Done when that card is raised, or the page already says each thing once.\n\n{found}"
+            )
+        }
+        _ => String::new(),
+    };
     let steps = if reason == TidyReason::Approved {
         format!(
             "{ceo} approved the changes below, which an earlier tidy proposed. Make exactly those changes and nothing else: \
@@ -405,19 +436,24 @@ alone: each starts its own run on its due date. Do not go hunting. What only {ce
 says \"verify later\" without a tracked check behind it.\n\
 2. **Confirm what you were taught.** For each thing {ceo} told you above, find the line in your skills that holds it. If it is \
 missing, write it now, in the right skill, under `## Rules` or your role skill's `## Standing preferences`, one bullet, ending \
-`(taught YYYY-MM-DD)`. An older taught line on the same subject stays as it is in this run: it goes on the card in step 3. Done when you can name, for each item, the skill and heading where it lives, or say why it is not worth \
+`(taught YYYY-MM-DD)`. When it replaces an older taught line on the same subject, rewrite that line into the new one \
+instead of adding a second, and call `supersede_rule(rule, by)` with the older line and their newer words, so OmegaStar does \
+not put the old one back. When you cannot tell whether it replaces the older line or is an exception to it, keep both and \
+ask in step 3. Done when you can name, for each item, the skill and heading where it lives, or say why it is not worth \
 keeping (a one-off instruction, or already replaced by a later one). When one is true for your colleagues too (the tools and \
 accounts we use, a fact, our voice, how {ceo} likes to work), also propose it for the company page with `propose_company_line`.\n\
 3. **Check your rules agree.** Go through the rules in your skills, what you own and the company page, subject by subject, \
 starting with the subjects {ceo} spoke about above. Where two lines answer the same question differently, the newest word \
 from {ceo} is the current one. A stale line that is yours (a step, a fact, your own reading of a rule, your copy of a \
-colleague's rule or of a company page line) you rewrite now, or turn into a pointer to the line that holds. Any line under \
-`## Rules` or `## Standing preferences`, or marked `(taught ...)`, a copy included, you do not change in this run (OmegaStar \
-would put it back), and what you own and the company page you cannot: put those to {ceo} on one card (`notify`), not in your \
-proposals. Quote both lines with their \
-dates and where each is written, say which you take to be current and what you would rewrite, and give several as one list. \
-Done when, for every subject with more than one line, you can name the line that is current and where it lives, or it is on \
-that card.\n\
+colleague's rule or of a company page line) you rewrite now, or turn into a pointer to the line that holds. A line under \
+`## Rules` or `## Standing preferences`, or marked `(taught ...)`, a copy included, you rewrite or remove only when a newer \
+word of {ceo}'s replaces it: call `supersede_rule` for it, and when it refuses, leave the line as it is. Where the company \
+page says it differently from your own copy, your copy becomes a pointer to the page. What you own and the company page \
+you do not change here. Put to {ceo} on one card (`notify`), not in your proposals, only what is really open: taught lines \
+that disagree with no newer word between them, a newer word you cannot tell replaces an older line or is an exception to \
+it, and a clash in what you own. Quote both lines with their dates and where each is written, say which you take to be \
+current and what you would rewrite, and give several as one list. Done when, for every subject, one line says how it is \
+now and you can name where it lives, or it is on that card.\n\
 4. **Tidy.** Bring your family back to the shape `omega-skill-craft` describes, starting with what OmegaStar measured.\n\
    Do these yourself, now:\n\
    - Compact a diary or state file in `workspace/`: keep the open conditions and the last few days, and turn older entries into \
@@ -428,14 +464,18 @@ is re-checked when a run next relies on it.\n\
    - Fix pointers: a skill that names one that does not exist, and a skill that nothing points to.\n\
    - Tighten a description that is long; push detail only some runs need into a sibling file behind a pointer that says when to open it.\n\
    - Keep each rule in one place: when you find it twice, keep the better one and point to it.\n\
+   - Rewrite history into state. A line with several dates, or one that says it was updated, becomes the current rule with \
+one date, its latest. A dated list of decisions becomes the current rules it adds up to. A past case goes to `examples.md` \
+only if it still teaches something, and otherwise it goes. OmegaStar keeps every earlier version, so nothing is lost.\n\
    Do NOT do these. Record them with `propose_changes(plan)`, in one call, written so a later run can make them without your \
 report: for each change, the skills involved, exactly what moves or goes, and why. {ceo} approves them in the Inbox and a \
 follow-up run makes them:\n\
    - splitting a skill in two, merging skills, renaming or retiring one;\n\
-   - removing or rewording any rule you were taught (under `## Rules`, `## Standing preferences`, or marked `(taught ...)`);\n\
+   - removing or rewording a rule you were taught (under `## Rules`, `## Standing preferences`, or marked `(taught ...)`) \
+when no newer word of {ceo}'s replaces it;\n\
    - changing what a schedule does.\n\
    Work worst first. A big family does not have to be finished in one run: what you left goes in your notes for the next tidy.\n\
-   Done when everything you got to is either fixed, proposed, or fine as it is.\n\n\
+   Done when everything you got to is either fixed, proposed, or fine as it is.\n\n{page}\
 Finish with one or two plain sentences on what you changed, nothing more: no sections, no list of what you checked and left \
 as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
 front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for proposals: in a tidy it is only for what only \
@@ -568,10 +608,28 @@ mod tests {
         assert!(!f.contains("flags your proposals") && !f.contains("my_checks"), "{f}");
         assert!(f.contains("When one is true for your colleagues too (the tools and accounts we use, a fact, our voice, how Pat likes to work), also propose it for the company page with `propose_company_line`."), "{f}");
         assert!(f.contains("3. **Check your rules agree.**") && f.contains("the newest word from Pat is the current one"), "{f}");
-        assert!(f.contains("put those to Pat on one card (`notify`), not in your proposals"), "a clash between taught rules is a question, not a proposal: {f}");
-        assert!(f.contains("An older taught line on the same subject stays as it is in this run") && f.contains("a copy included, you do not change in this run"), "a tidy never asks for an edit OmegaStar puts back: {f}");
+        assert!(f.contains("Put to Pat on one card (`notify`), not in your proposals, only what is really open"), "a clash between taught rules is a question, not a proposal: {f}");
+        assert!(f.contains("rewrite that line into the new one") && f.contains("call `supersede_rule(rule, by)`") && f.contains("when it refuses, leave the line as it is"), "a newer word replaces a taught line, through the tool: {f}");
+        assert!(f.contains("when no newer word of Pat's replaces it;") && f.contains("Rewrite history into state."), "{f}");
+        assert!(!f.contains("stays as it is in this run") && !f.contains("Tidy the company page") && !f.contains("as how things are now\n\n"), "{f}");
         let approved = frame(&snap(), &run(RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) }));
         assert!(!approved.contains("propose_company_line") && !approved.contains("Check your rules agree"), "an approved tidy makes only the approved changes: {approved}");
+    }
+
+    #[test]
+    fn a_restructure_tidy_rewrites_the_family_and_the_steward_tidies_the_page() {
+        let mut s = snap();
+        let said_twice = HealthFinding { kind: HealthKind::SaidTwice, skill: None, file: Some("company page".into()), detail: "Two lines on shipping days.".into() };
+        s.tidy = Some(TidyBrief { restructure: true, page: Some(vec![said_twice]), ..Default::default() });
+        let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
+        let f = frame(&s, &tidy(TidyReason::Auto));
+        assert!(f.contains("## Your skills, as how things are now") && f.contains("rewrites your whole family into that form"), "{f}");
+        assert!(f.contains("Change an old mark such as `(Pat, 5 Nov 2026)` into `(taught 2026-11-05)`") && f.contains("What you do not finish goes in your notes for the next tidy."), "{f}");
+        assert!(f.contains("5. **Tidy the company page.**") && f.contains("Fold each line under \"Right now\" or \"Decisions\" into the section it affects"), "{f}");
+        assert!(f.contains("call `propose_company_page(text)` once") && f.contains("Never write the page yourself."), "{f}");
+        assert!(f.contains("- Said twice (`company page`): Two lines on shipping days."), "{f}");
+        let approved = frame(&s, &tidy(TidyReason::Approved));
+        assert!(!approved.contains("as how things are now") && !approved.contains("Tidy the company page"), "an approved tidy makes only the approved changes: {approved}");
     }
 
     #[test]

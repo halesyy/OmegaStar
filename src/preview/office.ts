@@ -523,7 +523,7 @@ export function fullOffice(): World {
     summary: refundAnswer,
     skillChanges: [{ skill: "refunds", file: "SKILL.md", change: "modified" }],
     cards: [card("Add this to the company page so everyone follows it?", { type: "choices", choices: ["Add it", "Keep it to support"], recommended: 0, details: [] }, {
-      key: "ask:refund-rule", proposal: { type: "companyLine", section: "How things work here", line: "- Refunds under $50 are approved without asking. Anything bigger goes to Maren." },
+      key: "ask:refund-rule", proposal: { type: "companyLine", section: "How things work here", line: "- Refunds under $50 are approved without asking. Anything bigger goes to Maren.", replaces: [] },
     })],
   }), [
     init(9), ...tool("f3", "Bash", "help-centre publish drafts/refunds.md", "Published"),
@@ -531,6 +531,15 @@ export function fullOffice(): World {
     ...tool("f4", "Read", "skills/refunds/SKILL.md", "38 lines"), ...tool("f5", "Edit", "skills/refunds/SKILL.md", "1 rule added"),
     { type: "skillChanged", skill: "refunds", file: "SKILL.md", change: "modified" }, said(refundAnswer),
   ]);
+  // A line that rewrites the one it changes: the card shows the old line out and the new one in.
+  const priceAnswer = "Done, the help centre says $34 from 1 March. The company page still says the price is moving, so:";
+  add(mk("price-line-1", "mae", { type: "manual" }, "The Studio price change is confirmed for 1 March. Update the help centre's pricing article.", {
+    end: ago(32), mins: 4, title: "Studio price in the help centre", summary: priceAnswer,
+    cards: [card("Update the company page?", { type: "choices", choices: ["Update it"], recommended: 0, details: [] }, {
+      why: "Everyone quotes the price from the page, and it still reads as a change on the way.", key: "company:what-we-sell:studio-price",
+      proposal: { type: "companyLine", section: "What we sell", line: "Fernbrook Studio, $34 a month per studio from 1 March, $29 until then", replaces: ["Fernbrook Studio, $29 a month per studio (moving to $34 on 1 March)"] },
+    })],
+  }));
   const welcome = add(mk("welcome-1", "mae", { type: "task", label: "Welcome email for new studios", from: null, context: "" },
     "Write a welcome email for studios that just signed up. Short, and it should get them to add their first class.", { end: onDay(-2, 11, 5), mins: 5, title: "Welcome email for new studios",
     summary: "Done. Three short paragraphs and one button, **Add your first class**. It's in the onboarding sequence from today.", archivedAt: onDay(-2, 11, 30) }));
@@ -631,6 +640,15 @@ export function fullOffice(): World {
     end: ago(205), mins: 5, summary: "Merged two rules about the Monday report that said the same thing, and moved 3 loose notes into skills. Two bigger changes need your OK.",
     proposed: "Split **weekly-report** in two:\n\n- **weekly-report** keeps the format and the status line\n- **board-update** gets the investor version, which has grown rules of its own\n\nAnd retire **old-launch-checklist**, which nothing has used since the spring launch.",
     needsYou: ["Approve Juniper's skill changes?"], skillChanges: [{ skill: "weekly-report", file: "SKILL.md", change: "modified" }],
+  }));
+  // ---- Juniper: tidying the company page, two lines on the same subject merged into one, shown as the change
+  const pagePath = `${HOME}/OmegaStar/employees/juniper/workspace/proposals/company-page.md`;
+  w.textFiles[pagePath] = PROPOSED_PAGE;
+  add(mk("tidy-page-1", "juniper", { type: "tidy", reason: "auto", signature: ["saidTwice"], plan: null }, "Tidy your skills and notes, and the company page.", {
+    end: ago(95), mins: 6, summary: "My skills were already in order. The company page said the draft rule twice, so I've proposed one line for it.",
+    cards: [card("Use Juniper's change to the company page?", { type: "choices", choices: ["Use it"], recommended: 0, details: [] }, {
+      why: "Two lines about drafts for every studio become one.", key: "company-page:juniper", file: pagePath, proposal: { type: "companyPage" },
+    })],
   }));
   // ---- Theo: a tidy whose proposal a reply revised, back for your OK
   add(mk("tidy-2", "theo", { type: "tidy", reason: "auto", signature: ["looseNotes"], plan: null }, "Tidy your skills and notes.", {
@@ -812,9 +830,17 @@ export function fullOffice(): World {
     { id: "chk-3", employeeId: "otto", what: "Re-check the staging certificate", how: "Expiry date after renewal", dueAt: onDay(-3, 7), state: "done", createdAt: onDay(-10, 7), runId: null, closedAt: onDay(-3, 7, 2), result: "Renewed, valid for 89 days." },
   ];
 
-  w.companyPage = "# Fernbrook\n\nFernbrook makes booking software for small fitness studios: classes, waitlists, payments and reminders.\n\n## What we sell\n\n- Fernbrook Studio, $29 a month per studio (moving to $34 on 1 March)\n- Annual plans, by request\n\n## What we use\n\n- The web app is in ~/Fernbrook/web, the infrastructure in ~/Fernbrook/infra\n- Support tickets come in to help@fernbrook.app\n- Kofi owns design; ask him on Slack\n\n## How things work here\n\n- Show Maren a draft before anything goes to every studio\n- Studios get 30 days' notice of any price change\n\n## Voice and style\n\n- Plain and warm. Short sentences. No exclamation marks.\n- Sign messages to people as Maren's AI assistant\n";
+  w.companyPage = COMPANY_PAGE;
   return w;
 }
+
+/** The busy office's company page. It says the draft rule twice, the way a page that only grows ends up. */
+const COMPANY_PAGE = "# Fernbrook\n\nFernbrook makes booking software for small fitness studios: classes, waitlists, payments and reminders.\n\n## What we sell\n\n- Fernbrook Studio, $29 a month per studio (moving to $34 on 1 March)\n- Annual plans, by request\n\n## What we use\n\n- The web app is in ~/Fernbrook/web, the infrastructure in ~/Fernbrook/infra\n- Support tickets come in to help@fernbrook.app\n- Kofi owns design; ask him on Slack\n\n## How things work here\n\n- Show Maren a draft before anything goes to every studio\n- Studios get 30 days' notice of any price change\n- Anything that goes to every studio waits until Maren has seen a draft (Maren, 2 Oct)\n\n## Voice and style\n\n- Plain and warm. Short sentences. No exclamation marks.\n- Sign messages to people as Maren's AI assistant\n";
+
+/** Juniper's tidied company page: the two draft lines merged into one. */
+const PROPOSED_PAGE = COMPANY_PAGE
+  .replace("- Show Maren a draft before anything goes to every studio\n", "- Anything that goes to every studio waits until Maren has seen and approved a draft\n")
+  .replace("- Anything that goes to every studio waits until Maren has seen a draft (Maren, 2 Oct)\n", "");
 
 /** What the preview's employees say back to anything you send them. */
 export function cannedAnswer(prompt: string): string {

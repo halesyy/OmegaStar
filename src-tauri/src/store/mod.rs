@@ -68,6 +68,9 @@ CREATE TABLE IF NOT EXISTS skill_use(employee_id TEXT NOT NULL, skill TEXT NOT N
 /// The file the office database lives in, inside the data folder.
 pub const DB_FILE: &str = "office.db";
 
+/// The meta key of (when it was set, the employees still due a tidy that rewrites their skills as how things are now).
+const RESTRUCTURE_DUE: &str = "restructure_due";
+
 /// The meta key of the last backup's outcome, which the backup's own hash leaves out.
 pub const BACKUP_STATUS: &str = "backup_status";
 
@@ -181,6 +184,7 @@ impl Store {
         store.migrate_cards()?;
         store.drop_unrecorded_revisions()?;
         store.surface_hidden_cards()?;
+        store.mark_restructure_due()?;
         if store.meta::<Ts>("skill_use_since")?.is_none() {
             store.set_meta("skill_use_since", &chrono::Utc::now())?;
         }
@@ -244,6 +248,31 @@ impl Store {
             }
             self.set_meta("hidden_cards_surfaced", &true)
         })
+    }
+
+    /// Once: everyone already hired is due a tidy that rewrites their skills as how things are now, since older builds
+    /// let taught rules pile up as dated logs. Anyone hired later starts that way, so is never added.
+    fn mark_restructure_due(&self) -> Result<()> {
+        if self.meta::<(Ts, Vec<String>)>(RESTRUCTURE_DUE)?.is_some() {
+            return Ok(());
+        }
+        let ids: Vec<String> = self.employees()?.into_iter().map(|e| e.id).collect();
+        self.set_meta(RESTRUCTURE_DUE, &(chrono::Utc::now(), ids))
+    }
+
+    /// When OmegaStar marked restructures due, and who is still due one.
+    pub fn restructure_due(&self) -> Result<(Ts, Vec<String>)> {
+        Ok(self.meta(RESTRUCTURE_DUE)?.unwrap_or_default())
+    }
+
+    /// `employee_id`'s skills were restructured, so later tidies are ordinary ones.
+    pub fn restructured(&self, employee_id: &str) -> Result<()> {
+        let (since, mut ids) = self.restructure_due()?;
+        if ids.iter().any(|id| id == employee_id) {
+            ids.retain(|id| id != employee_id);
+            self.set_meta(RESTRUCTURE_DUE, &(since, ids))?;
+        }
+        Ok(())
     }
 
     /// Once: a run's one `card` becomes its list of `cards`, and a chore card gets the key every card now

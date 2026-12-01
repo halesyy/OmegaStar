@@ -385,10 +385,16 @@ impl Office {
     }
 
     /// Puts a line for the company page to you on a card from any run (`cards::company_line_card`), as `notify` puts a
-    /// card. Going ahead adds it to the page (`carry_out`).
+    /// card. Going ahead adds it to the page in place of the lines it replaces (`carry_out`).
     pub fn propose_company_line_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
-        let card = cards::company_line_card(s("section"), s("line"), s("why"))?;
+        let replaces = match args.get("replaces") {
+            None | Some(Value::Null) => vec![],
+            Some(Value::Array(lines)) if lines.iter().all(Value::is_string) => lines.iter().filter_map(Value::as_str).map(String::from).collect(),
+            Some(_) => return Err(AppError::invalid("replaces is a list of lines on the company page, each copied as the page has it.")),
+        };
+        let card = cards::company_line_card(s("section"), s("line"), s("why"), &replaces, &self.company_page()?.text)?;
+        let tap = if replaces.is_empty() { "Add it" } else { "Update it" };
         let ceo = ceo_of(&self.db())?;
         let edit = match card.topic() {
             Some(t) => !self.own_pending(caller, &t)?.is_empty(),
@@ -396,7 +402,7 @@ impl Office {
         };
         let (_, notified) = self.ask_card(caller_run, caller, card, edit)?;
         let note = format!(
-            "Recorded. {ceo} sees the line on a card, and OmegaStar adds it to the page when they tap Add it, so do not write it there \
+            "Recorded. {ceo} sees the line on a card, and OmegaStar puts it on the page when they tap {tap}, so do not write it there \
 yourself. Their answer comes back to you in this conversation. Finish this run now; do not wait for it."
         );
         Ok(json!({ "notified": notified, "note": note }))
@@ -1241,10 +1247,12 @@ mod tests {
         assert!(v["note"].as_str().unwrap().starts_with("Recorded. Pat sees the line on a card"), "{v}");
         assert_eq!(v["notified"], true);
         let card = saved(&o.db, &r.id).cards.remove(0);
-        assert_eq!((card.message.as_str(), card.proposal), (cards::ADD_LINE, Some(Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds.".into() })));
+        assert_eq!((card.message.as_str(), card.proposal), (cards::ADD_LINE, Some(Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds.".into(), replaces: vec![] })));
         assert_eq!(office.propose_company_line_tool(&r.id, &ada, &line).unwrap()["notified"], false, "the same line again is the same card");
         assert_eq!(saved(&o.db, &r.id).cards.len(), 1);
         assert!(office.propose_company_line_tool(&r.id, &ada, &json!({ "section": "Who to ask", "line": " ", "why": "Asked." })).is_err());
+        let not_a_list = json!({ "section": "Who to ask", "line": "Cy signs off refunds.", "why": "Bo moved.", "replaces": "Bo signs off refunds." });
+        assert!(office.propose_company_line_tool(&r.id, &ada, &not_a_list).unwrap_err().message.starts_with("replaces is a list"));
         assert_eq!(told.0.lock().unwrap().len(), 1);
         drop(office);
     }

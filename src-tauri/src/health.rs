@@ -9,6 +9,7 @@ use crate::catalog;
 use crate::claude::{clip, one_line};
 use crate::model::*;
 use crate::own_skills::{self, CRAFT_NAME};
+use crate::tidy;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -234,6 +235,34 @@ fn is_junk(rel: &str) -> bool {
         || name == "Thumbs.db"
 }
 
+/// Each "(...)" in `line`, brackets included.
+fn parentheticals(line: &str) -> impl Iterator<Item = &str> {
+    line.match_indices('(').filter_map(|(open, _)| line[open..].find(')').map(|len| &line[open..=open + len]))
+}
+
+/// Whether a line reads as a log of how a rule changed instead of how it is now: one of its marks carries two
+/// dates or more ("(Ada, 4 and 5 Nov 2026)"), or it has two dated marks.
+fn reads_as_history(line: &str) -> bool {
+    let marks: Vec<usize> = parentheticals(line).map(|p| tidy::dates(p).len()).filter(|n| *n > 0).collect();
+    marks.len() >= 2 || marks.iter().any(|n| *n >= 2)
+}
+
+/// (line number, the line clipped) of every line in `text` that reads as history.
+fn history(text: &str) -> Vec<(usize, String)> {
+    prose(text).into_iter().filter(|(_, l)| reads_as_history(l)).map(|(n, l)| (n, clip(&one_line(l), 100))).collect()
+}
+
+/// The finding for lines that read as history.
+fn history_detail(found: &[(usize, String)]) -> String {
+    format!("{} line(s) carry several dates or marks, so they read as a log ({}). Rewrite each as how it is now, with its latest date.", found.len(), sample(found))
+}
+
+/// Facts carry the day each was checked and examples are past cases, so their dates are not history.
+fn keeps_dates(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    name.eq_ignore_ascii_case("facts.md") || name.eq_ignore_ascii_case("examples.md")
+}
+
 /// Open checks past their date, as findings. They come from the database, not the folders, so the
 /// Office adds them to what `check` found.
 pub fn overdue_checks(open: &[Check], now: Ts) -> Vec<HealthFinding> {
@@ -256,14 +285,27 @@ pub fn overdue_checks(open: &[Check], now: Ts) -> Vec<HealthFinding> {
         .collect()
 }
 
+/// Where a company page finding points.
+pub const PAGE: &str = "company page";
+
 /// What is worth a look on the company page. Kept out of `check`, which is per employee and decides
 /// when they tidy: nobody tidies the company page alone.
 pub fn page(text: &str) -> Vec<HealthFinding> {
     let mut f = vec![];
-    let file = Some("company page".to_string());
+    let file = Some(PAGE.to_string());
     let loose = loose_notes(text);
     if !loose.is_empty() {
         f.push(HealthFinding { kind: HealthKind::LooseNotes, skill: None, file: file.clone(), detail: format!("{} line(s) may be unfinished notes ({}).", loose.len(), sample(&loose)) });
+    }
+    let bullets: Vec<&str> = text.lines().filter_map(crate::cards::page_bullet).collect();
+    let twice: Vec<(&str, &str)> = bullets.iter().enumerate().flat_map(|(i, a)| bullets[i + 1..].iter().filter(|b| tidy::near_duplicate(a, b)).map(move |b| (*a, *b))).collect();
+    if let Some((a, b)) = twice.first() {
+        let detail = format!("{} pair(s) of lines say nearly the same thing (\"{}\" and \"{}\"). Keep one line per subject, with the newest word.", twice.len(), clip(a, 100), clip(b, 100));
+        f.push(HealthFinding { kind: HealthKind::SaidTwice, skill: None, file: file.clone(), detail });
+    }
+    let dated = history(text);
+    if !dated.is_empty() {
+        f.push(HealthFinding { kind: HealthKind::History, skill: None, file: file.clone(), detail: history_detail(&dated) });
     }
     let n = text.chars().count();
     if n > PAGE_CHARS {
@@ -334,6 +376,10 @@ pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, 
             if !loose.is_empty() {
                 add(HealthKind::LooseNotes, Some(name), Some(rel), format!("{} line(s) may be unfinished notes ({}).", loose.len(), sample(&loose)));
             }
+            let dated = if keeps_dates(rel) { vec![] } else { history(text) };
+            if !dated.is_empty() {
+                add(HealthKind::History, Some(name), Some(rel), history_detail(&dated));
+            }
             if rel != "SKILL.md" {
                 if text.chars().count() > REFERENCE_CHARS {
                     add(HealthKind::TooLong, Some(name), Some(rel), format!("{rel} is {} characters. If it keeps growing it is a log, not a reference.", k(text.chars().count())));
@@ -344,6 +390,24 @@ pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, 
                 }
             }
         }
+    }
+
+    let taught: Vec<(&str, &str, String)> = skills
+        .iter()
+        .flat_map(|(name, main, files)| std::iter::once(("SKILL.md", main)).chain(files.iter().map(|(r, t)| (r.as_str(), t))).map(move |(rel, text)| (name.as_str(), rel, text)))
+        .flat_map(|(name, rel, text)| tidy::taught_lines(text).into_iter().map(move |(_, line)| (name, rel, line)))
+        .collect();
+    let mut twice: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
+    for (i, (skill, rel, line)) in taught.iter().enumerate() {
+        for (other, other_rel, other_line) in &taught[i + 1..] {
+            if (skill, rel) != (other, other_rel) && tidy::near_duplicate(line, other_line) {
+                let at = if other_rel == &"SKILL.md" { format!("`{other}`") } else { format!("`{other}` / {other_rel}") };
+                twice.entry((skill, rel)).or_default().push(format!("\"{}\" and \"{}\" in {at}", clip(line, 80), clip(other_line, 80)));
+            }
+        }
+    }
+    for ((skill, rel), pairs) in twice {
+        add(HealthKind::SaidTwice, Some(skill), Some(rel), format!("{} taught line(s) say nearly the same as one elsewhere ({}). Keep the current one in one place and point to it.", pairs.len(), pairs[0]));
     }
 
     for (rel, text) in &notes {
@@ -502,11 +566,46 @@ mod tests {
         assert!(page(short).is_empty());
         let long = format!("# Company page\n\n{}", "- One line about how things work here.\n".repeat(180));
         let found = page(&long);
-        assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![HealthKind::TooLong]);
-        assert!(found[0].detail.starts_with("The company page is 7.0k characters"), "{}", found[0].detail);
-        assert_eq!(found[0].file.as_deref(), Some("company page"));
-        assert_eq!(found[0].skill, None);
+        assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![HealthKind::SaidTwice, HealthKind::TooLong], "the same line, again and again, is also said twice");
+        assert!(found[1].detail.starts_with("The company page is 7.0k characters"), "{}", found[1].detail);
+        assert_eq!(found[1].file.as_deref(), Some("company page"));
+        assert_eq!(found[1].skill, None);
         let loose = page("## Right now\n\n- 2026-10-01 New supplier. TODO confirm the terms.\n");
         assert_eq!(loose.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![HealthKind::LooseNotes]);
+
+        let logged = "## What we sell\n\n- Opening hours: Monday to Friday, Saturdays by booking (Ada, 3 Oct 2026)\n- Refunds within a month (Ada, 2 and 9 Nov 2026)\n\n## How things work here\n\n- Opening hours: Monday to Saturday, no booking (Ada, 21 Oct 2026)\n- Invoices go to Bo by Friday (Ada, 5 Nov 2026)\n";
+        let found = page(logged);
+        assert_eq!(found.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![HealthKind::SaidTwice, HealthKind::History]);
+        assert!(found[0].detail.starts_with("1 pair(s) of lines say nearly the same thing (\"Opening hours: Monday to Friday"), "{}", found[0].detail);
+        assert!(found[1].detail.starts_with("1 line(s) carry several dates or marks") && found[1].detail.contains("Refunds within a month"), "{}", found[1].detail);
+    }
+
+    #[test]
+    fn a_rule_kept_as_a_log_reads_as_history() {
+        let dir = family("## Rules\n\n- Ship on Fridays (taught 2026-10-01, updated 2026-11-02)\n- Pack in recycled boxes (taught 2026-10-01) (taught 2026-11-04)\n- Label every box (taught 2026-10-01)\n- Ship the 4 Nov 2026 batch late (2 boxes)\n");
+        let found = findings(&dir, HealthKind::History);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].detail.starts_with("2 line(s) carry several dates or marks") && found[0].detail.contains("Ship on Fridays"), "{}", found[0].detail);
+        fs::write(dir.join("skills/ada/SKILL.md"), "---\nname: ada\ndescription: Role skill for Ada.\n---\n\nSee facts.md.\n").unwrap();
+        fs::write(dir.join("skills/ada/facts.md"), "- Bo moved desks (checked 2026-10-01) (checked 2026-11-01)\n").unwrap();
+        fs::write(dir.join("skills/ada/examples.md"), "- Fernbrook order (2026-10-01, 2026-11-01)\n").unwrap();
+        fs::write(dir.join("workspace/state.md"), "- Fernbrook order (2026-10-01, 2026-11-01)\n").unwrap();
+        assert!(findings(&dir, HealthKind::History).is_empty(), "facts, examples and notes keep their dates");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_taught_rule_written_in_two_places_is_said_twice() {
+        let dir = family("Reach for `ada-shipping`.\n\n## Standing preferences\n\n- Ship to Fernbrook on Fridays in recycled boxes (taught 2026-10-01)\n- Label every box by hand (taught 2026-10-01)\n");
+        fs::create_dir_all(dir.join("skills/ada-shipping")).unwrap();
+        let leaf = "---\nname: ada-shipping\ndescription: Shipping.\n---\n\n## Rules\n\n- Ship to Fernbrook on Fridays, in recycled boxes (taught 2026-11-02)\n- Weigh each parcel before it goes\n";
+        fs::write(dir.join("skills/ada-shipping/SKILL.md"), leaf).unwrap();
+        let found = findings(&dir, HealthKind::SaidTwice);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].skill.as_deref(), found[0].file.as_deref()), (Some("ada"), Some("SKILL.md")));
+        assert!(found[0].detail.starts_with("1 taught line(s) say nearly the same as one elsewhere") && found[0].detail.contains("in `ada-shipping`"), "{}", found[0].detail);
+        fs::write(dir.join("skills/ada-shipping/SKILL.md"), leaf.replace("## Rules", "## Steps").replace(" (taught 2026-11-02)", "")).unwrap();
+        assert!(findings(&dir, HealthKind::SaidTwice).is_empty(), "only taught lines are compared");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

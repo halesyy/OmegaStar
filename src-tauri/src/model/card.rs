@@ -162,8 +162,14 @@ impl Card {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Proposal {
-    /// Adds `line` as a bullet under the company page's `## <section>` (`propose_company_line`).
-    CompanyLine { section: String, line: String },
+    /// Adds `line` as a bullet under the company page's `## <section>` (`propose_company_line`), in place of the
+    /// bullets it `replaces`. A card saved before replaces loads with none.
+    CompanyLine {
+        section: String,
+        line: String,
+        #[serde(default)]
+        replaces: Vec<String>,
+    },
     /// Writes the employee's version of what they own, saved as the card's file, into their what-you-own.md.
     Owns,
     /// Writes the employee's version of the company page, saved as the card's file, into the page.
@@ -395,8 +401,10 @@ mod tests {
         assert_eq!(ask(json!({ "type": "chore", "subject": "chrome" })), CardAsk::Chore { subject: "chrome".into(), url: None }, "a chore saved before urls");
         assert_eq!(serde_json::to_value(CardAsk::Chore { subject: "sign-in:acme".into(), url: None }).unwrap(), json!({ "type": "chore", "subject": "sign-in:acme", "url": null }));
         assert_eq!(serde_json::to_value(CardAsk::Question).unwrap(), json!({ "type": "question" }));
-        let line = Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds.".into() };
-        assert_eq!(serde_json::to_value(&line).unwrap(), json!({ "type": "companyLine", "section": "Who to ask", "line": "Bo signs off refunds." }));
+        let line = Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds.".into(), replaces: vec!["Cy signs off refunds.".into()] };
+        assert_eq!(serde_json::to_value(&line).unwrap(), json!({ "type": "companyLine", "section": "Who to ask", "line": "Bo signs off refunds.", "replaces": ["Cy signs off refunds."] }));
+        let older = serde_json::from_value::<Proposal>(json!({ "type": "companyLine", "section": "Who to ask", "line": "Bo signs off refunds." })).unwrap();
+        assert_eq!(older, Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds.".into(), replaces: vec![] }, "a card saved before replaces");
         assert_eq!(serde_json::to_value(Proposal::Owns).unwrap(), json!({ "type": "owns" }));
         assert_eq!(serde_json::to_value(Proposal::CompanyPage).unwrap(), json!({ "type": "companyPage" }));
         let resume = Proposal::Resume { helpers: vec!["Check the totals".into()] };

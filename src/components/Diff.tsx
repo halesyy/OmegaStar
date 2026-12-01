@@ -89,11 +89,17 @@ function fold(lines: Line[], context = 3): Block[] {
   return blocks;
 }
 
-export function Diff({ before, after }: { before: string | null; after: string | null }) {
+/** The changes from `before` to `after`, line by line, long unchanged runs folded. */
+export function Diff({ before, after, numbered = true }: {
+  before: string | null;
+  after: string | null;
+  /** Line numbers beside each line; off for a few lines lifted out of a file, whose numbers would mislead. */
+  numbered?: boolean;
+}) {
   const blocks = useMemo(() => fold(build(before ?? "", after ?? "")), [before, after]);
   const [open, setOpen] = useState(new Set<number>());
   return (
-    <div className="diff mono" role="table" aria-label="Changes">
+    <div className={`diff mono ${numbered ? "" : "diff-bare"}`} role="table" aria-label="Changes">
       {blocks.map((blk, i) =>
         blk.kind === "fold" && !open.has(i) ? (
           <button key={i} className="diff-fold" onClick={() => setOpen(new Set(open).add(i))}>
@@ -102,8 +108,7 @@ export function Diff({ before, after }: { before: string | null; after: string |
         ) : (
           blk.lines.map((l, j) => (
             <div key={`${i}-${j}`} className={`diff-line diff-${l.kind}`} role="row">
-              <span className="diff-no">{l.a ?? ""}</span>
-              <span className="diff-no">{l.b ?? ""}</span>
+              {numbered ? <><span className="diff-no">{l.a ?? ""}</span><span className="diff-no">{l.b ?? ""}</span></> : null}
               <span className="diff-sign">{l.kind === "add" ? "+" : l.kind === "del" ? "−" : ""}</span>
               <span className="diff-text">{l.words ?? (l.text || " ")}</span>
             </div>

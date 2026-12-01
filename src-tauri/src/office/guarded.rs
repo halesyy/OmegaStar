@@ -84,6 +84,26 @@ impl Office {
         Ok(())
     }
 
+    /// Puts a tidy's version of the whole company page to you on a card (`propose_guarded`), with Use it to write it in.
+    /// Only a tidy proposes one, and it never writes the page itself, so nothing races a conversation you are in.
+    pub fn propose_company_page_tool(&self, caller_run: &str, caller: &Employee, text: &str) -> Result<Value> {
+        let run = self.run(caller_run)?;
+        if !matches!(run.kind, RunKind::Tidy { .. }) {
+            return Err(AppError::invalid("propose_company_page is only for a tidy run that is asked to tidy the company page"));
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AppError::invalid("text is the whole company page as it should read"));
+        }
+        let page = self.company_page()?.text;
+        if text == page.trim() {
+            return Err(AppError::invalid("That is the page as it is now, so there is nothing to propose."));
+        }
+        self.propose_guarded(&run, caller, own_skills::COMPANY, Some(&page), &format!("{text}\n"))?;
+        let ceo = ceo_of(&self.db())?;
+        Ok(json!({ "recorded": true, "note": format!("{ceo} sees what changes on a card and can use it with one tap. Do not write the page yourself.") }))
+    }
+
     /// Saves the version of what they own (`skill` OWN) or of the company page that `e`'s run wrote while nobody was
     /// watching to `workspace/proposals/` in their folder, and puts it to you on a card on that run: Use it writes it in
     /// (`carry_out`). A newer proposal about the same file takes the older one's place, with no new notification.
@@ -141,9 +161,9 @@ impl Office {
             fs::read_to_string(path).map_err(|_| AppError::not_found(format!("Nothing is at {path} any more.")))
         };
         match &card.proposal {
-            Some(Proposal::CompanyLine { section, line }) => {
+            Some(Proposal::CompanyLine { section, line, replaces }) => {
                 let text = fs::read_to_string(&page).unwrap_or_default();
-                self.save_company_page(&with_line(&text, section, line))?;
+                self.save_company_page(&with_line(&text, section, line, replaces))?;
             }
             Some(Proposal::CompanyPage) => {
                 self.save_company_page(&saved()?)?;
@@ -198,10 +218,44 @@ fn line_changes(before: Option<&str>, now: Option<&str>) -> (String, String) {
     (only(&n, &b), only(&b, &n))
 }
 
+/// `page` with `line` as a bullet under its `## <section>` heading (any case), in place of the bullets it `replaces`.
+/// Each replaced bullet is removed wherever it sits, and one already gone is skipped. The line takes the place of
+/// the first replaced bullet still there when that bullet is under `section`, and otherwise goes in as `added_line`
+/// puts it. Pure.
+fn with_line(page: &str, section: &str, line: &str, replaces: &[String]) -> String {
+    let bullet = format!("- {line}");
+    let mut lines: Vec<String> = page.lines().map(String::from).collect();
+    let replaced = |l: &str| cards::page_bullet(l).is_some_and(|b| replaces.iter().any(|r| r == b));
+    let mut gone: Vec<usize> = (0..lines.len()).filter(|&i| replaced(&lines[i])).collect();
+    if gone.is_empty() {
+        return added_line(page, section, line);
+    }
+    let under = |lines: &[String], i: usize| {
+        let heading = lines[..i].iter().rev().find(|l| l.starts_with("# ") || l.starts_with("## "));
+        heading.and_then(|h| h.strip_prefix("## ")).is_some_and(|h| h.trim().eq_ignore_ascii_case(section))
+    };
+    let first = replaces.iter().find_map(|r| gone.iter().copied().find(|&i| cards::page_bullet(&lines[i]) == Some(r.as_str())));
+    let there = (0..lines.len()).any(|i| !gone.contains(&i) && lines[i].trim() == bullet && under(&lines, i));
+    let placed = first.filter(|&i| !there && under(&lines, i));
+    if let Some(i) = placed {
+        lines[i] = bullet;
+        gone.retain(|&g| g != i);
+    }
+    for &i in gone.iter().rev() {
+        lines.remove(i);
+        // A section left empty keeps one blank line between its heading and the next, not two.
+        if i > 0 && lines[i - 1].trim().is_empty() && lines.get(i).is_none_or(|l| l.trim().is_empty()) {
+            lines.remove(if i < lines.len() { i } else { i - 1 });
+        }
+    }
+    let text = lines.join("\n") + "\n";
+    if placed.is_some() { text } else { added_line(&text, section, line) }
+}
+
 /// `page` with `line` as a bullet under its `## <section>` heading (any case): first in a section that says it is
 /// newest first, else after the section's last line. A missing section is added at the end, and a line already
 /// there is not added again. Pure.
-fn with_line(page: &str, section: &str, line: &str) -> String {
+fn added_line(page: &str, section: &str, line: &str) -> String {
     let bullet = format!("- {line}");
     let mut lines: Vec<String> = page.lines().map(String::from).collect();
     let heading = |l: &str| l.strip_prefix("## ").is_some_and(|h| h.trim().eq_ignore_ascii_case(section));
@@ -279,22 +333,71 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn a_tidy_puts_its_version_of_the_company_page_to_you_and_leaves_the_page_alone() {
+        let dir = temp_path("page-proposal");
+        let e = fixtures::employee();
+        let mut tidy = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), now());
+        tidy.state = RunState::Running;
+        let manual = Run::new(&e.id, RunKind::Manual, "Review your week.".into(), now());
+        {
+            fs::create_dir_all(&dir).unwrap();
+            let db = Store::open(&dir.join("office.db")).unwrap();
+            db.save_employee(&e).unwrap();
+            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+            assert!(db.insert_run(&tidy, &tidy.id).unwrap() && db.insert_run(&manual, &manual.id).unwrap());
+        }
+        let office = open_office(&dir).await;
+        lock(&office.0.active).insert(tidy.id.clone(), Active { token: "t".into(), employee_id: e.id.clone(), ..Default::default() });
+        let page = "## What we sell\n\n- Garden tools (Ada, 5 Nov 2026)\n- Garden tools and seeds (Ada, 9 Nov 2026)\n";
+        office.save_company_page(page).unwrap();
+        let tidied = "## What we sell\n\n- Garden tools and seeds (Ada, 9 Nov 2026)";
+        assert_eq!(office.propose_company_page_tool(&manual.id, &e, tidied).unwrap_err().message, "propose_company_page is only for a tidy run that is asked to tidy the company page");
+        assert_eq!(office.propose_company_page_tool(&tidy.id, &e, page).unwrap_err().message, "That is the page as it is now, so there is nothing to propose.");
+        office.propose_company_page_tool(&tidy.id, &e, tidied).unwrap();
+        assert_eq!(office.company_page().unwrap().text, page, "only your tap writes it");
+        let card = lock(&office.0.active)[&tidy.id].cards[0].clone();
+        assert_eq!((card.message.as_str(), card.key.as_deref(), card.proposal), ("Use Ada's change to the company page?", Some("company-page:ada"), Some(Proposal::CompanyPage)));
+        assert_eq!(fs::read_to_string(card.file.unwrap()).unwrap(), format!("{tidied}\n"));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_company_line_goes_under_its_heading_newest_first_where_the_section_says_so() {
         let page = "# Company page\n\nIntro.\n\n## Who to ask\n\n- Bo: refunds.\n\n## Right now\n\nDated lines, newest first.\n\n- 1 Oct: old news.\n";
-        let added = with_line(page, "who to ask", "Cy: the rota.");
+        let added = with_line(page, "who to ask", "Cy: the rota.", &[]);
         assert!(added.contains("## Who to ask\n\n- Bo: refunds.\n- Cy: the rota.\n\n## Right now"), "{added}");
-        let newest = with_line(page, "Right now", "2 Oct: new news.");
+        let newest = with_line(page, "Right now", "2 Oct: new news.", &[]);
         assert!(newest.contains("Dated lines, newest first.\n\n- 2 Oct: new news.\n- 1 Oct: old news.\n"), "{newest}");
-        assert_eq!(with_line(&added, "Who to ask", "Cy: the rota."), added, "a line already there is not added again");
-        let new_section = with_line(page, "Tools", "We use Acme Mail.");
+        assert_eq!(with_line(&added, "Who to ask", "Cy: the rota.", &[]), added, "a line already there is not added again");
+        let new_section = with_line(page, "Tools", "We use Acme Mail.", &[]);
         assert!(new_section.ends_with("- 1 Oct: old news.\n\n## Tools\n\n- We use Acme Mail.\n"), "{new_section}");
-        assert_eq!(with_line("## What we sell\n\n## Who to ask\n", "What we sell", "Cakes."), "## What we sell\n\n- Cakes.\n\n## Who to ask\n");
+        assert_eq!(with_line("## What we sell\n\n## Who to ask\n", "What we sell", "Cakes.", &[]), "## What we sell\n\n- Cakes.\n\n## Who to ask\n");
         assert_eq!(
-            with_line("## Right now\n\nDated lines, newest first.\n\n## Decisions\n", "Right now", "3 Oct: moved."),
+            with_line("## Right now\n\nDated lines, newest first.\n\n## Decisions\n", "Right now", "3 Oct: moved.", &[]),
             "## Right now\n\nDated lines, newest first.\n\n- 3 Oct: moved.\n\n## Decisions\n"
         );
-        assert_eq!(with_line("", "Tools", "We use Acme Mail."), "## Tools\n\n- We use Acme Mail.\n");
+        assert_eq!(with_line("", "Tools", "We use Acme Mail.", &[]), "## Tools\n\n- We use Acme Mail.\n");
+    }
+
+    #[test]
+    fn a_company_line_takes_the_place_of_the_lines_it_replaces() {
+        let page = "# Company page\n\n## What we sell\n\n- Garden tools for Fernbrook (Ada, 5 Nov 2026)\n- Seeds.\n\n## Who to ask\n\n- Refunds: Bo.\n- Garden tools for Fernbrook and Maren (Ada, 9 Nov 2026)\n";
+        let one = with_line(page, "What we sell", "Garden tools and seeds for Fernbrook", &["Garden tools for Fernbrook (Ada, 5 Nov 2026)".into()]);
+        assert_eq!(one, page.replace("- Garden tools for Fernbrook (Ada, 5 Nov 2026)", "- Garden tools and seeds for Fernbrook"), "in its place");
+
+        let merged = with_line(page, "What we sell", "Garden tools for Fernbrook and Maren", &["Garden tools for Fernbrook (Ada, 5 Nov 2026)".into(), "Garden tools for Fernbrook and Maren (Ada, 9 Nov 2026)".into()]);
+        assert_eq!(merged, "# Company page\n\n## What we sell\n\n- Garden tools for Fernbrook and Maren\n- Seeds.\n\n## Who to ask\n\n- Refunds: Bo.\n", "two lines become one");
+
+        let elsewhere = with_line(page, "Who to ask", "Refunds and returns: Kofi.", &["Seeds.".into(), "Refunds: Bo.".into()]);
+        assert_eq!(elsewhere, "# Company page\n\n## What we sell\n\n- Garden tools for Fernbrook (Ada, 5 Nov 2026)\n\n## Who to ask\n\n- Garden tools for Fernbrook and Maren (Ada, 9 Nov 2026)\n- Refunds and returns: Kofi.\n", "the first replaced line sits in another section, so the line goes in as an added one");
+
+        let moved = with_line("## Tools\n\n- Mail: Acme.\n\n## Who to ask\n\n- Refunds: Bo.\n", "Who to ask", "Mail questions: Bo.", &["Mail: Acme.".into()]);
+        assert_eq!(moved, "## Tools\n\n## Who to ask\n\n- Refunds: Bo.\n- Mail questions: Bo.\n", "an emptied section keeps one blank line");
+
+        let gone = with_line(page, "Who to ask", "Payroll: Kofi.", &["Payroll: Cy.".into()]);
+        assert_eq!(gone, with_line(page, "Who to ask", "Payroll: Kofi.", &[]), "a replaced line already gone is skipped");
     }
 
     #[tokio::test]

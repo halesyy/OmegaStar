@@ -20,6 +20,8 @@ const LABEL: Record<HealthKind, string> = {
   tooLong: "Getting long",
   unused: "Not used lately",
   datedLines: "Dated lines in a procedure",
+  history: "Reads as history",
+  saidTwice: "Said twice",
   descriptionsHeavy: "Descriptions are heavy",
   description: "Description",
   junk: "Leftover files",
