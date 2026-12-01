@@ -562,12 +562,10 @@ export function previewTransport(): Transport {
     // less as their skills grow. Stable from load to load (no randomness).
     team_stats: () => {
       const now = Date.now(), today = new Date();
-      const days: TeamStats["days"] = [];
       const asks: TeamStats["asks"] = [];
       const tokens: TeamStats["tokens"] = [];
       // Tokens were kept for the last three weeks only, as from a build that began keeping them.
       const keptFrom = today.getTime() - 21 * DAY;
-      const models = ["claude-fable-5-2", "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929", "claude-haiku-4-5-20251001"];
       let k = 0;
       w.employees.forEach((e, ei) => {
         const hired = new Date(e.hiredAt);
@@ -576,32 +574,22 @@ export function previewTransport(): Transport {
           const weekend = d.getDay() === 0 || d.getDay() === 6;
           const runs = Math.max(0, Math.round((weekend ? 1 : 4) + i / 12 + wobble));
           if (!runs) continue;
-          const workMs = runs * (6 + ((ei + i) % 9)) * 60_000;
-          days.push({ day: dayKey(d), employeeId: e.id, runs, workMs, nightMs: Math.round(workMs * [0.1, 0.3, 0.2, 0.4][(ei + i) % 4]) });
-          if (d.getTime() >= keptFrom) {
-            // Each person leans on one main model, with Haiku for small steps; every third day a colleague asked for some of it.
-            const main = models[ei % 3], per = runs * (40_000 + ((ei * 31 + i * 7) % 9) * 15_000);
-            const asker = w.employees[(ei + 1) % w.employees.length].id;
-            tokens.push({ day: dayKey(d), employeeId: e.id, handedOverBy: null, model: main, tokens: per });
-            tokens.push({ day: dayKey(d), employeeId: e.id, handedOverBy: null, model: models[3], tokens: Math.round(per / 6) });
-            if (i % 3 === 0 && asker !== e.id) tokens.push({ day: dayKey(d), employeeId: e.id, handedOverBy: asker, model: main, tokens: Math.round(per / 2) });
-          }
+          if (d.getTime() >= keptFrom) tokens.push({ day: dayKey(d), employeeId: e.id, tokens: Math.round(runs * (40_000 + ((ei * 31 + i * 7) % 9) * 15_000) * 7 / 6) });
           for (let c = Math.round(runs / (2 + i / 10)); c > 0; c--, k++) {
             const at = d.getTime() + (8 + ((ei * 5 + c * 3) % 11)) * 3_600_000 + ((k * 17) % 60) * 60_000;
             if (at > now) continue;
             const wait = k % 23 === 0 ? (26 + (k % 20)) * 3_600_000 : k % 11 === 0 ? 141 * 60_000 : (2 + ((k * 7) % 18)) * 60_000;
             const replaced = k % 19 === 0, answered = !replaced && at + wait <= now;
-            asks.push({ at: iso(at), answeredAt: answered ? iso(at + wait) : null, open: !replaced && !answered });
+            asks.push({ employeeId: e.id, at: iso(at), answeredAt: answered ? iso(at + wait) : null, open: !replaced && !answered });
           }
         }
       });
-      const numbers = w.employees.flatMap((e) => {
-        const score = w.runs.filter((r) => r.employeeId === e.id && r.score).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.score;
-        return score ? [{ employeeId: e.id, metric: score.metric, value: score.value, change: score.change }] : [];
-      });
+      const numbers = w.runs
+        .filter((r) => r.score)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .map((r) => ({ employeeId: r.employeeId, at: r.createdAt, metric: r.score!.metric, value: r.score!.value, change: r.score!.change }));
       return {
-        staff: w.employees.map((e) => ({ employeeId: e.id, name: e.name, hiredAt: e.hiredAt, departedAt: null })),
-        days: days.sort((a, b) => a.day.localeCompare(b.day)),
+        staff: w.employees.map((e) => ({ employeeId: e.id, name: e.name, departedAt: null })),
         asks: asks.sort((a, b) => a.at.localeCompare(b.at)),
         numbers,
         tokens: tokens.sort((a, b) => a.day.localeCompare(b.day)),
