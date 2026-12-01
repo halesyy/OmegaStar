@@ -319,7 +319,9 @@ export function CardProposal({ proposal }: { proposal: Proposal | null }) {
 
 /** What a proposal's file holds, as its label: the version it proposes. */
 function proposedVersion(p: Proposal | null, name: string): string | undefined {
-  return p?.type === "owns" ? `Proposed version of what ${name} owns` : p?.type === "companyPage" ? "Proposed version of the company page" : undefined;
+  if (p?.type === "owns") return `Proposed version of what ${name} owns`;
+  if (p?.type === "companyPage") return "Proposed version of the company page";
+  return p?.type === "profile" ? `Proposed update to ${name}'s profile` : undefined;
 }
 
 /** An answer on its way, in place of the card's buttons, with Undo until it goes. */

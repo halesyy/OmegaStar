@@ -406,6 +406,9 @@ impl Office {
             let said = db.tx(|| answer_cards(&db, &mut targets, Some(index), &card, &reply, &ceo, at))?;
             (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>())
         };
+        if matches!(card.proposal, Some(Proposal::Profile(_))) && matches!(reply, CardReply::Choice { .. }) {
+            self.sink().org_changed();
+        }
         let mut replies = self.send_card_answers(&targets);
         if let Some(topic) = card.topic() {
             // Runs still working on the same thing hear it now, in the turn they are in, where it fits their card. Told

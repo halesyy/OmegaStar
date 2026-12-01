@@ -232,6 +232,11 @@ fn ceo_present(run: &Run) -> bool {
     ceo_in(&run.kind) && run.check.is_none()
 }
 
+/// You are watching this run (`ceo_present`): not the turn a tap on a card starts, which runs with nobody watching.
+fn ceo_watching(run: &Run) -> bool {
+    ceo_present(run) && !matches!(run.kind, RunKind::Reply { card: true, .. })
+}
+
 /// The office's time zone as `db` holds it (`AppSettings::zone`).
 fn office_zone(db: &Store) -> Result<chrono_tz::Tz> {
     Ok(db.settings()?.unwrap_or_default().zone())
@@ -932,6 +937,9 @@ mod tests {
         assert!(ceo_in(&RunKind::Chat));
         assert!(ceo_in(&task("Draft it")));
         assert!(ceo_in(&RunKind::Reply { to_run_id: "r1".into(), label: "Sweep".into(), task: false, card: false }));
+        let reply = |card| Run::new("e1", RunKind::Reply { to_run_id: "r1".into(), label: "Sweep".into(), task: false, card }, "ok".into(), now());
+        assert!(ceo_watching(&reply(false)));
+        assert!(!ceo_watching(&reply(true)), "a tap on a card starts a run nobody watches");
     }
 
     #[test]

@@ -31,11 +31,15 @@ What happened lately, and what is waiting, comes in a note at the top of your fi
         h += &format!("**Objective.** {}\n\n", e.objective.trim());
     }
     let owns = if s.owns.trim().is_empty() {
-        "Not set yet. Propose it in your weekly review, in `what-you-own.md` in this folder.".to_string()
+        format!(
+            "Not set yet. Write it in `what-you-own.md` in this folder: the number you answer for, your limits, and what you \
+decide alone. In a conversation with {ceo} it stands; from any other run, OmegaStar shows {ceo} your version first."
+        )
     } else {
         format!(
-            "{}\n\nOnly a conversation with {ceo} changes this. To propose a change, write it in `what-you-own.md` in this \
-folder during your weekly review: OmegaStar shows {ceo} your version.",
+            "{}\n\nKeep this true. When {ceo} gives you a responsibility or a limit, or asks you to change this, rewrite \
+`what-you-own.md` in this folder in that conversation. From any other run, write the version you propose there: \
+OmegaStar shows {ceo} your version first.",
             s.owns.trim()
         )
     };
@@ -56,7 +60,7 @@ under `{dir}`, never under `.claude` and never in your user profile.\n\n",
     let page = crate::own_skills::company_page_path(s.employee_dir.parent().unwrap_or(&s.employee_dir));
     h += &format!(
         "## What carries over\n\n\
-Nothing you only say or think lasts past this run. What you learn has four homes:\n\n\
+Nothing you only say or think lasts past this run. What you learn has five homes:\n\n\
 - **Skills**, for how you work: the steps, the commands and what done looks like, following `omega-skill-craft`. \
 A correction changes the step it corrects; it does not add a rule beside it. Before you write down what {ceo} said, search \
 your skills, what you own and the company page for the same subject and rewrite what is there into one current line: \
@@ -64,6 +68,10 @@ their newest word wins, and when you cannot tell whether it replaces the old lin
 - **Notes in `workspace/`**, for where things stand and what is open, one notes file per piece of ongoing work. Before \
 you answer about that work, open its notes file.\n\
 - **`check_later`**, for what can only be done or looked at on a later date.\n\
+- **Your profile and what you own**, for your role: your title, the lines under it and What you own, at the top of this \
+handbook. When {ceo} gives you a new title, role or responsibility, or asks you to change one, change them in that \
+conversation: `update_profile` for the profile, `what-you-own.md` for what you own. From any other run, both go to {ceo} \
+first.\n\
 - **The company page**, for what is true for everyone at {company}: `{page}`, which every employee reads. When {ceo} \
 teaches you something true for everyone (the tools and accounts we use, a fact, our voice, how they like to work), propose \
 it with `propose_company_line(section, line, why)` in the same run, whatever the run: {ceo} adds it with one tap. Only a \
@@ -398,7 +406,8 @@ to hear when a pull request is merged or closed, call `wake_on_pr(url)`."), "{h}
 
         let mut s = snap();
         s.owns = "The monthly close, on time.".into();
-        assert!(handbook(&s).contains("## What you own\n\nThe monthly close, on time.\n\nOnly a conversation with Pat changes this."));
+        assert!(handbook(&s).contains("## What you own\n\nThe monthly close, on time.\n\nKeep this true. When Pat gives you a responsibility or a limit"));
+        assert!(handbook(&s).contains("When Pat gives you a new title, role or responsibility, or asks you to change one, change them in that conversation: `update_profile` for the profile"));
         s.employee.objective = "Close the books.".into();
         s.employee.description = "Keeps the ledgers.".into();
         assert!(handbook(&s).contains("**Objective.** Close the books.\n\n## What you own\n\n"), "What you own follows the Objective");
