@@ -1610,6 +1610,12 @@ fn opening(db: &Store, e: &Employee, employees: &[Employee], run: &Run, session:
         held: vec![],
         replaced: vec![],
         answers: db.answered_cards(&e.id, now - week, session)?,
+        waits: db
+            .open_waits()?
+            .into_iter()
+            .filter(|c| c.employee_id != e.id)
+            .filter_map(|c| Some((employees.iter().find(|x| x.id == c.employee_id)?.name.clone(), c)))
+            .collect(),
     }))
 }
 
@@ -2210,6 +2216,49 @@ mod tests {
         assert!(text.contains("From your team since your last run:\n- Bo, scheduled 'Weekly numbers' ("), "{text}");
         assert!(text.contains("): Sales are up 4 percent.") && !text.contains("Audit done."), "{text}");
         assert!(!text.contains("Drafted the memo"), "Bo's conversation with Pat stays between them: {text}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_opening_lists_colleagues_waits_never_your_own_or_a_departed_owners() {
+        let (dir, db) = opening_store();
+        let (ada, bo, cy) = (employee_named("Ada"), employee_named("Bo"), employee_named("Cy"));
+        for e in [&ada, &bo] {
+            db.save_employee(e).unwrap();
+        }
+        let saved = |e: &Employee, what: &str, wait: Option<Wait>, state: CheckState| {
+            let c = Check {
+                id: uuid::Uuid::new_v4().to_string(),
+                employee_id: e.id.clone(),
+                what: what.into(),
+                how: "Search the support inbox".into(),
+                due_at: now() + chrono::Duration::days(3),
+                state,
+                created_at: now() - chrono::Duration::days(1),
+                run_id: None,
+                closed_at: None,
+                result: None,
+                pr: None,
+                wait,
+            };
+            db.save_check(&c).unwrap();
+            c
+        };
+        let open = Some(Wait::default());
+        let arrived = Some(Wait { arrived: Some(Arrival { at: now(), by: "Ada".into(), found: "The reply came.".into() }) });
+        let bos = saved(&bo, "Reply from the supplier Northwind to our quote request", open.clone(), CheckState::Open);
+        saved(&ada, "Ada's own wait for the directory review", open.clone(), CheckState::Open);
+        saved(&cy, "Cy left while waiting for the store review", open.clone(), CheckState::Open);
+        saved(&bo, "Bo's wait somebody handed over", arrived, CheckState::Open);
+        saved(&bo, "Bo's wait already closed", open, CheckState::Done);
+        saved(&bo, "Bo's plain check", None, CheckState::Open);
+
+        let run = Run::new(&ada.id, RunKind::Manual, "Go.".into(), now());
+        let o = opening(&db, &ada, &[ada.clone(), bo.clone()], &run, "m-now", false, now()).unwrap().unwrap();
+        assert_eq!(o.waits.iter().map(|(who, c)| (who.as_str(), c.id.as_str())).collect::<Vec<_>>(), vec![("Bo", bos.id.as_str())]);
+        let text = note(&ada, o, &run);
+        assert!(text.contains(&format!(": Reply from the supplier Northwind to our quote request (wait id `{}`)", bos.id)), "{text}");
+        assert!(!text.contains("Ada's own") && !text.contains("Cy left"), "{text}");
         let _ = fs::remove_dir_all(&dir);
     }
 

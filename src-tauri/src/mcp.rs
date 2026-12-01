@@ -102,6 +102,8 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "my_checks" => office.my_checks(&me),
         "check_done" => office.check_done_tool(&me, s("id"), s("result")),
         "wake_on_pr" => office.wake_on_pr_tool(&crate::gh::Cli, &run_id, &me, s("url")).await,
+        "wait_for" => office.wait_for_tool(&run_id, &me, args),
+        "arrived" => office.arrived_tool(&me, s("id"), s("found")),
         "move_skill" => office.move_skill_tool(&me, s("from"), s("to")),
         "retire_skill" => office.retire_skill_tool(&run_id, &me, s("name")),
         "show" => office.show_tool(&run_id, args),
@@ -137,6 +139,27 @@ fn tools() -> Value {
             "name": "propose_company_page",
             "description": "Only in a tidy run that is asked to tidy the company page: put your tidied version of the whole page to the person you work for on a card. They see what changes and can use it with one tap. Never write the page yourself.",
             "inputSchema": obj(json!({ "text": { "type": "string", "description": "The whole company page as it should read, in markdown." } }), &["text"]),
+        }),
+    ];
+    // The wait tools are built apart too, for the same limit.
+    let wait_tools = [
+        json!({
+            "name": "wait_for",
+            "description": "Wait for something from outside the office: a reply to an email or message you sent someone not on the org chart, a store or directory review result, a listing going live, a publication. Colleagues see your wait at the start of their runs and bring it to you with arrived as soon as it turns up in their work: it comes back into this conversation if you set it in one that is still open, or else as a quiet run of yours. If nobody hands it over, it comes back on its date for you to chase it or drop it. It shows in my_checks; close it with check_done, or change it with check_later and its id. Not for cards, colleagues, pull requests or people on the org chart: those already wake you, and a pull request is wake_on_pr's.",
+            "inputSchema": obj(json!({
+                "waitingFor": { "type": "string", "description": "What you are waiting for, so a colleague would recognise it: who or where it comes from, what it is about, and where it would land, e.g. 'Reply from the supplier Northwind to our quote request of 3 March, to our support inbox'." },
+                "how": { "type": "string", "description": "How you will look for it yourself, what you will do when it comes, and what you will do if the date passes without it." },
+                "inDays": { "type": "number", "description": "Days from now until the day you will chase it or give up on it (0.25, six hours, to 180). Give this or at: there is no default." },
+                "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time you will chase it or give up on it, in the office's time zone, e.g. '2026-12-04 09:00'. At least six hours away and at most 180 days." }
+            }), &["waitingFor", "how"]),
+        }),
+        json!({
+            "name": "arrived",
+            "description": "Hand a colleague what they are waiting for, when it turns up in your work: the list of their waits, with ids, is at the top of your run. Call it whoever ends up dealing with it, you included. It brings the wait back to them at once with what you found; their wait's own wording stays as it is.",
+            "inputSchema": obj(json!({
+                "id": { "type": "string", "description": "The wait id from the list at the top of your run." },
+                "found": { "type": "string", "description": "What turned up, in one go: who it is from, its subject or title, when it came, its message id or link, and the gist." }
+            }), &["id", "found"]),
         }),
     ];
     let notify = obj(
@@ -291,7 +314,7 @@ fn tools() -> Value {
         },
         {
             "name": "check_later",
-            "description": "Set yourself a check: something you must find out or do later and cannot now (a change that needs a day to show up, a follow-up you promised). On its due date OmegaStar starts a quiet run of yours with what and how as its instruction, whether or not anything else runs; set in a conversation that is still open, it comes back into that conversation. Do what you can now: use it only for what must wait for time to pass, instead of writing 'I'll check' in a report or 'verify later' in a skill or notes file. One-off work at a set time is a check_later with at, never a recurring schedule that deletes itself. It runs once. One job per check, dated for when that job can be done. To reword a check, add a step or move its date, pass its id, never close and recreate it. Answers to your cards and colleagues' replies already wake you, so never set a check to see whether they came, and a pull request's merge or close is watched with wake_on_pr.",
+            "description": "Set yourself a check: something you must find out or do later and cannot now because time itself must pass (a measure some weeks after a change, work on a set day, a follow-up you promised). On its due date OmegaStar starts a quiet run of yours with what and how as its instruction, whether or not anything else runs; set in a conversation that is still open, it comes back into that conversation. Do what you can now: use it only for what must wait for time to pass, instead of writing 'I'll check' in a report or 'verify later' in a skill or notes file. For something from outside the office, such as a reply to an email or a store review, use wait_for: never guess a date for it. One-off work at a set time is a check_later with at, never a recurring schedule that deletes itself. It runs once. One job per check, dated for when that job can be done. To reword a check, add a step or move its date, pass its id, never close and recreate it. Answers to your cards and colleagues' replies already wake you, so never set a check to see whether they came, and a pull request's merge or close is watched with wake_on_pr.",
             "inputSchema": obj(json!({
                 "id": { "type": "string", "description": "Omit to set a new check; pass one of your open checks' ids (my_checks lists them) to change only the fields you pass." },
                 "what": { "type": "string", "description": "What you will find out, in one sentence. Required for a new check." },
@@ -302,7 +325,7 @@ fn tools() -> Value {
         },
         {
             "name": "my_checks",
-            "description": "Your open checks with what, how, due date and whether they are overdue.",
+            "description": "Your open checks with what, how, due date and whether they are overdue. A wait (from wait_for) has wait set, with arrived once a colleague handed it over; its due date is the day to chase or drop it.",
             "inputSchema": obj(json!({}), &[]),
         },
         {
@@ -443,7 +466,7 @@ fn tools() -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(tidy_tools);
+    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(tidy_tools));
     list
 }
 
@@ -479,6 +502,11 @@ mod tests {
         }
         assert!(description("check_later").contains("Do what you can now: use it only for what must wait for time to pass"));
         assert!(description("check_later").contains("To reword a check, add a step or move its date, pass its id, never close and recreate it."));
+        assert!(description("check_later").contains("cannot now because time itself must pass (a measure some weeks after a change, work on a set day,"));
+        assert!(description("check_later").contains("For something from outside the office, such as a reply to an email or a store review, use wait_for: never guess a date for it."));
+        assert!(description("wait_for").contains("Not for cards, colleagues, pull requests or people on the org chart: those already wake you"));
+        assert!(description("arrived").contains("Call it whoever ends up dealing with it, you included."));
+        assert!(description("my_checks").contains("A wait (from wait_for) has wait set, with arrived once a colleague handed it over"));
         for tool in ["check_later", "schedule"] {
             let d = description(tool);
             assert!(d.contains("Answers to your cards and colleagues' replies already wake you, so never set a"), "{d}");
