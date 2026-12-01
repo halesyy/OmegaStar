@@ -324,6 +324,11 @@ pub async fn card_file(office: O<'_>, run_id: String, card: usize, slot: Option<
     office.card_file_at(&run_id, card, slot.as_deref().unwrap_or("file"))
 }
 
+#[tauri::command]
+pub async fn save_card_file(office: O<'_>, run_id: String, card: usize, base: String, text: String) -> Result<()> {
+    office.save_card_file(&run_id, card, &base, &text)
+}
+
 /// A card's whole video or recording, as bytes, for the Linux webview: it cannot play from `omega-media`, so the
 /// player there is handed the file itself (`Office::card_media_whole`).
 #[tauri::command]

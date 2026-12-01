@@ -600,6 +600,12 @@ pub fn answer(card: &mut Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<(
     Ok(())
 }
 
+pub fn edited_text(card: &Card, answer: &CardAnswer, ceo: &str) -> Option<String> {
+    let goes_on = matches!(answer.how, AnswerHow::Tapped | AnswerHow::Typed) && !answer.text.is_empty();
+    let path = card.file.as_deref().filter(|_| card.edited && card.proposal.is_none() && goes_on)?;
+    Some(format!("{ceo} edited {path} before answering: read it again and use it exactly as it is now."))
+}
+
 /// What going ahead with a proposal, or No, tells the employee. No on loose ends tells nothing, so no run starts.
 fn proposal_text(p: &Proposal, yes: bool) -> String {
     match (p, yes) {

@@ -59,6 +59,8 @@ pub struct Card {
     /// without one.
     #[serde(default)]
     pub brief: Vec<BriefRow>,
+    #[serde(default)]
+    pub edited: bool,
 }
 
 /// One of a card's files to compare: a short label shown above it, and its full path.
@@ -109,6 +111,7 @@ impl Card {
             parked: false,
             proposal: None,
             brief: vec![],
+            edited: false,
         }
     }
 
@@ -381,7 +384,7 @@ mod tests {
             json!({
                 "message": "Boost it?", "why": null, "key": null, "file": null, "files": [], "link": null, "images": [],
                 "ask": { "type": "choices", "choices": ["Not now", "Try it"], "recommended": 0, "details": [] }, "answer": null,
-                "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": []
+                "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": [], "edited": false
             })
         );
         assert_eq!(serde_json::from_value::<Card>(v).unwrap(), card);
@@ -421,6 +424,7 @@ mod tests {
         // A card an older build saved loads with none of what came later.
         let old: Card = serde_json::from_value(json!({ "message": "Boost it?", "ask": { "type": "choices", "choices": ["Go"], "recommended": 0 }, "answer": null })).unwrap();
         assert_eq!((old.link, old.images.len(), old.back_at, old.times_back, old.parked, old.proposal, old.brief.len()), (None, 0, None, 0, false, None, 0));
+        assert!(!old.edited, "a card saved before Edit");
         assert!(old.files.is_empty());
         let CardAsk::Choices { details, .. } = old.ask else { panic!("choices") };
         assert!(details.is_empty(), "choices saved before details");

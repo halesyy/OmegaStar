@@ -770,10 +770,11 @@ impl Office {
     fn replace_older_cards(&self, newer: &Run) -> Result<()> {
         let replaced = {
             let db = self.db();
+            let ceo = super::ceo_of(&db)?;
             db.tx(|| {
                 let mut out = vec![];
                 for mut r in replace_older_cards_in(&db, newer, now())? {
-                    let said = super::inbox::take_held(&mut r);
+                    let said = super::inbox::take_held(&mut r, &ceo);
                     if said.is_some() {
                         db.save_run(&r)?;
                     }
