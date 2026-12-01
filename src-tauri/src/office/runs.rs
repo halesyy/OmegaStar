@@ -241,15 +241,22 @@ impl Office {
             let mut started = vec![];
             let mut dropped = vec![];
             for RunRecord { run: mut r, session } in db.records_in_state(RunState::Queued)? {
-                if let RunKind::ReplyCheck { request_id, .. } | RunKind::Nudge { request_id, .. } = &r.kind {
-                    if db.request(request_id)?.as_ref().and_then(watch::Facts::of).is_none() {
-                        r.state = RunState::Cancelled;
-                        r.ended_at = Some(now());
-                        r.error = Some("No longer needed: the request was answered or stopped.".into());
-                        db.save_run(&r)?;
-                        dropped.push(r);
-                        continue;
+                let gone = match &r.kind {
+                    RunKind::ReplyCheck { request_id, .. } | RunKind::Nudge { request_id, .. } => {
+                        db.request(request_id)?.as_ref().and_then(watch::Facts::of).is_none().then_some("the request was answered or stopped")
                     }
+                    RunKind::WaitLook { check_id } => {
+                        (!db.check(check_id)?.is_some_and(|c| looks::lookable(&c, at))).then_some("the wait turned up, closed or reached its date")
+                    }
+                    _ => None,
+                };
+                if let Some(why) = gone {
+                    r.state = RunState::Cancelled;
+                    r.ended_at = Some(now());
+                    r.error = Some(format!("No longer needed: {why}."));
+                    db.save_run(&r)?;
+                    dropped.push(r);
+                    continue;
                 }
                 // Not due yet: a paused hand-off, an answer queued again, or reports held for a manager.
                 if r.not_before.is_some_and(|t| t > at) {
@@ -618,12 +625,18 @@ impl Office {
         if let Err(e) = self.capture_deliveries(&run.id, false) {
             log!("finding sends in run {} failed: {e}", run.id);
         }
-        if let RunKind::ReplyCheck { request_id, .. } = &run.kind {
-            if !verdict && run.state != RunState::Cancelled {
+        match &run.kind {
+            RunKind::ReplyCheck { request_id, .. } if !verdict && run.state != RunState::Cancelled => {
                 if let Err(e) = self.check_missed(request_id, run.error.clone().unwrap_or_else(|| "The check ended without a result".into())) {
                     log!("recording a missed check failed: {e}");
                 }
             }
+            RunKind::WaitLook { check_id } if !verdict && run.state != RunState::Cancelled => {
+                if let Err(e) = self.look_missed(check_id) {
+                    log!("recording a missed look failed: {e}");
+                }
+            }
+            _ => {}
         }
         let saved = {
             let db = self.db();
@@ -2416,6 +2429,55 @@ mod tests {
         assert_eq!(office.run(&run.id).unwrap().state, RunState::Queued, "it goes back to the queue");
         let held = office.usage_limits().held_until.map(|t| (t - now()).num_seconds());
         assert!(held.is_some_and(|s| (12 * 60..=12 * 60 + 30).contains(&s)), "held {held:?} seconds, not the 12m30s the result states");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_that_ends_without_saying_what_it_found_backs_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_path("missed-look");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        let set: Ts = "2027-03-01T09:00:00Z".parse().unwrap();
+        let wait = Check {
+            id: "w1".into(),
+            employee_id: ada.id.clone(),
+            what: "Reply from the supplier Northwind to our quote request, to the support inbox".into(),
+            how: "Search the support inbox for Northwind".into(),
+            due_at: set + chrono::Duration::days(14),
+            state: CheckState::Open,
+            created_at: set,
+            run_id: None,
+            closed_at: None,
+            result: None,
+            pr: None,
+            wait: Some(Wait::default()),
+        };
+        office.db().save_check(&wait).unwrap();
+        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Could not open the support inbox." });
+        let claude = dir.join("claude");
+        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n")).unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), time_zone: Some("UTC".into()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+        let hold = |on: bool| lock(&office.0.usage).held_until = on.then(|| now() + chrono::Duration::hours(1));
+        let looks = || office.db().active_runs_of(&ada.id).unwrap().iter().filter(|r| matches!(r.kind, RunKind::WaitLook { .. })).count();
+
+        hold(true);
+        office.watch_tick(set + chrono::Duration::hours(1)).await.unwrap();
+        hold(false);
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(started.iter().map(|r| &r.kind).collect::<Vec<_>>(), vec![&RunKind::WaitLook { check_id: wait.id.clone() }]);
+        office.clone().execute(started[0].clone()).await;
+        assert_eq!(office.run(&started[0].id).unwrap().state, RunState::Succeeded);
+
+        hold(true);
+        office.watch_tick(set + chrono::Duration::hours(2)).await.unwrap();
+        assert_eq!(looks(), 0, "not an hour on, as after a look that found nothing yet");
+        office.watch_tick(set + chrono::Duration::hours(3)).await.unwrap();
+        assert_eq!(looks(), 1, "twice as long");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

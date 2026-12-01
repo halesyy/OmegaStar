@@ -256,9 +256,9 @@ has to start that work, hand it back with what they need to start it instead of 
         }
     }
 
-    /// One pass of the reply monitor at `at`. What each watched request needs is decided under the
-    /// lock; Teams reads and judging happen without it. Employees with a running run are left alone,
-    /// so the Office never races their own run on a reply.
+    /// One pass of the reply monitor at `at`, which also starts the looks for open waits (`queue_looks`). What each
+    /// watched request needs is decided under the lock; Teams reads and judging happen without it. Employees with a
+    /// running run are left alone, so the Office never races their own run on a reply.
     pub async fn watch_tick(&self, at: Ts) -> Result<()> {
         let Ok(_watching) = self.0.watching.try_lock() else { return Ok(()) };
         let settings = self.settings()?;
@@ -310,6 +310,9 @@ has to start that work, hand it back with what they need to start it instead of 
                         }
                     }
                 }
+            }
+            if model_may_run {
+                runs.extend(Self::queue_looks(&db, &busy, &s, &tz, at)?);
             }
         }
         self.publish(&changed, &runs, &notices);

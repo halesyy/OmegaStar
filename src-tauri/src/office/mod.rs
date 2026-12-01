@@ -7,6 +7,7 @@ mod guarded;
 mod fixtures;
 mod handoffs;
 mod inbox;
+mod looks;
 mod media;
 mod members;
 mod phone;

@@ -74,6 +74,20 @@ impl Store {
             .next())
     }
 
+    /// Whether a look OmegaStar started for the wait `check_id` is queued or running.
+    pub fn looking_for(&self, check_id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM runs WHERE state IN ('queued', 'running') AND json_valid(data) AND json_extract(data, '$.kind.type') = 'waitLook'
+                   AND json_extract(data, '$.kind.checkId') = ? LIMIT 1",
+                [check_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// Whether a run of `kind` about a request was ever made, in any state.
     pub fn has_run_for(&self, request_id: &str, kind: RequestRun) -> Result<bool> {
         Ok(self

@@ -61,6 +61,7 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
 async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<Value, AppError> {
     let (run_id, me) = office.caller(token).ok_or_else(|| AppError::invalid("this run has ended; its office tools are closed"))?;
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    office.refuse_in_look(&run_id, name)?;
     match name {
         "team" => office.team(&me),
         "delegate" => office.delegate(&run_id, &me, s("to"), s("task")),
@@ -104,6 +105,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "wake_on_pr" => office.wake_on_pr_tool(&crate::gh::Cli, &run_id, &me, s("url")).await,
         "wait_for" => office.wait_for_tool(&run_id, &me, args),
         "arrived" => office.arrived_tool(&me, s("id"), s("found")),
+        "look_result" => office.look_result_tool(&run_id, args),
         "move_skill" => office.move_skill_tool(&me, s("from"), s("to")),
         "retire_skill" => office.retire_skill_tool(&run_id, &me, s("name")),
         "show" => office.show_tool(&run_id, args),
@@ -161,6 +163,14 @@ fn tools() -> Value {
                 "id": { "type": "string", "description": "The wait id from the list at the top of your run." },
                 "found": { "type": "string", "description": "What turned up, in one go: who it is from, its subject or title, when it came, its message id or link, and the gist." }
             }), &["id", "found"]),
+        }),
+        json!({
+            "name": "look_result",
+            "description": "Only in a look that OmegaStar started for one of your waits: record what you found, once. found: it has turned up, and the wait comes back to you at once with what you found. notYet: it is not there yet.",
+            "inputSchema": obj(json!({
+                "verdict": { "type": "string", "enum": ["found", "notYet"] },
+                "found": { "type": "string", "description": "With found: who it is from, its subject or title, when it came, its message id or link, and the gist." }
+            }), &["verdict"]),
         }),
     ];
     let notify = obj(
@@ -326,7 +336,7 @@ fn tools() -> Value {
         },
         {
             "name": "my_checks",
-            "description": "Your open checks with what, how, due date and whether they are overdue. A wait (from wait_for) has wait set, with arrived once a colleague handed it over; its due date is the day to chase or drop it.",
+            "description": "Your open checks with what, how, due date and whether they are overdue. A wait (from wait_for) has wait set, with arrived once a colleague handed it over or OmegaStar's look found it; its due date is the day to chase or drop it.",
             "inputSchema": obj(json!({}), &[]),
         },
         {
@@ -508,6 +518,7 @@ mod tests {
         assert!(description("wait_for").contains("Not for cards, colleagues, pull requests or people on the org chart: those already wake you"));
         assert!(description("arrived").contains("Call it whoever ends up dealing with it, you included."));
         assert!(description("wait_for").contains("unless you pass look false, OmegaStar also looks for it now and then in working hours, in a short run of yours that only looks where how says."));
+        assert!(description("look_result").starts_with("Only in a look that OmegaStar started for one of your waits"));
         assert!(description("my_checks").contains("A wait (from wait_for) has wait set, with arrived once a colleague handed it over"));
         for tool in ["check_later", "schedule"] {
             let d = description(tool);
