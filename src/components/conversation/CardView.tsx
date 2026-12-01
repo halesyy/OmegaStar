@@ -7,6 +7,7 @@ import { firstName, MOD } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { textFile } from "../../lib/reader";
 import { isLive, isOpen } from "../../lib/threads";
+import { Diff } from "../Diff";
 import { Icon } from "../Icon";
 import { ID_PATTERN, Markdown } from "../Markdown";
 import { CardImages } from "./CardImages";
@@ -306,13 +307,23 @@ export function ChoiceRows<K extends number | "no">({ label, options, pick, onPi
   );
 }
 
-/** The line a company-page proposal adds, and the heading it goes under: what Add it does. */
+/** The line a company-page proposal adds, and the heading it goes under: what Add it does. A line that replaces
+ *  bullets already on the page shows as the change, those bullets out and the line in. */
 export function CardProposal({ proposal }: { proposal: Proposal | null }) {
   if (proposal?.type !== "companyLine") return null;
   return (
     <div className="card-proposal">
-      <p className="card-proposal-head">Adds to the company page under <b>{proposal.section}</b>:</p>
-      <div className="card-proposal-line"><Markdown text={proposal.line} /></div>
+      {proposal.replaces.length ? (
+        <>
+          <p className="card-proposal-head">Updates the company page under <b>{proposal.section}</b>:</p>
+          <Diff before={proposal.replaces.join("\n")} after={proposal.line} numbered={false} />
+        </>
+      ) : (
+        <>
+          <p className="card-proposal-head">Adds to the company page under <b>{proposal.section}</b>:</p>
+          <div className="card-proposal-line"><Markdown text={proposal.line} /></div>
+        </>
+      )}
     </div>
   );
 }
@@ -320,7 +331,6 @@ export function CardProposal({ proposal }: { proposal: Proposal | null }) {
 /** What a proposal's file holds, as its label: the version it proposes. */
 function proposedVersion(p: Proposal | null, name: string): string | undefined {
   if (p?.type === "owns") return `Proposed version of what ${name} owns`;
-  if (p?.type === "companyPage") return "Proposed version of the company page";
   return p?.type === "profile" ? `Proposed update to ${name}'s profile` : undefined;
 }
 
@@ -395,6 +405,7 @@ export function CardText({ name, hint, text, setText, sending, onText, onAsk, au
 export function CardWork({ card, runId, index, name }: { card: Card; runId: string; index: number; name: string }) {
   if (card.files.length) return <div className="cv-work"><CardFiles runId={runId} index={index} files={card.files} /></div>;
   if (!card.file) return null;
+  if (card.proposal?.type === "companyPage") return <div className="cv-work"><CardPageDiff runId={runId} index={index} path={card.file} /></div>;
   return <div className="cv-work"><Attachment runId={runId} index={index} slot="file" path={card.file} label={proposedVersion(card.proposal, name)} /></div>;
 }
 
@@ -439,12 +450,7 @@ export function CardFile({ runId, index, path, label, slot = "file", unless }: {
   if (unless !== undefined && !file.error && (file.data === undefined || file.data.trim() === unless.trim())) return null;
   return (
     <div className="card-file">
-      <div className="card-file-head">
-        <Icon name="file" size={13} />
-        <span className={label ? "card-file-label" : "card-file-name"} title={path}>{label ?? path.split("/").pop()}</span>
-        <span className="grow" />
-        <button className="btn btn-ghost btn-sm" title="Open in its app" onClick={() => void openInApp(path)}><Icon name="external" size={12} /> Open</button>
-      </div>
+      <FileHead path={path} label={label} />
       {file.error ? <p className="card-file-note">{file.error}</p> : file.data === undefined ? null : (
         <>
           <div ref={body} className={`card-file-body ${all ? "" : "card-file-clip"} ${long && !all ? "card-file-fade" : ""}`}>
@@ -453,6 +459,35 @@ export function CardFile({ runId, index, path, label, slot = "file", unless }: {
           {long ? <button className="btn btn-ghost btn-sm card-file-more" onClick={() => setAll(!all)}>{all ? "Show less" : "Show all"}</button> : null}
         </>
       )}
+    </div>
+  );
+}
+
+/** A card file's head: what it is (its label, else its name) and Open, which opens the whole file in its app. */
+function FileHead({ path, label }: { path: string; label?: string }) {
+  return (
+    <div className="card-file-head">
+      <Icon name="file" size={13} />
+      <span className={label ? "card-file-label" : "card-file-name"} title={path}>{label ?? path.split("/").pop()}</span>
+      <span className="grow" />
+      <button className="btn btn-ghost btn-sm" title="Open in its app" onClick={() => void openInApp(path)}><Icon name="external" size={12} /> Open</button>
+    </div>
+  );
+}
+
+/** A proposed company page (the card's file at `path`) as what it changes on the page as it is now, so you read the
+ *  difference, not the whole page. Open still opens the whole version. Once the two read the same (you used it), or
+ *  either can't be read, the version itself shows, as any card file does. */
+function CardPageDiff({ runId, index, path }: { runId: string; index: number; path: string }) {
+  const file = useQuery(() => call("card_file", { runId, card: index, slot: "file" }), [runId, index, path], ["run:updated"]);
+  const page = useQuery(() => call("company_page"), [], ["run:updated"]);
+  if (file.error || page.error || (file.data !== undefined && file.data === page.data?.text)) {
+    return <CardFile runId={runId} index={index} path={path} label="Proposed version of the company page" />;
+  }
+  return (
+    <div className="card-file">
+      <FileHead path={path} label="Changes to the company page" />
+      {file.data === undefined || page.data === undefined ? null : <Diff before={page.data.text} after={file.data} />}
     </div>
   );
 }
