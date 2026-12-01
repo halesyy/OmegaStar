@@ -259,26 +259,7 @@ impl Office {
             return Err(AppError::invalid("what and how are both required: what you will find out, and where or how you will look"));
         }
         let at = now();
-        let wanted = match (args.get("inDays").and_then(|v| v.as_f64()), text("at")) {
-            (Some(_), exact) if !exact.is_empty() => return Err(AppError::invalid("give inDays or at, not both")),
-            (days, exact) if days.is_none() && !exact.is_empty() => {
-                let due = exact_time(&exact, &self.settings()?.zone())?;
-                if due <= at {
-                    return Err(AppError::invalid(format!("{exact} has already passed in the office's time zone")));
-                }
-                if due > at + chrono::Duration::days(180) {
-                    return Err(AppError::invalid("at must be within 180 days"));
-                }
-                due
-            }
-            (days, _) => {
-                let days = days.unwrap_or(7.0);
-                if !(0.0..=180.0).contains(&days) {
-                    return Err(AppError::invalid("inDays must be between 0 and 180"));
-                }
-                at + chrono::Duration::minutes((days * 24.0 * 60.0) as i64)
-            }
-        };
+        let wanted = due_from(args, at, &self.settings()?.zone())?.unwrap_or(at + chrono::Duration::days(7));
         let soonest = at + chrono::Duration::hours(MIN_CHECK_HOURS);
         let raised = wanted < soonest;
         let (c, moved) = {
@@ -499,6 +480,28 @@ fn pr_ended(pr: &PrLink, end: &PrEnd, tz: &chrono_tz::Tz) -> String {
         PrState::Merged => "merged",
     };
     format!("Pull request {} was {how} on {}.", pr.name(), end.at.with_timezone(tz).format("%A %-d %B at %-I:%M %P"))
+}
+
+/// The due date `args` asks for, counted from `from`: `inDays` days on (0 to 180), or the exact time `at` names in the
+/// office's zone `tz` (still ahead, and within 180 days), never both. `None` when it gives neither. Pure.
+pub(super) fn due_from(args: &Value, from: Ts, tz: &chrono_tz::Tz) -> Result<Option<Ts>> {
+    let exact = args.get("at").and_then(|v| v.as_str()).unwrap_or("").trim();
+    match (args.get("inDays").and_then(|v| v.as_f64()), exact) {
+        (None, "") => Ok(None),
+        (Some(days), "") if !(0.0..=180.0).contains(&days) => Err(AppError::invalid("inDays must be between 0 and 180")),
+        (Some(days), "") => Ok(Some(from + chrono::Duration::minutes((days * 24.0 * 60.0) as i64))),
+        (Some(_), _) => Err(AppError::invalid("give inDays or at, not both")),
+        (None, exact) => {
+            let due = exact_time(exact, tz)?;
+            if due <= from {
+                return Err(AppError::invalid(format!("{exact} has already passed in the office's time zone")));
+            }
+            if due > from + chrono::Duration::days(180) {
+                return Err(AppError::invalid("at must be within 180 days"));
+            }
+            Ok(Some(due))
+        }
+    }
 }
 
 /// The instant `text` names: a date and time like `2026-12-04 09:00` read in the office's zone `tz` (a `T` between
