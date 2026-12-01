@@ -239,11 +239,12 @@ fn tools() -> Value {
         },
         {
             "name": "propose_company_line",
-            "description": "Propose one line for the company page, which every employee reads at the start of every run: something true for everyone, such as a tool or account you all use, how the person you work for likes to work, or a decision they made. It goes to them on a card, from any run, and when they tap Add it, OmegaStar adds it as a bullet under that section. Use it whenever they teach you something like that, instead of changing the page yourself.",
+            "description": "Propose one line for the company page, which every employee reads at the start of every run: something true for everyone, such as a tool or account you all use, how the person you work for likes to work, or a decision they made. The page says how things are now, one line per subject. When the page already has a line on your subject, pass it in replaces: your line takes its place, so the page never holds an old and a new version side by side. It goes to them on a card, from any run, and when they tap it, OmegaStar puts it on the page under that section. Use it whenever they teach you something like that, instead of changing the page yourself.",
             "inputSchema": obj(json!({
                 "section": { "type": "string", "description": "The page's heading it goes under, e.g. 'Who to ask' or 'How things work here'. A heading the page lacks is added." },
                 "line": { "type": "string", "description": "One fact, at most 300 characters, e.g. 'Refunds over 100 go to Bo.'" },
-                "why": { "type": "string", "description": "One line, at most 140 characters: why everyone should know it." }
+                "why": { "type": "string", "description": "One line, at most 140 characters: why everyone should know it." },
+                "replaces": { "type": "array", "items": { "type": "string" }, "description": "Optional. Lines on the page now that your line replaces, each copied word for word. List several to merge lines that say the same thing." }
             }), &["section", "line", "why"]),
         },
         {

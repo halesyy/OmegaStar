@@ -2031,24 +2031,29 @@ mod tests {
     async fn going_ahead_with_a_company_line_adds_it_to_the_page() {
         let dir = temp_dir("company-line");
         let e = employee_named("Cy");
-        let proposed = |line: &str| {
+        let proposed = |line: &str, replaces: &[String], page: &str| {
             let mut r = Run::new(&e.id, RunKind::Manual, "go".into(), now());
             r.state = RunState::Succeeded;
             r.ended_at = Some(now());
-            let card = cards::company_line_card("Right now", line, "Everyone books rooms.").unwrap();
+            let card = cards::company_line_card("How things work here", line, "Everyone books rooms.", replaces, page).unwrap();
             r.needs_you = vec![card.message.clone()];
             r.cards = vec![card];
             r
         };
-        let (yes, no) = (proposed("The big room is closed until May."), proposed("The kitchen is open late."));
-        let office = held_office(&dir, &e, &[&yes, &no]).await;
+        let (yes, no) = (proposed("The big room is closed until May.", &[], ""), proposed("The kitchen is open late.", &[], ""));
+        let reopened = proposed("The big room is open again.", &["The big room is closed until May.".into()], "- The big room is closed until May.\n");
+        let office = held_office(&dir, &e, &[&yes, &no, &reopened]).await;
         let told = office.answer_card(&yes.id, 0, CardReply::Choice { index: 0 }).unwrap();
-        assert!(told[0].prompt.ends_with("Your card: \"Add to the company page?\"\nAdded to the company page under Right now."), "{}", told[0].prompt);
+        assert!(told[0].prompt.ends_with("Your card: \"Add to the company page?\"\nAdded to the company page under How things work here."), "{}", told[0].prompt);
         let page = office.company_page().unwrap().text;
-        assert!(page.contains("## Right now\n\nDated lines, newest first.\n\n- The big room is closed until May.\n"), "{page}");
+        assert!(page.contains("## How things work here\n\n- The big room is closed until May.\n"), "{page}");
         let told = office.answer_card(&no.id, 0, CardReply::Reject).unwrap();
         assert!(told[0].prompt.ends_with("\nNot added."), "{}", told[0].prompt);
         assert!(!office.company_page().unwrap().text.contains("kitchen"));
+        let told = office.answer_card(&reopened.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert!(told[0].prompt.ends_with("Your card: \"Update the company page?\"\nUpdated the company page under How things work here."), "{}", told[0].prompt);
+        let page = office.company_page().unwrap().text;
+        assert!(page.contains("## How things work here\n\n- The big room is open again.\n") && !page.contains("closed until May"), "{page}");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

@@ -57,6 +57,8 @@ const BRIEF_LABEL_CHARS: usize = 24;
 const BRIEF_TEXT_CHARS: usize = 400;
 /// The question a line for the company page is put to you with.
 pub const ADD_LINE: &str = "Add to the company page?";
+/// The question a line that replaces lines already on the company page is put to you with.
+pub const UPDATE_LINE: &str = "Update the company page?";
 
 /// What a card's file is, by its extension: text it shows as it is, or a video or recording it plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,12 +453,20 @@ pub fn profile_change(args: &Value) -> Result<ProfileChange> {
     Ok(change)
 }
 
-/// The card `propose_company_line` raises: `line` as a bullet under the company page's `section`, with `why` under the
-/// question. Keyed by the section and the line, so the same line proposed again, by anyone, is the same card.
-pub fn company_line_card(section: &str, line: &str, why: &str) -> Result<Card> {
+/// The text of a company page bullet, trimmed and without its `- ` or `* `; None for a line that is no bullet.
+pub fn page_bullet(line: &str) -> Option<&str> {
+    let t = line.trim();
+    t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).map(str::trim)
+}
+
+/// The card `propose_company_line` raises: `line` as a bullet under the company page's `section`, in place of the
+/// bullets of `page` it `replaces`, with `why` under the question. Each replaced line must be a bullet on `page` now.
+/// With nothing to replace, a line the page already says nearly word for word is refused, so a change rewrites the
+/// line it changes instead of adding a second one. Keyed by the section and the line, so the same line proposed
+/// again, by anyone, is the same card.
+pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[String], page: &str) -> Result<Card> {
     let section = one_line(section.trim().trim_start_matches('#'));
-    let line = line.trim();
-    let line = one_line(line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line));
+    let line = one_line(page_bullet(line).unwrap_or(line.trim()));
     let why = one_line(why);
     if section.is_empty() || section.chars().count() > SECTION_CHARS {
         return Err(AppError::invalid(format!("section is the page's heading the line goes under, e.g. 'Who to ask', at most {SECTION_CHARS} characters.")));
@@ -467,10 +477,31 @@ pub fn company_line_card(section: &str, line: &str, why: &str) -> Result<Card> {
     if why.is_empty() || why.chars().count() > WHY_CHARS {
         return Err(AppError::invalid(format!("why is one line of at most {WHY_CHARS} characters: why everyone should know it.")));
     }
+    let bullets: Vec<&str> = page.lines().filter_map(page_bullet).collect();
+    let mut replaced: Vec<String> = vec![];
+    for r in replaces {
+        let r = one_line(page_bullet(r).unwrap_or(r.trim()));
+        // Spacing is not wording: the bullet is found by its words, and kept as the page has it so it can be removed.
+        let Some(on_page) = bullets.iter().find(|b| one_line(b) == r).map(|b| b.to_string()) else {
+            return Err(AppError::invalid(format!("replaces lists lines on the company page word for word, and this one is not on it: \"{}\". Copy each line as the page has it now.", clip(&r, 200))));
+        };
+        if !replaced.contains(&on_page) {
+            replaced.push(on_page);
+        }
+    }
+    if replaced.is_empty() {
+        if let Some(said) = bullets.iter().find(|b| crate::tidy::near_duplicate(&line, b)) {
+            return Err(AppError::invalid(format!(
+                "The company page already has a line on this: \"{}\". If yours changes it, pass that line in replaces so yours takes its place. If it says the same, do not propose it.",
+                clip(said, 300)
+            )));
+        }
+    }
     let slug = section.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
     let key = format!("company:{slug}:{}", short_hash(&line));
-    let mut card = Card::new(ADD_LINE, Some(why), Some(key), CardAsk::Choices { choices: vec!["Add it".into()], recommended: 0, details: vec![] });
-    card.proposal = Some(Proposal::CompanyLine { section, line });
+    let (message, choice) = if replaced.is_empty() { (ADD_LINE, "Add it") } else { (UPDATE_LINE, "Update it") };
+    let mut card = Card::new(message, Some(why), Some(key), CardAsk::Choices { choices: vec![choice.into()], recommended: 0, details: vec![] });
+    card.proposal = Some(Proposal::CompanyLine { section, line, replaces: replaced });
     Ok(card)
 }
 
@@ -580,7 +611,9 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
             format!("{which} Finish only their work. First check what is already done (sent, merged, paid, posted or saved), and never do any of it twice.")
         }
         (Proposal::Resume { .. }, false) => String::new(),
+        (Proposal::CompanyLine { section, replaces, .. }, true) if !replaces.is_empty() => format!("Updated the company page under {section}."),
         (Proposal::CompanyLine { section, .. }, true) => format!("Added to the company page under {section}."),
+        (Proposal::CompanyLine { replaces, .. }, false) if !replaces.is_empty() => "Not updated.".into(),
         (Proposal::CompanyLine { .. }, false) => "Not added.".into(),
         (Proposal::Owns, true) => "Used: your update to what you own is in what-you-own.md now.".into(),
         (Proposal::CompanyPage, true) => "Used: your change to the company page is on it now.".into(),
@@ -1066,24 +1099,49 @@ mod tests {
 
     #[test]
     fn a_company_line_is_one_fact_keyed_by_its_section_and_text() {
-        let c = company_line_card(" ## Who to ask ", "- Bo signs off refunds over 100.", "Three of us asked this week.").unwrap();
+        let c = company_line_card(" ## Who to ask ", "- Bo signs off refunds over 100.", "Three of us asked this week.", &[], "").unwrap();
         assert_eq!(c.message, ADD_LINE);
         assert_eq!(c.why.as_deref(), Some("Three of us asked this week."));
         assert_eq!(c.ask, CardAsk::Choices { choices: vec!["Add it".into()], recommended: 0, details: vec![] });
-        assert_eq!(c.proposal, Some(Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds over 100.".into() }));
+        assert_eq!(c.proposal, Some(Proposal::CompanyLine { section: "Who to ask".into(), line: "Bo signs off refunds over 100.".into(), replaces: vec![] }));
         let key = c.key.clone().unwrap();
         assert!(key.starts_with("company:who-to-ask:") && key.len() == "company:who-to-ask:".len() + 8, "{key}");
-        assert_eq!(company_line_card("Who to ask", "Bo signs off refunds over 100.", "Again.").unwrap().key, Some(key.clone()), "the same line is the same card");
-        assert_ne!(company_line_card("Who to ask", "Cy signs off refunds.", "Again.").unwrap().key, Some(key));
-        assert!(company_line_card(" ", "A fact.", "Why.").unwrap_err().message.starts_with("section is the page's heading"));
-        assert!(company_line_card("Tools", &"y".repeat(301), "Why.").unwrap_err().message.starts_with("line is one fact for everyone"));
-        assert!(company_line_card("Tools", "We use Acme Mail.", "").unwrap_err().message.starts_with("why is one line"));
+        assert_eq!(company_line_card("Who to ask", "Bo signs off refunds over 100.", "Again.", &[], "").unwrap().key, Some(key.clone()), "the same line is the same card");
+        assert_ne!(company_line_card("Who to ask", "Cy signs off refunds.", "Again.", &[], "").unwrap().key, Some(key));
+        assert!(company_line_card(" ", "A fact.", "Why.", &[], "").unwrap_err().message.starts_with("section is the page's heading"));
+        assert!(company_line_card("Tools", &"y".repeat(301), "Why.", &[], "").unwrap_err().message.starts_with("line is one fact for everyone"));
+        assert!(company_line_card("Tools", "We use Acme Mail.", "", &[], "").unwrap_err().message.starts_with("why is one line"));
 
         let mut c = c;
         answer(&mut c, &CardReply::Choice { index: 0 }, "Pat", Utc::now()).unwrap();
         assert_eq!(c.answer.map(|a| a.text), Some("Added to the company page under Who to ask.".into()));
-        let mut no = company_line_card("Tools", "We use Acme Mail.", "Asked twice.").unwrap();
+        let mut no = company_line_card("Tools", "We use Acme Mail.", "Asked twice.", &[], "").unwrap();
         answer(&mut no, &CardReply::Reject, "Pat", Utc::now()).unwrap();
         assert_eq!(no.answer.map(|a| a.text), Some("Not added.".into()));
+    }
+
+    #[test]
+    fn a_company_line_that_changes_one_on_the_page_replaces_it() {
+        let page = "# Company page\n\n## Who to ask\n\n- Refunds over 100 go to Bo for sign off (Ada, 5 Nov 2026)\n- Invoices: Kofi.\n";
+        let refused = company_line_card("Who to ask", "Refunds over 100 go to Maren for sign off", "Bo moved teams.", &[], page).unwrap_err().message;
+        assert!(refused.contains("\"Refunds over 100 go to Bo for sign off (Ada, 5 Nov 2026)\"") && refused.contains("pass that line in replaces"), "{refused}");
+        assert!(company_line_card("Who to ask", "Payroll questions go to Kofi on Mondays", "Asked twice.", &[], page).is_ok(), "a new subject is added");
+
+        let old = "- Refunds over 100 go to Bo for sign off (Ada, 5 Nov 2026)".to_string();
+        let mut c = company_line_card("Who to ask", "Refunds over 100 go to Maren for sign off", "Bo moved teams.", &[old.clone(), old], page).unwrap();
+        assert_eq!(c.message, UPDATE_LINE);
+        assert_eq!(c.ask, CardAsk::Choices { choices: vec!["Update it".into()], recommended: 0, details: vec![] });
+        let replaces = vec!["Refunds over 100 go to Bo for sign off (Ada, 5 Nov 2026)".to_string()];
+        assert_eq!(c.proposal, Some(Proposal::CompanyLine { section: "Who to ask".into(), line: "Refunds over 100 go to Maren for sign off".into(), replaces }), "once, without its dash");
+        answer(&mut c, &CardReply::Choice { index: 0 }, "Pat", Utc::now()).unwrap();
+        assert_eq!(c.answer.map(|a| a.text), Some("Updated the company page under Who to ask.".into()));
+
+        let gone = company_line_card("Who to ask", "Refunds go to Maren", "Bo moved teams.", &["Refunds go to Bo".into()], page).unwrap_err().message;
+        assert!(gone.contains("not on it: \"Refunds go to Bo\""), "{gone}");
+
+        let spaced = "## Who to ask\n\n- Refunds go to Bo.  Ask by Friday\n";
+        let c = company_line_card("Who to ask", "Refunds go to Maren", "Bo moved teams.", &["Refunds go to Bo. Ask by Friday".into()], spaced).unwrap();
+        let kept = Some(Proposal::CompanyLine { section: "Who to ask".into(), line: "Refunds go to Maren".into(), replaces: vec!["Refunds go to Bo.  Ask by Friday".into()] });
+        assert_eq!(c.proposal, kept, "found despite its spacing, and kept as the page has it");
     }
 }

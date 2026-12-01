@@ -171,7 +171,7 @@ fn mark_at(lower: &str) -> Option<usize> {
 
 /// The words of a line, without its "(taught 2026-09-20)" provenance: that is bookkeeping, and a rule
 /// folded into another line keeps its meaning without it.
-fn tokens(s: &str) -> BTreeSet<String> {
+pub(crate) fn tokens(s: &str) -> BTreeSet<String> {
     let lower = s.to_lowercase();
     let body = &lower[..mark_at(&lower).unwrap_or(lower.len())];
     body.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2).map(String::from).collect()
@@ -207,7 +207,57 @@ fn taught_lines(text: &str) -> Vec<(String, String)> {
 /// Most of a clause's words must sit in one line of the family for the clause to count as still there.
 const CLAUSE_MATCH_PERCENT: usize = 75;
 /// A line this much of whose words sit in one line of the family was reworded, not dropped.
-const NEAR_DUPLICATE_PERCENT: usize = 60;
+pub(crate) const NEAR_DUPLICATE_PERCENT: usize = 60;
+
+/// The line without a closing parenthetical that holds a date, such as "(Ada, 5 Nov 2026)": it says when,
+/// not what, so two lines taught on the same day do not look alike for it.
+fn without_dated_tail(line: &str) -> &str {
+    let t = line.trim_end();
+    match t.ends_with(')').then(|| t.rfind('(')).flatten() {
+        Some(open) if !dates(&t[open..]).is_empty() => t[..open].trim_end(),
+        _ => t,
+    }
+}
+
+/// Whether two lines say nearly the same thing: most of the shorter one's words sit in the other. Lines of
+/// fewer than three words say too little to compare.
+pub(crate) fn near_duplicate(a: &str, b: &str) -> bool {
+    let (a, b) = (tokens(without_dated_tail(a)), tokens(without_dated_tail(b)));
+    let shorter = a.len().min(b.len());
+    shorter >= 3 && a.intersection(&b).count() * 100 >= shorter * NEAR_DUPLICATE_PERCENT
+}
+
+/// The month a word names, in full or cut to three letters or more ("Nov", "Sept", "November").
+fn month(word: &str) -> Option<u32> {
+    const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    let w = word.to_lowercase();
+    MONTHS.iter().position(|m| w.len() >= 3 && m.starts_with(&w)).map(|i| i as u32 + 1)
+}
+
+/// Every date written in `s` as `2026-11-05` or `5 Nov 2026`, in order. Days that share a month and year,
+/// as in "4 and 5 Nov 2026", are each a date.
+pub(crate) fn dates(s: &str) -> Vec<chrono::NaiveDate> {
+    let words: Vec<&str> = s.split(|c: char| !(c.is_alphanumeric() || c == '-')).filter(|w| !w.is_empty()).collect();
+    let mut out = vec![];
+    for (i, w) in words.iter().enumerate() {
+        if let Ok(d) = chrono::NaiveDate::parse_from_str(w, "%Y-%m-%d") {
+            out.push(d);
+            continue;
+        }
+        let year = words.get(i + 1).filter(|y| y.len() == 4).and_then(|y| y.parse::<i32>().ok());
+        let (Some(month), Some(year)) = (month(w), year) else { continue };
+        let mut days = vec![];
+        for w in words[..i].iter().rev() {
+            match w.parse::<u32>() {
+                Ok(d) if w.len() <= 2 => days.push(d),
+                _ if w.eq_ignore_ascii_case("and") && !days.is_empty() => {}
+                _ => break,
+            }
+        }
+        out.extend(days.into_iter().rev().filter_map(|d| chrono::NaiveDate::from_ymd_opt(year, month, d)));
+    }
+    out
+}
 
 /// The words of every line of the family after a run, for asking whether a line from before is still there.
 struct Family {
@@ -376,6 +426,23 @@ mod tests {
         let back = fs::read_to_string(dir.join("ada/SKILL.md")).unwrap();
         assert!(back.contains("## Standing preferences\n\n- Route receipts to Bo (confirmed by Ada 2026-10-03)\n- Keep every reply to a customer under five sentences\n- Send the weekly supplier"), "{back}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dates_are_read_in_both_forms() {
+        let day = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        assert_eq!(dates("- Ship on Fridays (taught 2026-11-05)"), [day(2026, 11, 5)]);
+        assert_eq!(dates("- Ship on Fridays (Ada, 5 Nov 2026)"), [day(2026, 11, 5)]);
+        assert_eq!(dates("(Ada, 4 and 5 November 2026; Bo, 2026-12-01)"), [day(2026, 11, 4), day(2026, 11, 5), day(2026, 12, 1)]);
+        assert!(dates("- Ship 20 boxes in May to Fernbrook and 3 more after 2026 starts").is_empty());
+    }
+
+    #[test]
+    fn near_duplicates_ignore_when_they_were_said() {
+        let a = "- Opening hours: Monday to Friday, and Saturdays by booking only (Ada, 3 Oct 2026)";
+        assert!(near_duplicate(a, "- Opening hours: Monday to Saturday, no booking needed (Ada, 21 Oct 2026)"));
+        assert!(!near_duplicate("- Invoices go to Bo by Friday (Ada, 5 Nov 2026)", "- Refunds need a receipt first (Ada, 5 Nov 2026)"), "a shared date is not a shared subject");
+        assert!(!near_duplicate("- Bo", "- Bo"), "too few words to compare");
     }
 
     #[test]
