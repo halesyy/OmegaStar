@@ -13,7 +13,8 @@ type State = "needsYou" | "working" | "queued" | "snoozed" | "done" | "idle";
 export type Status = {
   state: State;
   /** It is a row of the Inbox: a report that reached you, or a conversation or replied thread the employee
-   *  answered, until you archive it. A snoozed row sits under Snoozed instead. */
+   *  answered or holding a card from an ended run you have not answered, until you archive it. A snoozed row sits under Snoozed
+   *  instead. */
   inbox: boolean;
   /** It moved since you last looked, or its snooze ended. */
   unread: boolean;
@@ -98,7 +99,7 @@ export function threadStatus(t: Thread, filed: boolean, { marks, since, now }: S
   const busy = threadBusy(t);
   const answered = !busy && lastSpeaker(t) === "them";
   const done = !!t.root.archivedAt;
-  const waiting = !done && (filed || answered);
+  const waiting = !done && (filed || answered || openCards(t).some((c) => !isLive(c.run)));
   const unread = waiting && answered && (ms(activityAt(t)) > seenFloor(mark, since) || woke(mark, now));
   const snoozed = !done && ms(mark.snoozedUntil) > now;
   const live = [t.root, ...t.replies].filter(isLive);

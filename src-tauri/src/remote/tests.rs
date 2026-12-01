@@ -3,6 +3,9 @@
 
 use super::fixture::Fixture;
 use super::*;
+use crate::fixtures::{saved_run, task};
+use crate::model::{Card, CardAsk, Run, RunKind, RunState};
+use crate::store::Store;
 use futures_util::stream::{SplitSink, SplitStream};
 use std::collections::HashMap;
 use tokio::net::TcpListener;
@@ -267,6 +270,31 @@ async fn a_conversation_is_in_the_phones_inbox_from_its_answer_until_you_reply_o
 
     f.office.reply_to_run(&f.answered, "And the cold room?", false, vec![]).unwrap();
     assert!(!listed(&f.answered), "your reply is with Ada");
+}
+
+#[tokio::test]
+async fn a_card_in_a_conversation_stays_in_the_phones_inbox_while_its_employee_works_on_a_later_turn() {
+    let f = Fixture::new("remote-card-busy").await;
+    let listed = |id: &str| f.office.inbox().unwrap().threads.iter().any(|t| t.root.id == id);
+    let db = Store::open(&f.dir.join("office.db")).unwrap();
+    let ada = db.employee(&f.ada).unwrap().unwrap();
+    let card = || Card::new("Book the big van?", None, None, CardAsk::Choices { choices: vec!["No".into(), "Yes".into()], recommended: 1, details: vec![] });
+    let mut busy = Run::new(&ada.id, task("Find a van"), "Find a van.".into(), chrono::Utc::now());
+    busy.state = RunState::Running;
+    busy.cards = vec![card()];
+    assert!(db.insert_run(&busy, &busy.id).unwrap());
+    assert!(!listed(&busy.id), "a card waits for its run to end");
+
+    let mut asks = Run::new(&ada.id, task("Book the van"), "Book the van.".into(), chrono::Utc::now() - chrono::Duration::minutes(5));
+    asks.state = RunState::Succeeded;
+    asks.ended_at = Some(asks.created_at);
+    asks.cards = vec![card()];
+    assert!(db.insert_run(&asks, &asks.id).unwrap());
+    assert!(listed(&asks.id), "Ada's card waits for you");
+
+    let check = RunKind::Reply { to_run_id: asks.id.clone(), label: "Book the van".into(), task: true, card: false };
+    saved_run(&db, &ada, check, "Your check is due.", RunState::Running, 0, Some(&asks.id));
+    assert!(listed(&asks.id), "the card still waits for you while Ada works on a later turn");
 }
 
 /// What the phone did, newest first, as Settings shows it.
