@@ -93,25 +93,33 @@ impl Office {
         } else {
             ("what-you-own.md", format!("owns:{}", e.slug), format!("Use {}'s update to what they own?", e.name), Proposal::Owns)
         };
-        let dir = self.employee_dir(&e.id).join("workspace").join("proposals");
-        fs::create_dir_all(&dir)?;
-        let path = dir.join(name);
-        own_skills::write_recorded(&path, own_skills::NOTES, Some(text))?;
         let why = match line_changes(before, Some(text)) {
             (a, r) if a.is_empty() && r.is_empty() => None,
             (a, r) if r.is_empty() => Some(format!("Adds \"{a}\"")),
             (a, r) if a.is_empty() => Some(format!("Removes \"{r}\"")),
             (a, r) => Some(format!("Adds \"{a}\", removes \"{r}\"")),
         };
-        let why = why.map(|w| claude::clip(&w, cards::WHY_CHARS));
-        let mut card = Card::new(&message, why, Some(key), CardAsk::Choices { choices: vec!["Use it".into()], recommended: 0, details: vec![] });
-        card.file = Some(fs::canonicalize(&path)?.to_string_lossy().into_owned());
-        card.proposal = Some(proposal);
+        let card = self.proposal_card(e, (name, text), key, &message, why, proposal)?;
         self.ask_card(&run.id, e, card, false)?;
         Ok(())
     }
 
-    /// Changes an employee's own title, description or objective as `change` says.
+    /// A card that puts `e`'s proposal to you, its `file` (name, text) saved in `workspace/proposals/` in their folder for
+    /// the card to show: Use it carries it out (`carry_out`).
+    pub(super) fn proposal_card(&self, e: &Employee, (name, text): (&str, &str), key: String, message: &str, why: Option<String>, proposal: Proposal) -> Result<Card> {
+        let dir = self.employee_dir(&e.id).join("workspace").join("proposals");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(name);
+        own_skills::write_recorded(&path, own_skills::NOTES, Some(text))?;
+        let why = why.map(|w| claude::clip(&w, cards::WHY_CHARS));
+        let mut card = Card::new(message, why, Some(key), CardAsk::Choices { choices: vec!["Use it".into()], recommended: 0, details: vec![] });
+        card.file = Some(fs::canonicalize(&path)?.to_string_lossy().into_owned());
+        card.proposal = Some(proposal);
+        Ok(card)
+    }
+
+    /// Changes an employee's own title, description or objective as `change` says. The caller tells the app
+    /// (`org_changed`) once it lets go of `db`.
     pub(super) fn change_profile(&self, db: &Store, employee_id: &str, change: &ProfileChange) -> Result<Employee> {
         let mut e = db.employee(employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
         change.apply(&mut e);
@@ -120,7 +128,6 @@ impl Office {
             org.employees.push(e.clone());
             Ok(())
         })?;
-        self.sink().org_changed();
         Ok(e)
     }
 
@@ -145,6 +152,11 @@ impl Office {
                 record(db, &self.employee_dir(&run.employee_id), &run.employee_id, own_skills::OWN, own_skills::OWN_FILE, Some(&saved()?))?;
             }
             Some(Proposal::Profile(change)) => {
+                // Only what the card shows you: not if the file was edited since, or the profile changed under it.
+                let e = db.employee(&run.employee_id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+                if saved()? != change.text(&e) {
+                    return Err(AppError::conflict(format!("{}'s profile or this update changed since the card went up, so nothing was changed. Answer No and ask them to propose it again.", e.name)));
+                }
                 self.change_profile(db, &run.employee_id, change)?;
             }
             // Its reply run, which `answer_card` starts with the rest of the answers, is all it does.

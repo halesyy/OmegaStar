@@ -402,36 +402,43 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         Ok(json!({ "notified": notified, "note": note }))
     }
 
-    /// Changes the caller's own title, description or objective (`cards::profile_change`): at once in a run you are in
-    /// (`ceo_present`), where you asked for it, and from any other run on a card that makes the change when you tap Use
-    /// it (`carry_out`). Its file shows each field now and proposed; a newer change takes the older one's place.
+    /// Changes the caller's own title, description or objective (`cards::profile_change`): at once in a run you are
+    /// watching (`ceo_watching`), where you asked for it, and from any other run on a card that makes the change when
+    /// you tap Use it (`carry_out`). One card holds every change still waiting, the newest word on each field winning;
+    /// a change made with you withdraws it.
     pub fn update_profile_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let change = cards::profile_change(args)?;
         let (run, ceo) = {
             let db = self.db();
             (db.run(caller_run)?.ok_or_else(|| AppError::not_found("run not found"))?.run, ceo_of(&db)?)
         };
-        if ceo_present(&run) {
-            let db = self.db();
-            self.change_profile(&db, &caller.id, &change)?;
-            let note = format!("Done: your profile reads this now, and your handbook shows it from your next run. Tell {ceo} what changed in your reply.");
+        let key = format!("profile:{}", caller.slug);
+        let pending = self.own_pending(caller, &key)?;
+        if ceo_watching(&run) {
+            self.change_profile(&self.db(), &caller.id, &change)?;
+            self.sink().org_changed();
+            let mut note = format!("Done: your profile reads this now, and your handbook shows it from your next run. Tell {ceo} what changed in your reply.");
+            if !pending.is_empty() {
+                self.withdraw(caller, &key, &format!("Replaced: {} changed their profile with you.", caller.name), None)?;
+                note.push_str(" Your open profile card is withdrawn, since this replaces it: if a change on it still holds, ask for it here.");
+            }
             return Ok(json!({ "updated": true, "note": note }));
         }
-        let fields = change.fields(caller);
-        let text = fields.iter().map(|(name, now, to)| format!("## {name}\n\nNow: {}\n\nProposed: {to}\n", if now.trim().is_empty() { "not set" } else { now.trim() })).collect::<Vec<_>>().join("\n");
-        let names = fields.iter().map(|(name, ..)| name.to_lowercase()).collect::<Vec<_>>().join(" and ");
-        let dir = self.employee_dir(&caller.id).join("workspace").join("proposals");
-        fs::create_dir_all(&dir)?;
-        let path = dir.join("profile.md");
-        own_skills::write_recorded(&path, own_skills::NOTES, Some(&text))?;
-        let key = format!("profile:{}", caller.slug);
-        let why = claude::clip(&format!("Changes their {names}."), cards::WHY_CHARS);
-        let mut card = Card::new(&format!("Use {}'s update to their profile?", caller.name), Some(why), Some(key.clone()), CardAsk::Choices { choices: vec!["Use it".into()], recommended: 0, details: vec![] });
-        card.file = Some(fs::canonicalize(&path)?.to_string_lossy().into_owned());
-        card.proposal = Some(Proposal::Profile(change));
-        let edit = !self.own_pending(caller, &key)?.is_empty();
-        let (_, notified) = self.ask_card(caller_run, caller, card, edit)?;
-        let note = format!("Recorded. {ceo} sees it on a card, and OmegaStar changes your profile when they tap Use it. Their answer comes back to you. Finish this run now; do not wait for it.");
+        let mut all = ProfileChange::default();
+        for c in &pending {
+            if let Some(Proposal::Profile(p)) = &c.proposal {
+                all.merge(p);
+            }
+        }
+        all.merge(&change);
+        let names = all.fields(caller).iter().map(|(name, ..)| name.to_lowercase()).collect::<Vec<_>>().join(" and ");
+        let text = all.text(caller);
+        let message = format!("Use {}'s update to their profile?", caller.name);
+        let card = self.proposal_card(caller, ("profile.md", &text), key.clone(), &message, Some(format!("Changes their {names}.")), Proposal::Profile(all))?;
+        let (_, notified) = self.ask_card(caller_run, caller, card, !pending.is_empty())?;
+        // This run's card now holds them all, so cards on other runs go.
+        self.withdraw(caller, &key, &format!("Replaced by {}'s newer update to their profile.", caller.name), Some(caller_run))?;
+        let note = format!("Recorded. {ceo} sees it on a card, with any change you proposed before that is still waiting, and OmegaStar changes your profile when they tap Use it. Their answer comes back to you. Finish this run now; do not wait for it.");
         Ok(json!({ "updated": false, "notified": notified, "note": note }))
     }
 
@@ -547,9 +554,21 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     /// settled without you, so they never come back. Rows left with nothing open leave your Inbox, news you have not
     /// seen aside.
     pub fn close_ask_tool(&self, caller: &Employee, key: &str, reason: &str) -> Result<Value> {
-        let topic = cards::ask_key(key)?;
+        let closed = self.withdraw(caller, &cards::ask_key(key)?, reason, None)?;
+        if closed == 0 {
+            let open: Vec<String> = self.db().open_cards(&caller.id)?.iter().flat_map(|r| r.cards.iter().filter(|c| c.pending()).filter_map(|c| c.key.clone())).collect();
+            let open: Vec<&str> = open.iter().map(|k| cards::key_label(k)).collect();
+            let list = if open.is_empty() { "none".to_string() } else { open.join(", ") };
+            return Err(AppError::invalid(format!("You have no open card about '{key}'. Your open cards: {list}.")));
+        }
+        Ok(json!({ "closed": closed }))
+    }
+
+    /// Withdraws the caller's cards about `topic` still waiting on you (`close_ask_tool`), but those on run `keep`.
+    /// Returns how many.
+    fn withdraw(&self, caller: &Employee, topic: &str, reason: &str, keep: Option<&str>) -> Result<usize> {
         let answer = CardAnswer { at: now(), how: AnswerHow::Withdrawn, text: claude::clip(&claude::one_line(reason), 300), held: false };
-        let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic.as_str());
+        let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic);
         let close = |c: &mut Card| {
             c.answer = Some(answer.clone());
             (c.back_at, c.parked) = (None, false);
@@ -557,9 +576,10 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         let mut closed = 0;
         let (runs, said) = {
             let db = self.db();
-            let mut runs: Vec<Run> = db.open_topic_runs(&topic)?.into_iter().filter(|r| r.employee_id == caller.id).collect();
+            let mine = |r: &Run| r.employee_id == caller.id && keep != Some(r.id.as_str());
+            let mut runs: Vec<Run> = db.open_topic_runs(topic)?.into_iter().filter(mine).collect();
             for r in db.parked_runs()? {
-                if r.employee_id == caller.id && r.cards.iter().any(about) && !runs.iter().any(|x| x.id == r.id) {
+                if mine(&r) && r.cards.iter().any(about) && !runs.iter().any(|x| x.id == r.id) {
                     runs.push(r);
                 }
             }
@@ -577,7 +597,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             })?;
             (runs, said)
         };
-        for a in lock(&self.0.active).values_mut().filter(|a| a.employee_id == caller.id) {
+        for (_, a) in lock(&self.0.active).iter_mut().filter(|(id, a)| a.employee_id == caller.id && keep != Some(id.as_str())) {
             for c in a.cards.iter_mut().filter(|c| about(c)) {
                 close(c);
                 closed += 1;
@@ -596,13 +616,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
                 }
             }
         }
-        if closed == 0 {
-            let open: Vec<String> = self.db().open_cards(&caller.id)?.iter().flat_map(|r| r.cards.iter().filter(|c| c.pending()).filter_map(|c| c.key.clone())).collect();
-            let open: Vec<&str> = open.iter().map(|k| cards::key_label(k)).collect();
-            let list = if open.is_empty() { "none".to_string() } else { open.join(", ") };
-            return Err(AppError::invalid(format!("You have no open card about '{key}'. Your open cards: {list}.")));
-        }
-        Ok(json!({ "closed": closed }))
+        Ok(closed)
     }
 
     /// Records the number the caller's weekly review measured, for your team's scoreboard. Only in a weekly review.
@@ -1073,6 +1087,51 @@ mod tests {
         assert_eq!((used.title.as_str(), used.description.as_str(), used.objective.as_str()), ("Member of technical staff", "Runs the test machines.", "Every PR verified."));
         assert!(replies[0].prompt.ends_with("Used: your profile reads your update now, and your handbook shows it from your next run."), "{}", replies[0].prompt);
         assert_eq!(told.0.lock().unwrap().len(), 1);
+        drop(office);
+    }
+
+    #[tokio::test]
+    async fn profile_changes_waiting_make_one_card_and_a_change_with_you_withdraws_it() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let one = saved_run(&o.db, &ada, standup("s1"), "Review your week.", RunState::Succeeded, 30, None);
+        let two = saved_run(&o.db, &ada, RunKind::Manual, "Watch the farming.", RunState::Succeeded, 20, None);
+        let tapped = RunKind::Reply { to_run_id: two.id.clone(), label: "Manual run".into(), task: false, card: true };
+        let tap = saved_run(&o.db, &ada, tapped, "Not used.", RunState::Succeeded, 10, None);
+        let chat = saved_run(&o.db, &ada, RunKind::Chat, "Your objective is this now.", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        let profile = || office.db().employee(&ada.id).unwrap().unwrap();
+        let waiting = |id: &str| saved(&o.db, id).cards.into_iter().filter(|c| c.waiting()).collect::<Vec<_>>();
+
+        office.update_profile_tool(&one.id, &ada, &json!({ "objective": "O1" })).unwrap();
+        office.update_profile_tool(&two.id, &ada, &json!({ "title": "T2" })).unwrap();
+        let v = office.update_profile_tool(&two.id, &ada, &json!({ "description": "D2", "objective": "O2" })).unwrap();
+        assert_eq!(v["notified"], false, "{v}");
+        assert!(waiting(&one.id).is_empty(), "the older run's card is withdrawn");
+        let cards = waiting(&two.id);
+        assert_eq!(cards.len(), 1, "one card, however many calls");
+        let all = ProfileChange { title: Some("T2".into()), description: Some("D2".into()), objective: Some("O2".into()) };
+        assert_eq!(cards[0].proposal, Some(Proposal::Profile(all.clone())), "every field kept, the newest word winning");
+        assert_eq!(fs::read_to_string(cards[0].file.as_deref().unwrap()).unwrap(), all.text(&ada), "the card shows what Use it does");
+
+        let v = office.update_profile_tool(&tap.id, &ada, &json!({ "title": "T3" })).unwrap();
+        assert_eq!(v["updated"], false, "a run a tap started has nobody watching: {v}");
+        assert_eq!(profile().title, ada.title);
+        assert_eq!(waiting(&tap.id).len(), 1);
+        assert!(waiting(&two.id).is_empty());
+
+        let card_file = waiting(&tap.id)[0].file.clone().unwrap();
+        fs::write(&card_file, "## Title\n\nNow: x\n\nProposed: Something nicer\n").unwrap();
+        let err = office.answer_card(&tap.id, 0, CardReply::Choice { index: 0 }).unwrap_err();
+        assert!(err.to_string().contains("changed since the card went up"), "{err}");
+        assert_eq!(profile().title, ada.title, "an edited file is not used");
+
+        let v = office.update_profile_tool(&chat.id, &ada, &json!({ "objective": "Every PR verified." })).unwrap();
+        assert_eq!(v["updated"], true, "{v}");
+        assert!(v["note"].as_str().unwrap().contains("withdrawn"), "{v}");
+        assert!(waiting(&tap.id).is_empty(), "a change with you replaces the card");
+        let now = profile();
+        assert_eq!((now.title.as_str(), now.objective.as_str()), (ada.title.as_str(), "Every PR verified."));
         drop(office);
     }
 

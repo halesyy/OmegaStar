@@ -195,6 +195,21 @@ impl ProfileChange {
             .collect()
     }
 
+    /// Takes `newer`'s fields over these, so several proposals make one.
+    pub fn merge(&mut self, newer: &ProfileChange) {
+        for (field, to) in [(&mut self.title, &newer.title), (&mut self.description, &newer.description), (&mut self.objective, &newer.objective)] {
+            if to.is_some() {
+                field.clone_from(to);
+            }
+        }
+    }
+
+    /// What its card shows: each field it changes, now and proposed.
+    pub fn text(&self, e: &Employee) -> String {
+        let now = |v: &str| if v.trim().is_empty() { "not set".to_string() } else { v.trim().to_string() };
+        self.fields(e).iter().map(|(name, was, to)| format!("## {name}\n\nNow: {}\n\nProposed: {to}\n", now(was))).collect::<Vec<_>>().join("\n")
+    }
+
     pub fn apply(&self, e: &mut Employee) {
         for (field, to) in [(&mut e.title, &self.title), (&mut e.description, &self.description), (&mut e.objective, &self.objective)] {
             if let Some(to) = to {
