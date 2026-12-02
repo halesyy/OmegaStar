@@ -875,7 +875,6 @@ impl Office {
         for (id, text) in &unheard {
             let _ = input.send(claude::steer_line(&steer_words(run, &snap.company.ceo_name, text), id));
         }
-        // Active holds the only sender, so stdin closes when the run's work is done or the run is removed.
         let cancelled_early = {
             let mut active = lock(&self.0.active);
             active.get_mut(&run.id).map(|a| {
@@ -906,12 +905,10 @@ impl Office {
         let mut spent: Vec<claude::Spend> = vec![];
         let mut tokens: Vec<ModelTokens> = vec![];
         let (mut limited, mut context, mut claude_version) = (None, None, None);
-        // A turn has ended and no other has started. Claude Code keeps the run going while helpers work, so stdin
-        // stays open till then and your messages go into the run; once they are done, or stopped, it closes.
-        let mut idle = false;
+        let mut between_turns = false;
         let mut helpers: Vec<claude::Helper> = vec![];
         let mut stop_at: Option<tokio::time::Instant> = None;
-        let mut stopped: Vec<String> = vec![];
+        let mut stopped_here: Vec<String> = vec![];
         let mut flush = tokio::time::interval(EVENT_BATCH);
         loop {
             tokio::select! {
@@ -948,7 +945,7 @@ impl Office {
                     spent.extend(parsed.spend);
                     add_tokens(&mut tokens, &parsed.tokens);
                     if let Some(mut o) = parsed.outcome {
-                        idle = true;
+                        between_turns = true;
                         o.limit = signals.limit(&o);
                         outcome = Some(match outcome.take() {
                             Some(prev) => claude::merge_outcome(prev, o),
@@ -959,10 +956,10 @@ impl Office {
                         self.observe_usage(u, false);
                     }
                     if parsed.context.is_some() || parsed.replayed.is_some() {
-                        idle = false;
+                        between_turns = false;
                     }
                     helpers = parsed.helpers.unwrap_or(helpers);
-                    if !idle {
+                    if !between_turns {
                         stop_at = None;
                     } else if helpers.is_empty() {
                         // A message written before this point still runs, as one more turn of this run.
@@ -980,7 +977,7 @@ impl Office {
                         for h in &helpers {
                             let _ = input.send(claude::stop_task_line(&h.task_id));
                         }
-                        stopped.extend(helpers.iter().filter(|h| !h.nested).map(|h| h.name.clone()));
+                        stopped_here.extend(helpers.iter().filter(|h| !h.nested).map(|h| h.name.clone()));
                     }
                 }
                 _ = flush.tick() => {
@@ -1012,16 +1009,7 @@ impl Office {
             log!("run {}: Claude in Chrome did not load, so the run had none of its tools", run.id);
             omega_notes.push("Claude in Chrome did not load in this run, so it worked without your browser.".into());
         }
-        // Helpers Claude Code stopped by itself, if any outlasted its own wait, and the ones stopped here.
-        let stopped = match claude::stopped_helper_names(&stderr) {
-            None if stopped.is_empty() => None,
-            named => Some(named.unwrap_or_default().into_iter().chain(stopped).fold(vec![], |mut all, n| {
-                if !all.contains(&n) {
-                    all.push(n);
-                }
-                all
-            })),
-        };
+        let stopped = helpers_stopped(&stderr, stopped_here);
         omega_notes.extend(stopped.as_deref().map(claude::stopped_helpers));
         if let RunKind::Tidy { reason, .. } = &run.kind {
             // What you taught is never lost to a tidy. An approved tidy may prune the rules its plan names. It is
@@ -1502,6 +1490,22 @@ fn replace_older_cards_in(db: &Store, newer: &Run, at: Ts) -> Result<Vec<Run>> {
 /// shares, and loose ends, which only their own run's follow-up finishes. Pure.
 fn asked_again(c: &Card) -> bool {
     !matches!(c.ask, CardAsk::Chore { .. }) && !matches!(c.proposal, Some(Proposal::Resume { .. }))
+}
+
+/// The helpers of a run stopped while still working: the ones Claude Code stopped by itself and named on `stderr`,
+/// then `here`, the ones OmegaStar stopped, each once. `None` when none were. Pure.
+fn helpers_stopped(stderr: &str, here: Vec<String>) -> Option<Vec<String>> {
+    let named = claude::stopped_helper_names(stderr);
+    if named.is_none() && here.is_empty() {
+        return None;
+    }
+    let mut all = named.unwrap_or_default();
+    for n in here {
+        if !all.contains(&n) {
+            all.push(n);
+        }
+    }
+    Some(all)
 }
 
 /// Flags a run that succeeded though helpers of it were stopped while still working (`Ended::stopped`), and puts on
