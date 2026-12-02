@@ -3040,6 +3040,89 @@ mod tests {
         (run, told)
     }
 
+    /// Starts a conversation with Ada on a Claude Code that runs `script` (sh, with `$d` its folder), without waiting
+    /// for its end.
+    #[cfg(unix)]
+    async fn talking_to(name: &str, script: &str) -> (Office, Run, PathBuf, tokio::task::JoinHandle<()>) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_path(name);
+        let ada = fixtures::employee();
+        fs::create_dir_all(&dir).unwrap();
+        Store::open(&dir.join("office.db")).unwrap().save_employee(&ada).unwrap();
+        let office = Office::open(dir.clone(), Arc::new(fixtures::Told::default()), Build::new("0.0.0".into())).await.unwrap();
+        *lock(&office.0.account) = Some((now(), None));
+        let claude = dir.join("claude");
+        fs::write(&claude, format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n{script}")).unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+        let run = queue(&office, &ada, task("Run the tests"), None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(started.len(), 1);
+        let ending = tokio::spawn(office.clone().execute(started[0].clone()));
+        (office, run, dir, ending)
+    }
+
+    #[cfg(unix)]
+    fn helpers_line(tasks: Value) -> String {
+        json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks }).to_string()
+    }
+
+    #[cfg(unix)]
+    fn result_line(text: &str) -> String {
+        json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": text }).to_string()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn your_next_message_goes_into_a_run_that_replied_while_its_helpers_still_work() {
+        let tests = helpers_line(json!([{ "task_id": "b1", "task_type": "local_bash", "description": "npm test" }]));
+        let script = format!(
+            "read -r prompt\ncat <<'EOF'\n{tests}\n{}\nEOF\nread -r message\nprintf '%s\\n' \"$message\" > \"$d/heard.txt\"\ncat <<'EOF'\n{}\n{}\nEOF\ncat > /dev/null\n",
+            result_line("Started the tests."),
+            helpers_line(json!([])),
+            result_line("The tests pass."),
+        );
+        let (office, run, dir, ending) = talking_to("helpers-reply", &script).await;
+        let transcript = office.run_dir(&run.id).join(TRANSCRIPT);
+        while !fs::read_to_string(&transcript).unwrap_or_default().contains("Started the tests.") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let went_into = office.reply_to_run(&run.id, "Run the linter too.", false, vec![]).unwrap();
+        assert_eq!(went_into.id, run.id, "it went into the run that replied, rather than waiting behind it");
+        tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends once its helpers are done").unwrap();
+        assert!(fs::read_to_string(dir.join("heard.txt")).unwrap().contains("Run the linter too."));
+        let ran = office.run(&run.id).unwrap();
+        assert_eq!((ran.state, ran.loose_ends), (RunState::Succeeded, None));
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_whose_helpers_outlast_the_wait_stops_them_and_says_so() {
+        let tasks = helpers_line(json!([
+            { "task_id": "b1", "task_type": "local_bash", "description": "npm test" },
+            { "task_id": "b2", "task_type": "local_bash", "description": "watch the logs", "parent_task_id": "a1" },
+        ]));
+        let script = format!(
+            "read -r prompt\ncat <<'EOF'\n{tasks}\n{}\nEOF\nwhile read -r line; do printf '%s\\n' \"$line\" >> \"$d/stops.txt\"; done\n",
+            result_line("Started the tests."),
+        );
+        let (office, run, dir, ending) = talking_to("helpers-wait", &script).await;
+        tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends after the wait").unwrap();
+        let stops: Vec<Value> = fs::read_to_string(dir.join("stops.txt")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let stopped: Vec<&str> = stops.iter().filter(|s| s["request"]["subtype"] == "stop_task").filter_map(|s| s["request"]["task_id"].as_str()).collect();
+        assert_eq!(stopped, ["b1", "b2"]);
+        let ran = office.run(&run.id).unwrap();
+        assert_eq!((ran.state, ran.loose_ends), (RunState::Succeeded, Some(vec!["npm test".to_string()])), "the helper a helper started is not named");
+        assert!(ran.summary.as_deref().unwrap_or_default().contains("\"npm test\""), "{:?}", ran.summary);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_run_that_ends_with_helpers_stopped_is_flagged_and_raises_its_one_card() {
