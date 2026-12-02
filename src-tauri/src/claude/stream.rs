@@ -86,6 +86,18 @@ pub struct Parsed {
     pub tokens: Vec<ModelTokens>,
     /// Claude Code took this message from stdin: the id it was sent with (`steer_line`). Its echo is not kept.
     pub replayed: Option<String>,
+    /// The helpers still working, all of them, each time the list changes (`background_tasks_changed`).
+    pub helpers: Option<Vec<Helper>>,
+}
+
+/// A background job of the run Claude Code keeps working after the turn that started it: a sub-agent, a monitor
+/// or a shell command.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Helper {
+    pub task_id: String,
+    pub name: String,
+    /// Another helper started it.
+    pub nested: bool,
 }
 
 /// One observation of the subscription usage windows. Both `None` means the account has none.
@@ -264,6 +276,18 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
                     name: clip(&one_line(&str_at(&v, "description")), 120),
                 });
             }
+        }
+        "system" if v["subtype"] == "background_tasks_changed" => {
+            let tasks = v["tasks"].as_array().into_iter().flatten();
+            p.helpers = Some(
+                tasks
+                    .map(|t| Helper {
+                        task_id: str_at(t, "task_id"),
+                        name: clip(&one_line(&str_at(t, "description")), 80),
+                        nested: t["parent_task_id"].as_str().is_some_and(|id| !id.is_empty()),
+                    })
+                    .collect(),
+            );
         }
         "system" if v["subtype"] == "task_progress" => {
             let u = &v["usage"];
@@ -656,15 +680,15 @@ pub fn stopped_helper_names(stderr: &str) -> Option<Vec<String>> {
     )
 }
 
-/// The line a run's report gets when Claude Code stopped helpers of the run (sub-agents, monitors, shells) that
-/// were still working when its turn ended, naming each one stderr names. `None` when it stopped none.
-pub fn stopped_helpers(stderr: &str) -> Option<String> {
-    let names: Vec<String> = stopped_helper_names(stderr)?.iter().map(|n| format!("\"{n}\"")).collect();
-    Some(match names.len() {
+/// The line a run's report gets when helpers of the run (sub-agents, monitors, shells) were stopped because they
+/// were still working when its turn ended, naming each one by `names`.
+pub fn stopped_helpers(names: &[String]) -> String {
+    let names: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    match names.len() {
         0 => "Claude Code stopped helpers that had not finished when the run ended.".to_string(),
         1 => format!("Claude Code stopped a helper that had not finished when the run ended: {}.", names[0]),
         n => format!("Claude Code stopped {n} helpers that had not finished when the run ended: {}.", names.join(", ")),
-    })
+    }
 }
 
 /// What a Chrome tool returns when the browser extension is not connected (not marked as an error).
@@ -1273,17 +1297,32 @@ mod tests {
     fn helpers_stopped_at_the_end_are_named() {
         let tail = "; stopping them. Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely.";
         let one = format!("Background tasks still running 10m after the last turn (subagent \"Check the totals\"){tail}");
-        assert_eq!(stopped_helpers(&one).as_deref(), Some("Claude Code stopped a helper that had not finished when the run ended: \"Check the totals\"."));
         let two = format!("warning: a slow disk\nBackground tasks still running 10m after the last turn (subagent \"Draft the memo (short)\", shell \"npm test\"){tail}\n");
-        assert_eq!(
-            stopped_helpers(&two).as_deref(),
-            Some("Claude Code stopped 2 helpers that had not finished when the run ended: \"Draft the memo (short)\", \"npm test\".")
-        );
         let older = "Background tasks still running after 600s; terminating. Set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 to wait indefinitely.";
-        assert_eq!(stopped_helpers(older).as_deref(), Some("Claude Code stopped helpers that had not finished when the run ended."));
-        assert_eq!(stopped_helpers("warning: a slow disk"), None);
+        assert_eq!(stopped_helper_names(&one), Some(vec!["Check the totals".to_string()]));
         assert_eq!(stopped_helper_names(&two), Some(vec!["Draft the memo (short)".to_string(), "npm test".to_string()]));
         assert_eq!(stopped_helper_names(older), Some(vec![]), "stopped, though the older warning names none");
         assert_eq!(stopped_helper_names("warning: a slow disk"), None);
+        let said = |stderr: &str| stopped_helpers(&stopped_helper_names(stderr).unwrap());
+        assert_eq!(said(&one), "Claude Code stopped a helper that had not finished when the run ended: \"Check the totals\".");
+        assert_eq!(said(&two), "Claude Code stopped 2 helpers that had not finished when the run ended: \"Draft the memo (short)\", \"npm test\".");
+        assert_eq!(said(older), "Claude Code stopped helpers that had not finished when the run ended.");
+    }
+
+    #[test]
+    fn the_helpers_still_working_are_listed_each_time_the_list_changes() {
+        let line = json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [
+            { "task_id": "b1", "task_type": "local_bash", "description": "npm test" },
+            { "task_id": "a1", "task_type": "local_agent", "description": "Check the\ntotals" },
+            { "task_id": "b2", "task_type": "local_bash", "description": "tail -f server.log", "parent_task_id": "a1" },
+        ]});
+        let helper = |task_id: &str, name: &str, nested| Helper { task_id: task_id.into(), name: name.into(), nested };
+        assert_eq!(
+            parse_line(&line.to_string(), home()).helpers,
+            Some(vec![helper("b1", "npm test", false), helper("a1", "Check the totals", false), helper("b2", "tail -f server.log", true)])
+        );
+        let done = json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [] });
+        assert_eq!(parse_line(&done.to_string(), home()).helpers, Some(vec![]), "none left");
+        assert_eq!(parse_line(INIT, home()).helpers, None, "another line says nothing about them");
     }
 }

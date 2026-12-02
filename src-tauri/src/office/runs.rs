@@ -4,6 +4,9 @@ use super::*;
 use crate::cards;
 
 const EVENT_BATCH: Duration = Duration::from_millis(100);
+/// How long a run that replied waits for its helpers (sub-agents, monitors, shells) still working before they are
+/// stopped: as long as Claude Code waits for them by itself. Your messages go into the run till then.
+const HELPER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 600 });
 /// Told to a run whose Chrome dropped, with `{ceo}` filled in.
 const CHROME_NOTE: &str = "OmegaStar: Chrome is not connected, so {ceo} has been asked to reconnect it. Do not ask {ceo} about it yourself. Carry on with what does not need Chrome. If the rest needs Chrome, finish with what you have and say what is left; you will be picked up again once it is back.";
 
@@ -608,7 +611,7 @@ impl Office {
         let loose_ends = match &ended {
             Ok(e) => {
                 let name = self.db().employee(&run.employee_id).ok().flatten().map(|e| e.name).unwrap_or_default();
-                flag_loose_ends(&mut run, &e.stderr, &name).map(|card| (name, card))
+                flag_loose_ends(&mut run, e.stopped.clone(), &name).map(|card| (name, card))
             }
             Err(_) => None,
         };
@@ -872,7 +875,7 @@ impl Office {
         for (id, text) in &unheard {
             let _ = input.send(claude::steer_line(&steer_words(run, &snap.company.ceo_name, text), id));
         }
-        // Active holds the only sender, so stdin closes when the turn ends or the run is removed.
+        // Active holds the only sender, so stdin closes when the run's work is done or the run is removed.
         let cancelled_early = {
             let mut active = lock(&self.0.active);
             active.get_mut(&run.id).map(|a| {
@@ -903,6 +906,12 @@ impl Office {
         let mut spent: Vec<claude::Spend> = vec![];
         let mut tokens: Vec<ModelTokens> = vec![];
         let (mut limited, mut context, mut claude_version) = (None, None, None);
+        // A turn has ended and no other has started. Claude Code keeps the run going while helpers work, so stdin
+        // stays open till then and your messages go into the run; once they are done, or stopped, it closes.
+        let mut idle = false;
+        let mut helpers: Vec<claude::Helper> = vec![];
+        let mut stop_at: Option<tokio::time::Instant> = None;
+        let mut stopped: Vec<String> = vec![];
         let mut flush = tokio::time::interval(EVENT_BATCH);
         loop {
             tokio::select! {
@@ -939,10 +948,7 @@ impl Office {
                     spent.extend(parsed.spend);
                     add_tokens(&mut tokens, &parsed.tokens);
                     if let Some(mut o) = parsed.outcome {
-                        // A message written before this point still runs, as one more turn of this run.
-                        if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
-                            a.input = None;
-                        }
+                        idle = true;
                         o.limit = signals.limit(&o);
                         outcome = Some(match outcome.take() {
                             Some(prev) => claude::merge_outcome(prev, o),
@@ -952,7 +958,30 @@ impl Office {
                     if let Some(u) = parsed.usage.filter(|_| !proxied) {
                         self.observe_usage(u, false);
                     }
+                    if parsed.context.is_some() || parsed.replayed.is_some() {
+                        idle = false;
+                    }
+                    helpers = parsed.helpers.unwrap_or(helpers);
+                    if !idle {
+                        stop_at = None;
+                    } else if helpers.is_empty() {
+                        // A message written before this point still runs, as one more turn of this run.
+                        if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
+                            a.input = None;
+                        }
+                    } else if stop_at.is_none() {
+                        stop_at = Some(tokio::time::Instant::now() + HELPER_WAIT);
+                    }
                     pending.extend(parsed.events.into_iter().filter(|e| tasks.keep(e)));
+                }
+                _ = until(stop_at) => {
+                    stop_at = None;
+                    if let Some(input) = lock(&self.0.active).get_mut(&run.id).and_then(|a| a.input.take()) {
+                        for h in &helpers {
+                            let _ = input.send(claude::stop_task_line(&h.task_id));
+                        }
+                        stopped.extend(helpers.iter().filter(|h| !h.nested).map(|h| h.name.clone()));
+                    }
                 }
                 _ = flush.tick() => {
                     claude::coalesce_progress(&mut pending);
@@ -983,7 +1012,17 @@ impl Office {
             log!("run {}: Claude in Chrome did not load, so the run had none of its tools", run.id);
             omega_notes.push("Claude in Chrome did not load in this run, so it worked without your browser.".into());
         }
-        omega_notes.extend(claude::stopped_helpers(&stderr));
+        // Helpers Claude Code stopped by itself, if any outlasted its own wait, and the ones stopped here.
+        let stopped = match claude::stopped_helper_names(&stderr) {
+            None if stopped.is_empty() => None,
+            named => Some(named.unwrap_or_default().into_iter().chain(stopped).fold(vec![], |mut all, n| {
+                if !all.contains(&n) {
+                    all.push(n);
+                }
+                all
+            })),
+        };
+        omega_notes.extend(stopped.as_deref().map(claude::stopped_helpers));
         if let RunKind::Tidy { reason, .. } = &run.kind {
             // What you taught is never lost to a tidy. An approved tidy may prune the rules its plan names. It is
             // already put back, so it is a line in the Archive rather than something for you to do.
@@ -1100,7 +1139,7 @@ impl Office {
         let denied = outcome.as_ref().map(|o| o.denials.clone()).unwrap_or_default();
         let (blocks, mut notes) = signals.sort_denials(denied, |d| covered(&snap.employee, &rules, d), !run.kind.is_conversation());
         notes.extend(omega_notes);
-        Ok(Ended { outcome, exit, stderr, changes, limited, blocks, notes, context, claude_version, cost, tokens })
+        Ok(Ended { outcome, exit, stderr, stopped, changes, limited, blocks, notes, context, claude_version, cost, tokens })
     }
 
     /// The session's running cost total before this attempt, as Claude Code last reported it: in an earlier attempt
@@ -1244,12 +1283,22 @@ pub(super) fn record_changes(db: &Store, employee_id: &str, run_id: &str, since:
     Ok(())
 }
 
+/// Done at `deadline`, or never.
+async fn until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(d) => tokio::time::sleep_until(d).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// What a run's process left behind.
 struct Ended {
     /// Every result segment of the run, merged.
     outcome: Option<Outcome>,
     exit: Option<i32>,
     stderr: String,
+    /// Its helpers that were stopped because they were still working at its end, by name; `None` when none were.
+    stopped: Option<Vec<String>>,
     /// The skill changes it saw, its own and others'.
     changes: Vec<Seen>,
     /// The usage limit stopped it; it resets then.
@@ -1455,15 +1504,14 @@ fn asked_again(c: &Card) -> bool {
     !matches!(c.ask, CardAsk::Chore { .. }) && !matches!(c.proposal, Some(Proposal::Resume { .. }))
 }
 
-/// Flags a run that succeeded though Claude Code stopped helpers of it that were still working (named in its
-/// `stderr`, `claude::stopped_helper_names`), and puts on it the one card that offers to resume them, unless it has
-/// that card already. Returns the card's message when it is new, for the desktop notification. A run that failed
-/// reaches you anyway, so it is left as it is. Pure.
-fn flag_loose_ends(run: &mut Run, stderr: &str, name: &str) -> Option<String> {
+/// Flags a run that succeeded though helpers of it were stopped while still working (`Ended::stopped`), and puts on
+/// it the one card that offers to resume them, unless it has that card already. Returns the card's message when it
+/// is new, for the desktop notification. A run that failed reaches you anyway, so it is left as it is. Pure.
+fn flag_loose_ends(run: &mut Run, stopped: Option<Vec<String>>, name: &str) -> Option<String> {
     if run.state != RunState::Succeeded {
         return None;
     }
-    let helpers = claude::stopped_helper_names(stderr)?;
+    let helpers = stopped?;
     run.loose_ends = Some(helpers.clone());
     let card = cards::loose_ends_card(name, &run.id, helpers);
     if run.cards.iter().any(|c| c.key == card.key) {
@@ -1680,7 +1728,7 @@ mod tests {
     }
 
     fn ended(o: Option<Outcome>, stderr: &str) -> Result<Ended> {
-        Ok(Ended { outcome: o, exit: Some(1), stderr: stderr.into(), changes: vec![], limited: None, blocks: vec![], notes: vec![], context: None, claude_version: None, cost: None, tokens: vec![] })
+        Ok(Ended { outcome: o, exit: Some(1), stderr: stderr.into(), stopped: claude::stopped_helper_names(stderr), changes: vec![], limited: None, blocks: vec![], notes: vec![], context: None, claude_version: None, cost: None, tokens: vec![] })
     }
 
     #[test]
@@ -2704,7 +2752,7 @@ mod tests {
             if question {
                 r.cards = vec![Card::new("Pay the supplier?", None, Some("ask:supplier".into()), CardAsk::Choices { choices: vec!["Pay it".into()], recommended: 0, details: vec![] })];
             }
-            flag_loose_ends(&mut r, CUT_OFF, &e.name);
+            flag_loose_ends(&mut r, claude::stopped_helper_names(CUT_OFF), &e.name);
             assert!(db.insert_run(&r, &r.id).unwrap());
             r
         };
@@ -2911,10 +2959,10 @@ mod tests {
     #[test]
     fn a_run_whose_helpers_were_stopped_finishes_with_loose_ends_and_one_card() {
         let mut run = succeeded();
-        let message = flag_loose_ends(&mut run, CUT_OFF, "Ada").expect("a new card to notify about");
+        let message = flag_loose_ends(&mut run, claude::stopped_helper_names(CUT_OFF), "Ada").expect("a new card to notify about");
         assert_eq!(run.state, RunState::Succeeded, "a flag, not a new state");
         assert_eq!(run.loose_ends, Some(vec!["Check the totals".to_string(), "npm test".to_string()]));
-        assert_eq!(flag_loose_ends(&mut run, CUT_OFF, "Ada"), None, "its end processed again raises nothing more");
+        assert_eq!(flag_loose_ends(&mut run, claude::stopped_helper_names(CUT_OFF), "Ada"), None, "its end processed again raises nothing more");
         assert_eq!(run.cards.len(), 1);
         let card = &run.cards[0];
         assert_eq!((card.message.as_str(), message.as_str()), ("Ada's helpers were cut off. Resume what's left?", card.message.as_str()));
@@ -2929,18 +2977,18 @@ mod tests {
     fn a_run_without_stopped_helpers_or_that_failed_anyway_is_left_as_it_was() {
         let mut run = succeeded();
         let before = run.clone();
-        assert_eq!(flag_loose_ends(&mut run, "warning: a slow disk", "Ada"), None);
+        assert_eq!(flag_loose_ends(&mut run, claude::stopped_helper_names("warning: a slow disk"), "Ada"), None);
         assert_eq!(run, before);
         let mut failed = succeeded();
         failed.state = RunState::Failed;
         let before = failed.clone();
-        assert_eq!(flag_loose_ends(&mut failed, CUT_OFF, "Ada"), None, "its failure reaches you already");
+        assert_eq!(flag_loose_ends(&mut failed, claude::stopped_helper_names(CUT_OFF), "Ada"), None, "its failure reaches you already");
         assert_eq!(failed, before);
     }
 
     /// An office in `dir` whose queue never starts, holding `run` of `e` with its loose ends flagged.
     async fn loose_office(dir: &Path, e: &Employee, run: &mut Run) -> Office {
-        flag_loose_ends(run, CUT_OFF, &e.name);
+        flag_loose_ends(run, claude::stopped_helper_names(CUT_OFF), &e.name);
         run.employee_id = e.id.clone();
         run.started_at = Some(run.created_at);
         run.ended_at = Some(now());

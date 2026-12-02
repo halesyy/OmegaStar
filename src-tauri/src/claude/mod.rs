@@ -513,6 +513,12 @@ pub fn steer_line(text: &str, id: &str) -> String {
     format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": text }, "uuid": id }))
 }
 
+/// Asks Claude Code to stop one of the run's helpers (`Helper::task_id`). It starts no turn of its own.
+pub fn stop_task_line(task_id: &str) -> String {
+    let request = json!({ "subtype": "stop_task", "task_id": task_id });
+    format!("{}\n", json!({ "type": "control_request", "request_id": uuid::Uuid::new_v4().to_string(), "request": request }))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Process control
 
