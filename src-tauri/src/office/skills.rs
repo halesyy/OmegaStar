@@ -305,10 +305,9 @@ pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Pat
 /// in it, or a command that edits, moves or removes files. Errs towards yes. Pure.
 fn shell_writes(command: &str) -> bool {
     let redirect = command.char_indices().any(|(i, c)| {
-        // `2>`, `&>`, the second `>` of `>>`, `->` and `=>` are not a redirect into a file.
-        let skip = command[..i].chars().next_back().is_some_and(|b| b.is_ascii_digit() || "&>-=".contains(b));
+        let arrow = command[..i].ends_with(['-', '=']);
         let to = command[i + 1..].trim_start_matches('>').trim_start();
-        c == '>' && !skip && !to.starts_with('&') && !to.starts_with("/dev/null")
+        c == '>' && !arrow && !to.starts_with('&') && !to.starts_with("/dev/null")
     });
     let words: Vec<&str> = command.split(|c: char| c.is_whitespace() || ";|&()`\"'".contains(c)).filter(|w| !w.is_empty()).collect();
     let in_place = |tool: &str| {
@@ -510,6 +509,7 @@ mod tests {
         assert!(!wrote("sed -n '1,40p' /office/employees/e1/skills/notes/SKILL.md 2>/dev/null"));
         assert!(!wrote("cat /office/employees/e1/skills/notes/SKILL.md 2>&1 | head -5 > /dev/null"));
         assert!(!wrote("diff /office/employees/e1/skills/notes/SKILL.md /tmp/old.md && echo same"));
+        assert!(!wrote("grep -c x /office/employees/e1/skills/notes/SKILL.md &>/dev/null || echo none >&2"));
 
         assert!(wrote("cat > /office/employees/e1/skills/notes/SKILL.md <<'EOF'\n# Notes\nEOF"));
         assert!(wrote("F=/office/employees/e1/skills/notes/SKILL.md; printf '%s\\n' '- A line.' >> \"$F\""));
@@ -519,6 +519,8 @@ mod tests {
         assert!(wrote("cp /tmp/new.md /office/employees/e1/skills/notes/SKILL.md"));
         assert!(wrote("echo '- A line.' | tee -a /office/employees/e1/skills/notes/SKILL.md"));
         assert!(wrote("rm /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("./check.sh 2> /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("./check.sh &>/office/employees/e1/skills/notes/SKILL.md"));
 
         let read = [call("t1", "Bash", json!({ "command": "grep -n Delivery ../CLAUDE.md" })), result("t1", false)].join("\n");
         assert!(may_have_written(&read, Path::new("/office/employees/CLAUDE.md"), employee_dir), "a guarded file still counts a read");
