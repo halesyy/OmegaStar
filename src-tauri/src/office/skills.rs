@@ -288,17 +288,58 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
-/// The run's own top-level calls wrote `path`: a Write, Edit or MultiEdit of it (a relative path is taken from
-/// `employee_dir`), or a shell command naming it in full or as the run's working directory sees it that writes
-/// (`shell_writes`), so a grep or a cat of it does not count. Calls that came back as errors do not count. Pure.
-pub(super) fn wrote_file(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
-    file_calls(transcript, path, employee_dir, shell_writes)
+/// The run's own top-level calls made `change` to the file at `path`: a Write, Edit or MultiEdit of it (a relative
+/// path is taken from `employee_dir`), a shell command naming it that writes (`shell_writes`), or a call naming it
+/// at all when its calls also carry the change (`carries`), as a run that writes through a path it built does.
+/// So a run beside it that only read the file did not make it. Calls that came back as errors do not count. Pure.
+pub(super) fn made_change(transcript: &str, path: &Path, employee_dir: &Path, change: &own_skills::FileChange) -> bool {
+    let calls = claude::own_calls(transcript);
+    file_calls(&calls, path, employee_dir, shell_writes) || file_calls(&calls, path, employee_dir, |_| true) && carries(&calls, change)
 }
 
-/// As `wrote_file`, with every shell command naming `path` counted, reads too: for a guarded file, where putting
+/// As `made_change`, with every shell command naming `path` counted, reads too: for a guarded file, where putting
 /// back an edit the run only read costs less than letting one it wrote stand. Pure.
 pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
-    file_calls(transcript, path, employee_dir, |_| true)
+    file_calls(&claude::own_calls(transcript), path, employee_dir, |_| true)
+}
+
+/// The calls hold the middle of a line `change` added (or, when it only removed lines, of one it removed), or no
+/// such line is long enough to tell one run's words from another's.
+fn carries(calls: &[(String, Value)], change: &own_skills::FileChange) -> bool {
+    const PIECE: usize = 24;
+    let (before, after) = (change.before.as_deref().unwrap_or(""), change.after.as_deref().unwrap_or(""));
+    let new_lines = |text: &str, other: &str| {
+        let other: HashSet<&str> = other.lines().collect();
+        text.lines().filter(|l| !other.contains(l)).map(|l| l.trim().chars().collect::<Vec<char>>()).collect::<Vec<_>>()
+    };
+    let added = new_lines(after, before);
+    let lines = if added.is_empty() { new_lines(before, after) } else { added };
+    let middle = |l: &Vec<char>| {
+        let from = l.len() / 2 - PIECE / 2;
+        l[from..from + PIECE].iter().collect::<String>()
+    };
+    let pieces: Vec<String> = lines.iter().filter(|l| l.len() >= PIECE).map(middle).collect();
+    if pieces.is_empty() {
+        return true;
+    }
+    let mut said = String::new();
+    for (_, input) in calls {
+        strings(input, &mut said);
+    }
+    pieces.iter().any(|p| said.contains(p.as_str()))
+}
+
+/// Every string in `v`, one per line, onto `out`.
+fn strings(v: &Value, out: &mut String) {
+    match v {
+        Value::String(s) => {
+            out.push_str(s);
+            out.push('\n');
+        }
+        Value::Array(items) => items.iter().for_each(|x| strings(x, out)),
+        Value::Object(fields) => fields.values().for_each(|x| strings(x, out)),
+        _ => {}
+    }
 }
 
 /// A shell command can change a file: a redirect into one (not `/dev/null` or another stream), a call with "write"
@@ -323,22 +364,16 @@ fn shell_writes(command: &str) -> bool {
         || in_place("perl")
 }
 
-fn file_calls(transcript: &str, path: &Path, employee_dir: &Path, shell: impl Fn(&str) -> bool) -> bool {
+fn file_calls(calls: &[(String, Value)], path: &Path, employee_dir: &Path, shell: fn(&str) -> bool) -> bool {
     let target = lexical(path);
-    let edited = ["Write", "Edit", "MultiEdit"]
-        .into_iter()
-        .flat_map(|tool| claude::office_calls(transcript, tool))
-        .any(|input| input["file_path"].as_str().is_some_and(|f| lexical(&employee_dir.join(f)) == target));
-    if edited {
-        return true;
-    }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let near = if path.parent() == Some(employee_dir) { name } else { format!("../{name}") };
     let full = path.to_string_lossy();
-    claude::office_calls(transcript, "Bash")
-        .iter()
-        .filter_map(|input| input["command"].as_str())
-        .any(|c| (c.contains(full.as_ref()) || c.contains(&near)) && shell(c))
+    calls.iter().any(|(tool, input)| match tool.as_str() {
+        "Write" | "Edit" | "MultiEdit" => input["file_path"].as_str().is_some_and(|f| lexical(&employee_dir.join(f)) == target),
+        "Bash" => input["command"].as_str().is_some_and(|c| (c.contains(full.as_ref()) || c.contains(&near)) && shell(c)),
+        _ => false,
+    })
 }
 
 /// `p` with `.` and `..` resolved without touching the disk.
@@ -471,6 +506,16 @@ mod tests {
         json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "is_error": error, "content": "done" }] } }).to_string()
     }
 
+    /// `made_change` for a change none of the calls carry, so only a write of the file counts.
+    fn wrote_file(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
+        let change = own_skills::FileChange {
+            change: SkillChange { skill: "notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
+            before: None,
+            after: Some("A line that none of these calls carry.\n".into()),
+        };
+        made_change(transcript, path, employee_dir, &change)
+    }
+
     #[test]
     fn wrote_file_reads_the_runs_own_calls() {
         let employee_dir = Path::new("/office/employees/e1");
@@ -524,6 +569,30 @@ mod tests {
 
         let read = [call("t1", "Bash", json!({ "command": "grep -n Delivery ../CLAUDE.md" })), result("t1", false)].join("\n");
         assert!(may_have_written(&read, Path::new("/office/employees/CLAUDE.md"), employee_dir), "a guarded file still counts a read");
+    }
+
+    #[test]
+    fn a_run_that_names_a_skill_and_carries_its_new_line_made_the_change() {
+        let employee_dir = Path::new("/office/employees/e1");
+        let skill = Path::new("/office/employees/e1/skills/notes/SKILL.md");
+        let change = |after: &str| own_skills::FileChange {
+            change: SkillChange { skill: "notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
+            before: Some("# Notes\n".into()),
+            after: Some(after.into()),
+        };
+        let made = |commands: &[&str], c: &own_skills::FileChange| {
+            let calls: Vec<String> = commands.iter().enumerate().flat_map(|(i, command)| [call(&format!("t{i}"), "Bash", json!({ "command": command })), result(&format!("t{i}"), false)]).collect();
+            made_change(&calls.join("\n"), skill, employee_dir, c)
+        };
+        let step = change("# Notes\n\n- Send the weekly summary on Fridays.\n");
+        let read = "grep -n Fridays /office/employees/e1/skills/notes/SKILL.md";
+        let built = "cd skills/notes && python3 - <<'EOF'\nfrom pathlib import Path\np = Path('SKILL.md')\np.write_text(p.read_text() + '\\n- Send the weekly summary on Fridays.\\n')\nEOF";
+        let drafted = "printf '%s\\n' '- Send the weekly summary on Fridays.' >> /tmp/draft.md";
+
+        assert!(made(&[read, built], &step), "it wrote through a path it built, and its own call carries the new line");
+        assert!(!made(&[read], &step), "a run beside it that only read the file did not make the change");
+        assert!(!made(&[drafted], &step), "the same words alone, without the file, are not the change");
+        assert!(made(&[read], &change("# Notes\n- Fridays.\n")), "with no line long enough to tell, naming the file is enough");
     }
 
 }

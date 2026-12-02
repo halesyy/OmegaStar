@@ -1052,7 +1052,7 @@ impl Office {
             guarded_after = own_skills::guarded_snapshot(&snap.employee_dir);
         }
         // A run working alone made every skill edit it saw. Beside another run of the employee, an edit is its own only
-        // when its own calls show it: a write of the file, or OmegaStar's tools moving or retiring the skill.
+        // when its own calls show it (`skills::made_change`), or OmegaStar's tools moved or retired the skill.
         let alone = !lock(&self.0.active).get(&run.id).is_some_and(|a| a.beside);
         let mut moved: Option<HashSet<String>> = None;
         let mut changes: Vec<Seen> = changes
@@ -1061,7 +1061,7 @@ impl Office {
                 let wrote = !alone && {
                     let text = transcript_text.get_or_insert_with(|| attempt_text(&transcript_path, attempt_start));
                     moved.get_or_insert_with(|| moved_skills(text)).contains(&c.change.skill)
-                        || own_skills::recorded_path(&snap.employee_dir, &c.change.skill, &c.change.file).is_ok_and(|path| skills::wrote_file(text, &path, &snap.employee_dir))
+                        || own_skills::recorded_path(&snap.employee_dir, &c.change.skill, &c.change.file).is_ok_and(|path| skills::made_change(text, &path, &snap.employee_dir, &c))
                 };
                 Seen { own: alone || wrote, wrote, change: c }
             })
