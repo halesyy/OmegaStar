@@ -937,7 +937,8 @@ impl Office {
                     } else if !parsed.partial {
                         append_line(&transcript, &claude::without_images(&line));
                     }
-                    if parsed.events.iter().any(|e| matches!(e, RunEvent::Init { .. })) {
+                    let turn_started = parsed.events.iter().any(|e| matches!(e, RunEvent::Init { .. }));
+                    if turn_started {
                         if let Err(e) = self.db().mark_inited(&run.id) {
                             log!("run {}: could not record that its session started, so the next turn may not resume it: {e}", run.id);
                         }
@@ -955,7 +956,7 @@ impl Office {
                     if let Some(u) = parsed.usage.filter(|_| !proxied) {
                         self.observe_usage(u, false);
                     }
-                    if parsed.context.is_some() || parsed.replayed.is_some() {
+                    if turn_started || parsed.context.is_some() || parsed.replayed.is_some() {
                         between_turns = false;
                     }
                     helpers = parsed.helpers.unwrap_or(helpers);
@@ -3171,6 +3172,30 @@ mod tests {
         let ran = office.run(&run.id).unwrap();
         assert_eq!((ran.state, ran.loose_ends), (RunState::Succeeded, Some(vec!["npm test".to_string()])), "the helper a helper started is not named");
         assert!(ran.summary.as_deref().unwrap_or_default().contains("\"npm test\""), "{:?}", ran.summary);
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turn_claude_code_starts_by_itself_is_not_cut_off_by_the_wait() {
+        let both = helpers_line(json!([
+            { "task_id": "b1", "task_type": "local_bash", "description": "npm test" },
+            { "task_id": "b2", "task_type": "local_bash", "description": "npm run lint" },
+        ]));
+        let lint = helpers_line(json!([{ "task_id": "b2", "task_type": "local_bash", "description": "npm run lint" }]));
+        let init = json!({ "type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-test", "tools": [] });
+        let script = format!(
+            "read -r prompt\ncat <<'EOF'\n{both}\n{}\nEOF\nsleep 1\ncat <<'EOF'\n{lint}\n{init}\nEOF\nsleep 4\ncat <<'EOF'\n{}\n{}\nEOF\ncat > \"$d/stdin.txt\"\n",
+            result_line("Started the tests and the lint."),
+            result_line("The tests pass."),
+            helpers_line(json!([])),
+        );
+        let (office, run, dir, ending) = talking_to("helpers-own-turn", &script).await;
+        tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends once its helpers are done").unwrap();
+        let stdin = fs::read_to_string(dir.join("stdin.txt")).unwrap_or_default();
+        assert!(!stdin.contains("stop_task"), "a helper was stopped while its turn ran: {stdin}");
+        assert_eq!(office.run(&run.id).unwrap().loose_ends, None);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
