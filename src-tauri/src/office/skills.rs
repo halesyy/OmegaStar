@@ -467,4 +467,25 @@ mod tests {
         assert!(!wrote(&handbook, page), "the employee's own CLAUDE.md is not the company page");
     }
 
+    #[test]
+    fn a_shell_command_that_only_reads_a_skill_did_not_write_it() {
+        let employee_dir = Path::new("/office/employees/e1");
+        let skill = Path::new("/office/employees/e1/skills/notes/SKILL.md");
+        let wrote = |command: &str| wrote_file(&[call("t1", "Bash", json!({ "command": command })), result("t1", false)].join("\n"), skill, employee_dir);
+
+        assert!(!wrote("grep -n \"Delivery\" \"/office/employees/e1/skills/notes/SKILL.md\""));
+        assert!(!wrote("sed -n '1,40p' /office/employees/e1/skills/notes/SKILL.md 2>/dev/null"));
+        assert!(!wrote("cat /office/employees/e1/skills/notes/SKILL.md 2>&1 | head -5 > /dev/null"));
+        assert!(!wrote("diff /office/employees/e1/skills/notes/SKILL.md /tmp/old.md && echo same"));
+
+        assert!(wrote("cat > /office/employees/e1/skills/notes/SKILL.md <<'EOF'\n# Notes\nEOF"));
+        assert!(wrote("F=/office/employees/e1/skills/notes/SKILL.md; printf '%s\\n' '- A line.' >> \"$F\""));
+        assert!(wrote("sed -i '' 's/old/new/' /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("perl -pi -e 's/old/new/' /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("python3 - <<'EOF'\nfrom pathlib import Path\np = Path(\"/office/employees/e1/skills/notes/SKILL.md\")\np.write_text(p.read_text() + \"x\")\nEOF"));
+        assert!(wrote("cp /tmp/new.md /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("echo '- A line.' | tee -a /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("rm /office/employees/e1/skills/notes/SKILL.md"));
+    }
+
 }
