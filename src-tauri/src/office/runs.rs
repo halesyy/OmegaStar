@@ -1020,7 +1020,7 @@ impl Office {
                 continue;
             }
             let text = transcript_text.get_or_insert_with(|| attempt_text(&transcript_path, attempt_start));
-            let wrote = skills::wrote_file(text, &path, &snap.employee_dir);
+            let wrote = skills::may_have_written(text, &path, &snap.employee_dir);
             if !ceo_watching(run) {
                 let who = (skill == own_skills::OWN).then_some(snap.employee.id.as_str());
                 let since = run.started_at.unwrap_or(run.created_at);

@@ -289,9 +289,42 @@ fn mentions(text: &str, name: &str) -> bool {
 }
 
 /// The run's own top-level calls wrote `path`: a Write, Edit or MultiEdit of it (a relative path is taken from
-/// `employee_dir`), or a shell command naming it in full or as the run's working directory sees it. Calls that
-/// came back as errors do not count. Pure.
+/// `employee_dir`), or a shell command naming it in full or as the run's working directory sees it that writes
+/// (`shell_writes`), so a grep or a cat of it does not count. Calls that came back as errors do not count. Pure.
 pub(super) fn wrote_file(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
+    file_calls(transcript, path, employee_dir, shell_writes)
+}
+
+/// As `wrote_file`, with every shell command naming `path` counted, reads too: for a guarded file, where putting
+/// back an edit the run only read costs less than letting one it wrote stand. Pure.
+pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
+    file_calls(transcript, path, employee_dir, |_| true)
+}
+
+/// A shell command can change a file: a redirect into one (not `/dev/null` or another stream), a call with "write"
+/// in it, or a command that edits, moves or removes files. Errs towards yes. Pure.
+fn shell_writes(command: &str) -> bool {
+    let redirect = command.char_indices().any(|(i, c)| {
+        // `2>`, `&>`, the second `>` of `>>`, `->` and `=>` are not a redirect into a file.
+        let skip = command[..i].chars().next_back().is_some_and(|b| b.is_ascii_digit() || "&>-=".contains(b));
+        let to = command[i + 1..].trim_start_matches('>').trim_start();
+        c == '>' && !skip && !to.starts_with('&') && !to.starts_with("/dev/null")
+    });
+    let words: Vec<&str> = command.split(|c: char| c.is_whitespace() || ";|&()`\"'".contains(c)).filter(|w| !w.is_empty()).collect();
+    let in_place = |tool: &str| {
+        words.iter().enumerate().filter(|(_, w)| **w == tool).any(|(i, _)| {
+            words[i + 1..].iter().take_while(|w| w.starts_with('-')).any(|f| *f == "--in-place" || (!f.starts_with("--") && f.contains('i')))
+        })
+    };
+    redirect
+        || command.contains("write")
+        || words.iter().any(|w| ["tee", "mv", "cp", "rm", "truncate", "patch"].contains(w))
+        || (words.contains(&"git") && words.iter().any(|w| ["checkout", "restore", "apply"].contains(w)))
+        || in_place("sed")
+        || in_place("perl")
+}
+
+fn file_calls(transcript: &str, path: &Path, employee_dir: &Path, shell: impl Fn(&str) -> bool) -> bool {
     let target = lexical(path);
     let edited = ["Write", "Edit", "MultiEdit"]
         .into_iter()
@@ -306,7 +339,7 @@ pub(super) fn wrote_file(transcript: &str, path: &Path, employee_dir: &Path) -> 
     claude::office_calls(transcript, "Bash")
         .iter()
         .filter_map(|input| input["command"].as_str())
-        .any(|c| c.contains(full.as_ref()) || c.contains(&near))
+        .any(|c| (c.contains(full.as_ref()) || c.contains(&near)) && shell(c))
 }
 
 /// `p` with `.` and `..` resolved without touching the disk.
@@ -486,6 +519,9 @@ mod tests {
         assert!(wrote("cp /tmp/new.md /office/employees/e1/skills/notes/SKILL.md"));
         assert!(wrote("echo '- A line.' | tee -a /office/employees/e1/skills/notes/SKILL.md"));
         assert!(wrote("rm /office/employees/e1/skills/notes/SKILL.md"));
+
+        let read = [call("t1", "Bash", json!({ "command": "grep -n Delivery ../CLAUDE.md" })), result("t1", false)].join("\n");
+        assert!(may_have_written(&read, Path::new("/office/employees/CLAUDE.md"), employee_dir), "a guarded file still counts a read");
     }
 
 }
