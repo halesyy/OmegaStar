@@ -290,11 +290,12 @@ fn mentions(text: &str, name: &str) -> bool {
 
 /// The run's own top-level calls made `change` to the file at `path`: a Write, Edit or MultiEdit of it (a relative
 /// path is taken from `employee_dir`), a shell command naming it that writes (`shell_writes`), or a call naming it
-/// at all when its calls also carry the change (`carries`), as a run that writes through a path it built does.
-/// So a run beside it that only read the file did not make it. Calls that came back as errors do not count. Pure.
+/// at all when a writing call of the run also carries the change (`carries`), as a run that writes through a path it
+/// built does. So a run beside it that only read the file did not make it. Calls that came back as errors do not
+/// count. Pure.
 pub(super) fn made_change(transcript: &str, path: &Path, employee_dir: &Path, change: &own_skills::FileChange) -> bool {
     let calls = claude::own_calls(transcript);
-    file_calls(&calls, path, employee_dir, shell_writes) || file_calls(&calls, path, employee_dir, |_| true) && carries(&calls, change)
+    file_calls(&calls, path, employee_dir, shell_writes) || file_calls(&calls, path, employee_dir, |_| true) && carries(&calls, path, change)
 }
 
 /// As `made_change`, with every shell command naming `path` counted, reads too: for a guarded file, where putting
@@ -303,30 +304,75 @@ pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Pat
     file_calls(&claude::own_calls(transcript), path, employee_dir, |_| true)
 }
 
-/// The calls hold the middle of a line `change` added (or, when it only removed lines, of one it removed), or no
-/// such line is long enough to tell one run's words from another's.
-fn carries(calls: &[(String, Value)], change: &own_skills::FileChange) -> bool {
-    const PIECE: usize = 24;
-    let (before, after) = (change.before.as_deref().unwrap_or(""), change.after.as_deref().unwrap_or(""));
-    let new_lines = |text: &str, other: &str| {
+/// Characters a piece of a change must have before it can tell one run's words from another's.
+const PIECE: usize = 24;
+/// The shortest piece worth looking for when a change has no `PIECE`-long stretch.
+const SHORTEST: usize = 6;
+
+/// A call that may write and names the file's name holds a piece of what `change` put into or took out of a line
+/// (`changed_part`, `pieces_of`), or the change has no piece long enough to tell one run's words from another's.
+fn carries(calls: &[(String, Value)], path: &Path, change: &own_skills::FileChange) -> bool {
+    fn only_in<'a>(text: &'a str, other: &str) -> Vec<&'a str> {
         let other: HashSet<&str> = other.lines().collect();
-        text.lines().filter(|l| !other.contains(l)).map(|l| l.trim().chars().collect::<Vec<char>>()).collect::<Vec<_>>()
-    };
-    let added = new_lines(after, before);
-    let lines = if added.is_empty() { new_lines(before, after) } else { added };
-    let middle = |l: &Vec<char>| {
-        let from = l.len() / 2 - PIECE / 2;
-        l[from..from + PIECE].iter().collect::<String>()
-    };
-    let pieces: Vec<String> = lines.iter().filter(|l| l.len() >= PIECE).map(middle).collect();
+        text.lines().filter(|l| !other.contains(l)).collect()
+    }
+    let (before, after) = (change.before.as_deref().unwrap_or(""), change.after.as_deref().unwrap_or(""));
+    let (added, removed) = (only_in(after, before), only_in(before, after));
+    let pieces: Vec<String> =
+        added.iter().map(|l| changed_part(l, &removed)).chain(removed.iter().map(|l| changed_part(l, &added))).flat_map(|p| pieces_of(&p)).collect();
     if pieces.is_empty() {
         return true;
     }
-    let mut said = String::new();
-    for (_, input) in calls {
-        strings(input, &mut said);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    calls
+        .iter()
+        .filter(|(tool, input)| match tool.as_str() {
+            "Write" | "Edit" | "MultiEdit" => true,
+            "Bash" => input["command"].as_str().is_some_and(shell_writes),
+            _ => false,
+        })
+        .any(|(_, input)| {
+            let mut said = String::new();
+            strings(input, &mut said);
+            said.contains(&name) && pieces.iter().any(|p| said.contains(p.as_str()))
+        })
+}
+
+/// What `line` has that the most alike of `others` does not: the stretch between the start and end they share,
+/// widened to the whole words it cuts when it is shorter than `SHORTEST`. The whole line when `others` is empty.
+fn changed_part(line: &str, others: &[&str]) -> String {
+    let a: Vec<char> = line.chars().collect();
+    let (mut from, mut to) = others
+        .iter()
+        .map(|other| {
+            let b: Vec<char> = other.chars().collect();
+            let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+            let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+            (start, a.len() - end)
+        })
+        .max_by_key(|(start, to)| start + a.len() - to)
+        .unwrap_or((0, a.len()));
+    let part = |from: usize, to: usize| a[from..to].iter().collect::<String>().trim().to_string();
+    if part(from, to).chars().count() < SHORTEST {
+        while from > 0 && a[from - 1].is_alphanumeric() {
+            from -= 1;
+        }
+        while to < a.len() && a[to].is_alphanumeric() {
+            to += 1;
+        }
     }
-    pieces.iter().any(|p| said.contains(p.as_str()))
+    part(from, to)
+}
+
+/// Stretches of `part` a shell or a script would write as typed, split at quotes, backslashes, `$` and backticks,
+/// cut into `PIECE`-long pieces; the longest stretch when none is that long, if it has at least `SHORTEST`.
+fn pieces_of(part: &str) -> Vec<String> {
+    let stretches: Vec<Vec<char>> = part.split(['"', '\'', '\\', '$', '`']).map(|s| s.trim().chars().collect()).collect();
+    let chunks: Vec<String> = stretches.iter().flat_map(|s| s.as_chunks::<PIECE>().0.iter().map(|c| c.iter().collect())).collect();
+    if !chunks.is_empty() {
+        return chunks;
+    }
+    stretches.into_iter().max_by_key(Vec::len).filter(|s| s.len() >= SHORTEST).map(|s| s.into_iter().collect()).into_iter().collect()
 }
 
 /// Every string in `v`, one per line, onto `out`.
@@ -572,27 +618,36 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_names_a_skill_and_carries_its_new_line_made_the_change() {
+    fn a_run_that_names_a_skill_and_writes_what_changed_made_the_change() {
         let employee_dir = Path::new("/office/employees/e1");
         let skill = Path::new("/office/employees/e1/skills/notes/SKILL.md");
-        let change = |after: &str| own_skills::FileChange {
+        let change = |before: &str, after: &str| own_skills::FileChange {
             change: SkillChange { skill: "notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
-            before: Some("# Notes\n".into()),
+            before: Some(before.into()),
             after: Some(after.into()),
         };
         let made = |commands: &[&str], c: &own_skills::FileChange| {
             let calls: Vec<String> = commands.iter().enumerate().flat_map(|(i, command)| [call(&format!("t{i}"), "Bash", json!({ "command": command })), result(&format!("t{i}"), false)]).collect();
             made_change(&calls.join("\n"), skill, employee_dir, c)
         };
-        let step = change("# Notes\n\n- Send the weekly summary on Fridays.\n");
-        let read = "grep -n Fridays /office/employees/e1/skills/notes/SKILL.md";
-        let built = "cd skills/notes && python3 - <<'EOF'\nfrom pathlib import Path\np = Path('SKILL.md')\np.write_text(p.read_text() + '\\n- Send the weekly summary on Fridays.\\n')\nEOF";
-        let drafted = "printf '%s\\n' '- Send the weekly summary on Fridays.' >> /tmp/draft.md";
+        let read = "grep -n summary /office/employees/e1/skills/notes/SKILL.md";
+        let built = |python: &str| format!("cd skills/notes && python3 - <<'EOF'\nfrom pathlib import Path\np = Path('SKILL.md')\n{python}\nEOF");
+        let line = "- Send the weekly summary to the team once the numbers are in.";
 
-        assert!(made(&[read, built], &step), "it wrote through a path it built, and its own call carries the new line");
-        assert!(!made(&[read], &step), "a run beside it that only read the file did not make the change");
-        assert!(!made(&[drafted], &step), "the same words alone, without the file, are not the change");
-        assert!(made(&[read], &change("# Notes\n- Fridays.\n")), "with no line long enough to tell, naming the file is enough");
+        let added = change("# Notes\n", &format!("# Notes\n{line}\n"));
+        assert!(made(&[read, &built(&format!("p.write_text(p.read_text() + '{line}\\n')"))], &added), "it wrote through a path it built, and that write carries the new line");
+        assert!(!made(&[read], &added), "a run beside it that only read the file did not make the change");
+        assert!(!made(&[&format!("grep -n '{line}' /office/employees/e1/skills/notes/SKILL.md")], &added), "looking for the new line is not writing it");
+        assert!(!made(&[read, &format!("printf '%s\\n' '{line}' >> workspace/notes.md")], &added), "writing the same words to another file is not the change");
+
+        let longer = change(&format!("# Notes\n{line}\n"), "# Notes\n- Send the weekly summary to the team once the numbers are in, and copy the CEO on it.\n");
+        assert!(made(&[read, &built("p.write_text(p.read_text().replace('are in.', 'are in, and copy the CEO on it.'))")], &longer), "it added to the end of a long line");
+        let swapped = change("# Notes\n- Send the weekly summary on Fridays, once the numbers are in.\n", "# Notes\n- Send the weekly summary on Mondays, once the numbers are in.\n");
+        assert!(made(&[read, &built("p.write_text(p.read_text().replace('Fridays', 'Mondays'))")], &swapped), "it swapped one word in a long line");
+        let quoted = change("# Notes\n", "# Notes\n- Reply \"Thanks, got it\" to each one before lunch.\n");
+        assert!(made(&[read, "cd skills/notes && python3 -c \"p='SKILL.md'; open(p, 'a').write('- Reply \\\"Thanks, got it\\\" to each one before lunch.\\n')\""], &quoted), "the command escaped a quote in the new line");
+
+        assert!(made(&[read], &change("version: 3\n", "version: 4\n")), "with nothing long enough to tell, naming the file is enough");
     }
 
 }
