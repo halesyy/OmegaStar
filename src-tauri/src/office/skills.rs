@@ -288,25 +288,138 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
-/// The run's own top-level calls wrote `path`: a Write, Edit or MultiEdit of it (a relative path is taken from
-/// `employee_dir`), or a shell command naming it in full or as the run's working directory sees it. Calls that
-/// came back as errors do not count. Pure.
-pub(super) fn wrote_file(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
-    let target = lexical(path);
-    let edited = ["Write", "Edit", "MultiEdit"]
-        .into_iter()
-        .flat_map(|tool| claude::office_calls(transcript, tool))
-        .any(|input| input["file_path"].as_str().is_some_and(|f| lexical(&employee_dir.join(f)) == target));
-    if edited {
+/// The run's own top-level calls made `change` to the file at `path`: a Write, Edit or MultiEdit of it (a relative
+/// path is taken from `employee_dir`), a shell command naming it that writes (`shell_writes`), or a call naming it
+/// at all when a writing call of the run also carries the change (`carries`), as a run that writes through a path it
+/// built does. So a run beside it that only read the file did not make it. Calls that came back as errors do not
+/// count. Pure.
+pub(super) fn made_change(transcript: &str, path: &Path, employee_dir: &Path, change: &own_skills::FileChange) -> bool {
+    let calls = claude::own_calls(transcript);
+    file_calls(&calls, path, employee_dir, shell_writes) || file_calls(&calls, path, employee_dir, |_| true) && carries(&calls, path, change)
+}
+
+/// As `made_change`, with every shell command naming `path` counted, reads too: for a guarded file, where putting
+/// back an edit the run only read costs less than letting one it wrote stand. Pure.
+pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
+    file_calls(&claude::own_calls(transcript), path, employee_dir, |_| true)
+}
+
+/// Characters a piece of a change must have before it can tell one run's words from another's.
+const PIECE: usize = 24;
+/// The shortest piece worth looking for when a change has no `PIECE`-long stretch.
+const SHORTEST: usize = 6;
+
+/// A call that may write and names the file's name holds a piece of what `change` put into or took out of a line
+/// (`changed_part`, `pieces_of`), or the change has no piece long enough to tell one run's words from another's.
+fn carries(calls: &[(String, Value)], path: &Path, change: &own_skills::FileChange) -> bool {
+    fn only_in<'a>(text: &'a str, other: &str) -> Vec<&'a str> {
+        let other: HashSet<&str> = other.lines().collect();
+        text.lines().filter(|l| !other.contains(l)).collect()
+    }
+    let (before, after) = (change.before.as_deref().unwrap_or(""), change.after.as_deref().unwrap_or(""));
+    let (added, removed) = (only_in(after, before), only_in(before, after));
+    let pieces: Vec<String> =
+        added.iter().map(|l| changed_part(l, &removed)).chain(removed.iter().map(|l| changed_part(l, &added))).flat_map(|p| pieces_of(&p)).collect();
+    if pieces.is_empty() {
         return true;
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    calls
+        .iter()
+        .filter(|(tool, input)| match tool.as_str() {
+            "Write" | "Edit" | "MultiEdit" => true,
+            "Bash" => input["command"].as_str().is_some_and(shell_writes),
+            _ => false,
+        })
+        .any(|(_, input)| {
+            let mut said = String::new();
+            strings(input, &mut said);
+            said.contains(&name) && pieces.iter().any(|p| said.contains(p.as_str()))
+        })
+}
+
+/// What `line` has that the most alike of `others` does not: the stretch between the start and end they share,
+/// widened to the whole words it cuts when it is shorter than `SHORTEST`. The whole line when `others` is empty.
+fn changed_part(line: &str, others: &[&str]) -> String {
+    let a: Vec<char> = line.chars().collect();
+    let (mut from, mut to) = others
+        .iter()
+        .map(|other| {
+            let b: Vec<char> = other.chars().collect();
+            let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+            let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+            (start, a.len() - end)
+        })
+        .max_by_key(|(start, to)| start + a.len() - to)
+        .unwrap_or((0, a.len()));
+    let part = |from: usize, to: usize| a[from..to].iter().collect::<String>().trim().to_string();
+    if part(from, to).chars().count() < SHORTEST {
+        while from > 0 && a[from - 1].is_alphanumeric() {
+            from -= 1;
+        }
+        while to < a.len() && a[to].is_alphanumeric() {
+            to += 1;
+        }
+    }
+    part(from, to)
+}
+
+/// Stretches of `part` a shell or a script would write as typed, split at quotes, backslashes, `$` and backticks,
+/// cut into `PIECE`-long pieces; the longest stretch when none is that long, if it has at least `SHORTEST`.
+fn pieces_of(part: &str) -> Vec<String> {
+    let stretches: Vec<Vec<char>> = part.split(['"', '\'', '\\', '$', '`']).map(|s| s.trim().chars().collect()).collect();
+    let chunks: Vec<String> = stretches.iter().flat_map(|s| s.as_chunks::<PIECE>().0.iter().map(|c| c.iter().collect())).collect();
+    if !chunks.is_empty() {
+        return chunks;
+    }
+    stretches.into_iter().max_by_key(Vec::len).filter(|s| s.len() >= SHORTEST).map(|s| s.into_iter().collect()).into_iter().collect()
+}
+
+/// Every string in `v`, one per line, onto `out`.
+fn strings(v: &Value, out: &mut String) {
+    match v {
+        Value::String(s) => {
+            out.push_str(s);
+            out.push('\n');
+        }
+        Value::Array(items) => items.iter().for_each(|x| strings(x, out)),
+        Value::Object(fields) => fields.values().for_each(|x| strings(x, out)),
+        _ => {}
+    }
+}
+
+/// A shell command can change a file: a redirect into one (not `/dev/null` or another stream), a call with "write"
+/// in it, or a command that edits, moves or removes files. Errs towards yes. Pure.
+fn shell_writes(command: &str) -> bool {
+    let redirect = command.match_indices('>').any(|(i, _)| {
+        let arrow = command[..i].ends_with(['-', '=']);
+        let to = command[i + 1..].trim_start_matches('>').trim_start();
+        !arrow && !to.starts_with('&') && !to.starts_with("/dev/null")
+    });
+    let words: Vec<&str> = command.split(|c: char| c.is_whitespace() || ";|&()`\"'".contains(c)).filter(|w| !w.is_empty()).collect();
+    let in_place = |tool: &str| {
+        words.iter().enumerate().filter(|(_, w)| **w == tool).any(|(i, _)| {
+            words[i + 1..].iter().take_while(|w| w.starts_with('-')).any(|f| *f == "--in-place" || (!f.starts_with("--") && f.contains('i')))
+        })
+    };
+    redirect
+        || command.contains("write")
+        || words.iter().any(|w| ["tee", "mv", "cp", "rm", "truncate", "patch"].contains(w))
+        || (words.contains(&"git") && words.iter().any(|w| ["checkout", "restore", "apply"].contains(w)))
+        || in_place("sed")
+        || in_place("perl")
+}
+
+fn file_calls(calls: &[(String, Value)], path: &Path, employee_dir: &Path, shell: fn(&str) -> bool) -> bool {
+    let target = lexical(path);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let near = if path.parent() == Some(employee_dir) { name } else { format!("../{name}") };
     let full = path.to_string_lossy();
-    claude::office_calls(transcript, "Bash")
-        .iter()
-        .filter_map(|input| input["command"].as_str())
-        .any(|c| c.contains(full.as_ref()) || c.contains(&near))
+    calls.iter().any(|(tool, input)| match tool.as_str() {
+        "Write" | "Edit" | "MultiEdit" => input["file_path"].as_str().is_some_and(|f| lexical(&employee_dir.join(f)) == target),
+        "Bash" => input["command"].as_str().is_some_and(|c| (c.contains(full.as_ref()) || c.contains(&near)) && shell(c)),
+        _ => false,
+    })
 }
 
 /// `p` with `.` and `..` resolved without touching the disk.
@@ -439,6 +552,16 @@ mod tests {
         json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "is_error": error, "content": "done" }] } }).to_string()
     }
 
+    /// `made_change` for a change none of the calls carry, so only a write of the file counts.
+    fn wrote_file(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
+        let change = own_skills::FileChange {
+            change: SkillChange { skill: "notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
+            before: None,
+            after: Some("A line that none of these calls carry.\n".into()),
+        };
+        made_change(transcript, path, employee_dir, &change)
+    }
+
     #[test]
     fn wrote_file_reads_the_runs_own_calls() {
         let employee_dir = Path::new("/office/employees/e1");
@@ -465,6 +588,68 @@ mod tests {
             result("t2", false),
         ];
         assert!(!wrote(&handbook, page), "the employee's own CLAUDE.md is not the company page");
+    }
+
+    #[test]
+    fn a_shell_command_that_only_reads_a_skill_did_not_write_it() {
+        let employee_dir = Path::new("/office/employees/e1");
+        let skill = Path::new("/office/employees/e1/skills/notes/SKILL.md");
+        let wrote = |command: &str| wrote_file(&[call("t1", "Bash", json!({ "command": command })), result("t1", false)].join("\n"), skill, employee_dir);
+
+        assert!(!wrote("grep -n \"Delivery\" \"/office/employees/e1/skills/notes/SKILL.md\""));
+        assert!(!wrote("sed -n '1,40p' /office/employees/e1/skills/notes/SKILL.md 2>/dev/null"));
+        assert!(!wrote("cat /office/employees/e1/skills/notes/SKILL.md 2>&1 | head -5 > /dev/null"));
+        assert!(!wrote("diff /office/employees/e1/skills/notes/SKILL.md /tmp/old.md && echo same"));
+        assert!(!wrote("grep -c x /office/employees/e1/skills/notes/SKILL.md &>/dev/null || echo none >&2"));
+
+        assert!(wrote("cat > /office/employees/e1/skills/notes/SKILL.md <<'EOF'\n# Notes\nEOF"));
+        assert!(wrote("F=/office/employees/e1/skills/notes/SKILL.md; printf '%s\\n' '- A line.' >> \"$F\""));
+        assert!(wrote("sed -i '' 's/old/new/' /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("perl -pi -e 's/old/new/' /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("python3 - <<'EOF'\nfrom pathlib import Path\np = Path(\"/office/employees/e1/skills/notes/SKILL.md\")\np.write_text(p.read_text() + \"x\")\nEOF"));
+        assert!(wrote("cp /tmp/new.md /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("echo '- A line.' | tee -a /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("rm /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("./check.sh 2> /office/employees/e1/skills/notes/SKILL.md"));
+        assert!(wrote("./check.sh &>/office/employees/e1/skills/notes/SKILL.md"));
+        assert!(!wrote("grep -n 'café → menu' /office/employees/e1/skills/notes/SKILL.md 2>/dev/null"), "a word in any script reads like any other");
+        assert!(wrote("echo '- Order the café menu → Fridays.' >> /office/employees/e1/skills/notes/SKILL.md"));
+
+        let read = [call("t1", "Bash", json!({ "command": "grep -n Delivery ../CLAUDE.md" })), result("t1", false)].join("\n");
+        assert!(may_have_written(&read, Path::new("/office/employees/CLAUDE.md"), employee_dir), "a guarded file still counts a read");
+    }
+
+    #[test]
+    fn a_run_that_names_a_skill_and_writes_what_changed_made_the_change() {
+        let employee_dir = Path::new("/office/employees/e1");
+        let skill = Path::new("/office/employees/e1/skills/notes/SKILL.md");
+        let change = |before: &str, after: &str| own_skills::FileChange {
+            change: SkillChange { skill: "notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
+            before: Some(before.into()),
+            after: Some(after.into()),
+        };
+        let made = |commands: &[&str], c: &own_skills::FileChange| {
+            let calls: Vec<String> = commands.iter().enumerate().flat_map(|(i, command)| [call(&format!("t{i}"), "Bash", json!({ "command": command })), result(&format!("t{i}"), false)]).collect();
+            made_change(&calls.join("\n"), skill, employee_dir, c)
+        };
+        let read = "grep -n summary /office/employees/e1/skills/notes/SKILL.md";
+        let built = |python: &str| format!("cd skills/notes && python3 - <<'EOF'\nfrom pathlib import Path\np = Path('SKILL.md')\n{python}\nEOF");
+        let line = "- Send the weekly summary to the team once the numbers are in.";
+
+        let added = change("# Notes\n", &format!("# Notes\n{line}\n"));
+        assert!(made(&[read, &built(&format!("p.write_text(p.read_text() + '{line}\\n')"))], &added), "it wrote through a path it built, and that write carries the new line");
+        assert!(!made(&[read], &added), "a run beside it that only read the file did not make the change");
+        assert!(!made(&[&format!("grep -n '{line}' /office/employees/e1/skills/notes/SKILL.md")], &added), "looking for the new line is not writing it");
+        assert!(!made(&[read, &format!("printf '%s\\n' '{line}' >> workspace/notes.md")], &added), "writing the same words to another file is not the change");
+
+        let longer = change(&format!("# Notes\n{line}\n"), "# Notes\n- Send the weekly summary to the team once the numbers are in, and copy the CEO on it.\n");
+        assert!(made(&[read, &built("p.write_text(p.read_text().replace('are in.', 'are in, and copy the CEO on it.'))")], &longer), "it added to the end of a long line");
+        let swapped = change("# Notes\n- Send the weekly summary on Fridays, once the numbers are in.\n", "# Notes\n- Send the weekly summary on Mondays, once the numbers are in.\n");
+        assert!(made(&[read, &built("p.write_text(p.read_text().replace('Fridays', 'Mondays'))")], &swapped), "it swapped one word in a long line");
+        let quoted = change("# Notes\n", "# Notes\n- Reply \"Thanks, got it\" to each one before lunch.\n");
+        assert!(made(&[read, "cd skills/notes && python3 -c \"p='SKILL.md'; open(p, 'a').write('- Reply \\\"Thanks, got it\\\" to each one before lunch.\\n')\""], &quoted), "the command escaped a quote in the new line");
+
+        assert!(made(&[read], &change("version: 3\n", "version: 4\n")), "with nothing long enough to tell, naming the file is enough");
     }
 
 }

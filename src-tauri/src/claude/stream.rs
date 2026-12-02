@@ -539,14 +539,19 @@ pub fn transcript_outcome(transcript: &str, home: &Path) -> Option<Outcome> {
 
 /// The input of every top-level call of `tool` that did not come back as an error, in order.
 pub fn office_calls(transcript: &str, tool: &str) -> Vec<Value> {
+    own_calls(transcript).into_iter().filter(|(name, _)| name == tool).map(|(_, input)| input).collect()
+}
+
+/// The tool and input of every top-level call that did not come back as an error, in order.
+pub fn own_calls(transcript: &str) -> Vec<(String, Value)> {
     let mut calls = vec![];
     let mut failed = HashSet::new();
     for v in json_lines(transcript).filter(|v| !is_nested(v)) {
         let blocks = v["message"]["content"].as_array().cloned().unwrap_or_default();
         match v["type"].as_str() {
             Some("assistant") => {
-                for b in blocks.into_iter().filter(|b| b["type"] == "tool_use" && b["name"] == tool) {
-                    calls.push((b["id"].as_str().unwrap_or("").to_string(), b["input"].clone()));
+                for b in blocks.into_iter().filter(|b| b["type"] == "tool_use") {
+                    calls.push((b["id"].as_str().unwrap_or("").to_string(), (b["name"].as_str().unwrap_or("").to_string(), b["input"].clone())));
                 }
             }
             Some("user") => {
@@ -557,7 +562,7 @@ pub fn office_calls(transcript: &str, tool: &str) -> Vec<Value> {
             _ => {}
         }
     }
-    calls.into_iter().filter(|(id, _)| !failed.contains(id)).map(|(_, input)| input).collect()
+    calls.into_iter().filter(|(id, _)| !failed.contains(id)).map(|(_, call)| call).collect()
 }
 
 /// Your messages steered into the run while it worked, in order.
