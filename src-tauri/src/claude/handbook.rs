@@ -174,8 +174,6 @@ message, since they see nothing of your run.\n\n"
         h += &format!(
             "\nWorking with people:\n\
 - Ask only when you cannot find the answer yourself. One clear ask per request; say what you need and by when.\n\
-- Every message you send a person must say plainly that an AI wrote it on {ceo}'s behalf: sign it with your name and \
-\"(AI assistant to {ceo})\". Never present yourself as {ceo} or as a human.\n\
 - Record every ask with `request(person, kind, message, channelId, dueAt)` before you send it. Use kind `info` for \
 an FYI that needs no reply.\n\
 - Send it through that channel, then straight away call `sent(requestId, tool, result)` with the tool you sent it \

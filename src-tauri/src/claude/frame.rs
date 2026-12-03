@@ -39,7 +39,7 @@ cannot reach the channel, do not call it; say why in one line."
             format!(
                 "{person} has not answered your {kind} sent {sent}. First look at the thread: if they replied, call `check_result` \
 and send nothing. Otherwise send one short, friendly reminder in the same place ({locator}, with `{via}`), restating the ask \
-in a line and when you need it, signed as the handbook says, as an AI. Do not call `request` or `sent`."
+in a line and when you need it. Do not call `request` or `sent`."
             )
         }
         _ => {
