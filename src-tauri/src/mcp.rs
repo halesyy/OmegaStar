@@ -151,8 +151,8 @@ fn tools() -> Value {
             "inputSchema": obj(json!({
                 "waitingFor": { "type": "string", "description": "What you are waiting for, so a colleague would recognise it: who or where it comes from, what it is about, and where it would land, e.g. 'Reply from the supplier Northwind to our quote request of 3 March, to our support inbox'." },
                 "how": { "type": "string", "description": "How you will look for it yourself, what you will do when it comes, and what you will do if the date passes without it." },
-                "inDays": { "type": "number", "description": "Days from now until the day you will chase it or give up on it (0.25, six hours, to 180). Give this or at: there is no default." },
-                "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time you will chase it or give up on it, in the office's time zone, e.g. '2026-12-04 09:00'. At least six hours away and at most 180 days." },
+                "inDays": { "type": "number", "description": "Days from now until the day you will chase it or give up on it (0 to 180, fractions allowed: 0.04 is about an hour). Give this or at: there is no default." },
+                "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time you will chase it or give up on it, in the office's time zone, e.g. '2026-12-04 09:00'. At most 180 days away." },
                 "look": { "type": "boolean", "description": "Whether OmegaStar also looks for it now and then, as how says (default true). Pass false when a colleague's routine already reads that place, or when it cannot be looked for without the person you work for, such as a page behind their own sign-in." }
             }), &["waitingFor", "how"]),
         }),
@@ -330,8 +330,8 @@ fn tools() -> Value {
                 "id": { "type": "string", "description": "Omit to set a new check; pass one of your open checks' ids (my_checks lists them) to change only the fields you pass." },
                 "what": { "type": "string", "description": "What you will find out, in one sentence. Required for a new check." },
                 "how": { "type": "string", "description": "Where or how you will look: the command, the page, who to ask. Specific enough that a future run can do it cold. Required for a new check." },
-                "inDays": { "type": "number", "description": "Days from now until it is worth checking (0.25, six hours, to 180; default 7 for a new check). Checks are at least six hours away." },
-                "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time it is due, in the office's time zone, e.g. '2026-12-04 09:00'. At least six hours away and at most 180 days." }
+                "inDays": { "type": "number", "description": "Days from now until it is worth checking (0 to 180, fractions allowed: 0.04 is about an hour; default 7 for a new check)." },
+                "at": { "type": "string", "description": "Instead of inDays, never both: the exact date and time it is due, in the office's time zone, e.g. '2026-12-04 09:00'. At most 180 days away." }
             }), &[]),
         },
         {

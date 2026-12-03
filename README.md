@@ -152,7 +152,7 @@ OmegaStar is free and open source; you pay for your Claude plan as usual. It run
 <details>
 <summary><b>Will an employee spam my colleagues or pretend to be me?</b></summary>
 
-Employees are told to ask only when stuck, send one clear request and sign as your AI assistant, and each request gets one nudge at most. Those are instructions to the model; OmegaStar itself sends nothing. The hard stop is Supervised: a messaging tool you haven't allowed stays blocked until you approve it.
+Employees are told to ask only when stuck and send one clear request, and each request gets one nudge at most. Those are instructions to the model; OmegaStar itself sends nothing. The hard stop is Supervised: a messaging tool you haven't allowed stays blocked until you approve it.
 
 </details>
 
@@ -182,7 +182,7 @@ Fair. Nobody builds a company alone, which is why real people sit on the org cha
 OmegaStar runs your own Claude Code under your own login, so your use is covered by Anthropic's terms for your plan and its [Usage Policy](https://www.anthropic.com/legal/aup). In particular:
 
 - Use your own account. Don't share a login or run OmegaStar for other people on your subscription.
-- You are responsible for what your employees do through their tools, including messages to real people. Employees are instructed to sign every message as an AI assistant; keep it that way.
+- You are responsible for what your employees do through their tools, including messages to real people. If you want employees to say they are AI or sign as your assistant, write that on your company page.
 - Pro and Max limits assume ordinary, individual use. For heavy or round-the-clock schedules, an API key or a Team or Enterprise plan is the better fit.
 
 OmegaStar is an independent project, not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.

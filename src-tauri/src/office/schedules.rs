@@ -6,8 +6,6 @@ use crate::gh::{Gh, GhError, PrLink};
 /// Checks an employee may hold open at once: a stop for a run that sets checks without end, far above what real work
 /// holds. An open check costs nothing until it is due, and due checks already run one at a time per employee.
 const MAX_OPEN_CHECKS: usize = 1000;
-/// The soonest a check comes due: a check waits for something to show, it does not poll for it.
-const MIN_CHECK_HOURS: i64 = 6;
 /// Days a pull request watch waits before it comes due as a plain check: a pull request nobody merged or closed in a
 /// month is one to look at yourself.
 const PR_WATCH_DAYS: i64 = 30;
@@ -272,9 +270,6 @@ impl Office {
         if id.is_some() && what.is_empty() && how.is_empty() && wanted.is_none() {
             return Err(AppError::invalid("pass what, how, inDays or at with the id: only what you pass changes"));
         }
-        let soonest = at + chrono::Duration::hours(MIN_CHECK_HOURS);
-        let raised = wanted.is_some_and(|w| w < soonest);
-        let due_at = wanted.map(|w| w.max(soonest));
         let (c, said) = {
             let db = self.db();
             match id {
@@ -296,8 +291,8 @@ impl Office {
                     if !how.is_empty() {
                         c.how = how;
                     }
-                    let passed = due_at.is_none() && c.due_at <= at;
-                    c.due_at = due_at.unwrap_or(c.due_at);
+                    let passed = wanted.is_none() && c.due_at <= at;
+                    c.due_at = wanted.unwrap_or(c.due_at);
                     db.save_check(&c)?;
                     let said = if passed {
                         "Only what you passed changed, and it keeps its id. Its due date has already passed: once that date's run is done, it comes back only if you pass inDays or at. "
@@ -307,7 +302,7 @@ impl Office {
                     (c, said)
                 }
                 None => {
-                    let due_at = due_at.unwrap_or(at + chrono::Duration::days(7));
+                    let due_at = wanted.unwrap_or(at + chrono::Duration::days(7));
                     let open = db.checks(&caller.id, Some(CheckState::Open))?;
                     // The check this run is doing closes with check_done or moves by its id, so setting it again is a new check.
                     let doing = db.run(run_id)?.and_then(|r| r.run.check_id().map(String::from));
@@ -344,9 +339,6 @@ impl Office {
         };
         self.sink().org_changed();
         let mut note = String::new();
-        if raised {
-            note.push_str(&format!("Checks come due at least {MIN_CHECK_HOURS} hours out, so this one is due in {MIN_CHECK_HOURS} hours. "));
-        }
         note.push_str(said);
         if c.due_at > at {
             note.push_str("On its due date OmegaStar starts a quiet run of yours to do it, or brings it back into this conversation if you set it in one that is still open. ");
@@ -374,7 +366,7 @@ impl Office {
 
     /// `wait_for`: sets `caller` a wait, an open check for something from outside the office that a colleague who sees
     /// it turn up hands over with `arrived`, and that OmegaStar looks for too unless `look` is false. Its date, which must
-    /// be given, is the day to chase or drop it, at least `MIN_CHECK_HOURS` out. A wait whose what reads the same as one of
+    /// be given, is the day to chase or drop it. A wait whose what reads the same as one of
     /// the caller's open waits not handed over yet moves that one to the new date instead, and takes `look` if given.
     pub fn wait_for_tool(&self, run_id: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let text = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -390,10 +382,8 @@ impl Office {
         };
         let at = now();
         let tz = self.settings()?.zone();
-        let wanted = due_from(args, at, &tz)?
+        let due_at = due_from(args, at, &tz)?
             .ok_or_else(|| AppError::invalid("give inDays or at: the day you will chase it, or give up on it, if it has not come by then"))?;
-        let soonest = at + chrono::Duration::hours(MIN_CHECK_HOURS);
-        let due_at = wanted.max(soonest);
         let (c, moved) = {
             let db = self.db();
             let open = db.checks(&caller.id, Some(CheckState::Open))?;
@@ -431,9 +421,6 @@ impl Office {
         };
         self.sink().org_changed();
         let mut note = String::new();
-        if wanted < soonest {
-            note.push_str(&format!("A wait's date is at least {MIN_CHECK_HOURS} hours out, so this one is in {MIN_CHECK_HOURS} hours. "));
-        }
         if moved {
             note.push_str("You were already waiting for this, so that wait moved to the new date instead of adding another. ");
         }
@@ -1273,15 +1260,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_check_comes_due_six_hours_out_at_the_soonest() {
+    async fn a_check_comes_due_when_asked_an_hour_out_included() {
         let ada = employee_named("ada");
         let (office, dir) = office_with(&ada).await;
         let set = |days: f64| office.check_later_tool("run-1", &ada, &json!({ "what": format!("Is the build green after {days} days?"), "how": "Open the CI page", "inDays": days })).unwrap();
 
-        let soon = set(0.1);
+        let soon = set(1.0 / 24.0);
         let c: Check = serde_json::from_value(soon["check"].clone()).unwrap();
-        assert_eq!(c.due_at - c.created_at, chrono::Duration::hours(MIN_CHECK_HOURS));
-        assert!(soon["note"].as_str().unwrap().starts_with("Checks come due at least 6 hours out, so this one is due in 6 hours. On its due date"));
+        assert_eq!(c.due_at - c.created_at, chrono::Duration::hours(1));
+        assert!(soon["note"].as_str().unwrap().starts_with("On its due date"), "{soon}");
         let later = set(0.5);
         let c: Check = serde_json::from_value(later["check"].clone()).unwrap();
         assert_eq!(c.due_at - c.created_at, chrono::Duration::hours(12));
@@ -1350,11 +1337,11 @@ mod tests {
 
         // A date follows a new check's rules.
         let before = now();
-        let soon = change(json!({ "inDays": 0.1 })).unwrap();
+        let soon = change(json!({ "inDays": 1.0 / 24.0 })).unwrap();
         let after = now();
-        assert!(soon["note"].as_str().unwrap().starts_with("Checks come due at least 6 hours out, so this one is due in 6 hours."));
-        let six = chrono::Duration::hours(MIN_CHECK_HOURS);
-        assert!(stored().due_at >= before + six && stored().due_at <= after + six);
+        assert!(soon["note"].as_str().unwrap().starts_with("Only what you passed changed, and it keeps its id. On its due date"), "{soon}");
+        let hour = chrono::Duration::hours(1);
+        assert!(stored().due_at >= before + hour && stored().due_at <= after + hour);
         assert_eq!(change(json!({ "inDays": 200 })).unwrap_err().message, "inDays must be between 0 and 180");
         assert_eq!(change(json!({ "inDays": 2, "at": "2026-12-04 09:00" })).unwrap_err().message, "give inDays or at, not both");
         assert_eq!(office.checks(&ada.id).unwrap().len(), 1, "nothing was added");
@@ -1671,10 +1658,12 @@ mod tests {
         assert_eq!(error(json!({ "at": "2099-01-01 09:00" })), "at must be within 180 days");
         assert!(error(json!({ "at": "next Tuesday" })).contains("like 2026-12-04 09:00"));
 
-        let soon = set(json!({ "at": (now() + chrono::Duration::hours(2)).to_rfc3339() })).unwrap();
+        let before = now();
+        let soon = set(json!({ "at": (before + chrono::Duration::hours(1)).to_rfc3339() })).unwrap();
         let c: Check = serde_json::from_value(soon["check"].clone()).unwrap();
-        assert_eq!(c.due_at - c.created_at, chrono::Duration::hours(MIN_CHECK_HOURS), "the same six hours at the soonest");
-        assert!(soon["note"].as_str().unwrap().starts_with("Checks come due at least 6 hours out"));
+        assert_eq!(c.due_at, before + chrono::Duration::hours(1));
+        assert!(c.due_at - c.created_at <= chrono::Duration::hours(1));
+        assert!(soon["note"].as_str().unwrap().starts_with("On its due date"), "{soon}");
 
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -1896,8 +1885,9 @@ mod tests {
         assert_eq!((wait.what.as_str(), &wait.wait, wait.run_id.as_deref()), (SUPPLIER, &Some(Wait::default()), Some("run-1")));
         assert_eq!(wait.due_at - wait.created_at, chrono::Duration::days(3));
         assert!(first["note"].as_str().unwrap().starts_with("Colleagues now see this wait at the start of their runs"), "{first}");
-        let soon = set(json!({ "waitingFor": "Did the directory listing go live?", "how": "Open the directory", "inDays": 0.1 })).unwrap();
-        assert!(soon["note"].as_str().unwrap().starts_with("A wait's date is at least 6 hours out, so this one is in 6 hours."), "{soon}");
+        let soon = set(json!({ "waitingFor": "Did the directory listing go live?", "how": "Open the directory", "inDays": 1.0 / 24.0 })).unwrap();
+        let soon: Check = serde_json::from_value(soon["check"].clone()).unwrap();
+        assert_eq!(soon.due_at - soon.created_at, chrono::Duration::hours(1));
 
         for i in 2..MAX_OPEN_CHECKS {
             office.db().save_check(&check(&ada.id, &format!("Did week {i} close?"), now() + chrono::Duration::days(1))).unwrap();
