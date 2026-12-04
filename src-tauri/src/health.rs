@@ -1,10 +1,11 @@
-//! Skill health: what can be noticed about an employee's skills and notes without a model.
+//! Skill health: what can be noticed about an employee's skills, notes and workspace without a model.
 //!
-//! OmegaStar measures; the employee judges. Everything here is a fact about files (sizes, links,
-//! repeated lines, edit counts), so it costs nothing to run after every run. A finding is a reason to
+//! OmegaStar measures; the employee judges. Everything here is a fact about files (sizes, ages, links,
+//! repeated lines, edit counts), so it is cheap enough to run after every run. A finding is a reason to
 //! look, never an order: a long runbook may be one procedure that belongs together, and the tidy that
 //! reads these findings decides.
 
+use crate::backup;
 use crate::catalog;
 use crate::claude::{clip, one_line};
 use crate::model::*;
@@ -36,6 +37,14 @@ const CHURN_EDITS: usize = 3;
 const PAGE_CHARS: usize = 6_000;
 /// Files larger than this are binaries or data, not notes.
 const TEXT_MAX_BYTES: u64 = 256 * 1024;
+/// A file in `workspace/` nobody has changed for this many days is old: work in progress is touched more often
+/// than every two weeks, so what is left is mostly what finished work left behind.
+const OLD_FILE_DAYS: i64 = 14;
+/// Old files are worth a tidy once they add up past this: every backup copies them, and below a gigabyte a
+/// backup barely notices them.
+const OLD_FILES_BYTES: u64 = 1024 * 1024 * 1024;
+/// Where an old files finding points.
+pub const WORKSPACE: &str = "workspace/";
 
 /// A skill as the check reads it: its name, its SKILL.md text, and its other markdown files as
 /// (relative path, text).
@@ -263,6 +272,47 @@ fn keeps_dates(rel: &str) -> bool {
     name.eq_ignore_ascii_case("facts.md") || name.eq_ignore_ascii_case("examples.md")
 }
 
+/// The bytes of files in `workspace` that a backup keeps and nobody has changed for `OLD_FILE_DAYS`, by where they
+/// sit: the first two parts of their path inside it (`builds/site-redesign`, `downloads/report.zip`).
+pub(crate) fn old_files(workspace: &Path, now: Ts) -> BTreeMap<String, u64> {
+    let before = std::time::SystemTime::from(now - chrono::Duration::days(OLD_FILE_DAYS));
+    let mut by_place = BTreeMap::new();
+    backup::each_kept_file(workspace, &mut |path, meta| {
+        if meta.modified().is_ok_and(|t| t <= before) {
+            let rel = path.strip_prefix(workspace).unwrap_or(path);
+            let place = rel.components().take(2).map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            *by_place.entry(place).or_default() += meta.len();
+        }
+    });
+    by_place
+}
+
+/// A size as people read it: "3.4 GB", "640 MB", "12 KB".
+fn bytes(n: u64) -> String {
+    const MB: u64 = 1024 * 1024;
+    match n {
+        n if n >= 1024 * MB => format!("{:.1} GB", n as f64 / (1024 * MB) as f64),
+        n if n >= MB => format!("{} MB", n / MB),
+        n => format!("{} KB", n.div_ceil(1024)),
+    }
+}
+
+/// What to say when old files (`old_files`) add up past `OLD_FILES_BYTES`: the total and the three biggest places.
+fn old_files_detail(by_place: &BTreeMap<String, u64>) -> Option<String> {
+    let total: u64 = by_place.values().sum();
+    if total <= OLD_FILES_BYTES {
+        return None;
+    }
+    let mut biggest: Vec<(&String, &u64)> = by_place.iter().collect();
+    biggest.sort_by(|a, b| b.1.cmp(a.1));
+    let named = biggest.iter().take(3).map(|(place, n)| format!("{place} ({})", bytes(**n))).collect::<Vec<_>>().join(", ");
+    Some(format!(
+        "{} of files in {WORKSPACE} have not changed in {OLD_FILE_DAYS} days, and every backup copies them. Biggest: {named}. Delete what \
+finished work left that can be rebuilt or fetched again; keep notes, scripts and finished work.",
+        bytes(total)
+    ))
+}
+
 /// Open checks past their date, as findings. They come from the database, not the folders, so the
 /// Office adds them to what `check` found.
 pub fn overdue_checks(open: &[Check], now: Ts) -> Vec<HealthFinding> {
@@ -419,6 +469,9 @@ pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, 
         if n >= REPEATED_LINES {
             add(HealthKind::RepeatedEntries, None, Some(rel), format!("{n} of its lines repeat an earlier entry. Keep the open conditions and recent days, and summarize the rest in a line."));
         }
+    }
+    if let Some(detail) = old_files_detail(&old_files(notes_dir, now)) {
+        add(HealthKind::OldFiles, None, Some(WORKSPACE), detail);
     }
 
     // Reachability: every skill should be found by following names from the role skill.
@@ -591,6 +644,68 @@ mod tests {
         fs::write(dir.join("skills/ada/examples.md"), "- Fernbrook order (2026-10-01, 2026-11-01)\n").unwrap();
         fs::write(dir.join("workspace/state.md"), "- Fernbrook order (2026-10-01, 2026-11-01)\n").unwrap();
         assert!(findings(&dir, HealthKind::History).is_empty(), "facts, examples and notes keep their dates");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Writes `len` bytes at `path` (sparse past the first) that nobody has changed for `days` days.
+    fn aged(path: &Path, len: u64, days: u64) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let f = fs::File::create(path).unwrap();
+        f.set_len(len).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+    }
+
+    #[test]
+    fn old_files_are_counted_where_they_sit_as_a_backup_sees_them() {
+        let dir = family("");
+        let ws = dir.join("workspace");
+        aged(&ws.join("builds/site-redesign/out/page.html"), 300, 20);
+        aged(&ws.join("builds/site-redesign/render.mov"), 700, 14);
+        aged(&ws.join("downloads/report.zip"), 500, 30);
+        aged(&ws.join("plan.md"), 40, 60);
+        aged(&ws.join("renders/promo/cut.mp4"), 900, 13);
+        aged(&ws.join("app/node_modules/pkg/index.js"), 900, 60);
+        aged(&ws.join("tools/.venv/lib/site.py"), 900, 60);
+        aged(&ws.join("setup.dmg"), 900, 60);
+        aged(&dir.join("records/2026-03-14-lease/scan.pdf"), 900, 60);
+        let found = old_files(&ws, chrono::Utc::now());
+        let want: BTreeMap<String, u64> = [("builds/site-redesign", 1000), ("downloads/report.zip", 500), ("plan.md", 40)].into_iter().map(|(p, n)| (p.to_string(), n)).collect();
+        assert_eq!(found, want, "fresh files, bulk a backup leaves out, and records are not counted");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_files_past_a_gigabyte_name_the_biggest_places() {
+        const MB: u64 = 1024 * 1024;
+        let places = |sizes: &[(&str, u64)]| sizes.iter().map(|(p, n)| (p.to_string(), *n)).collect::<BTreeMap<String, u64>>();
+        let detail = old_files_detail(&places(&[("logs/run.log", 100 * MB), ("renders/promo", 300 * MB), ("builds/site-redesign", 1536 * MB), ("downloads/report.zip", 640 * MB)]));
+        assert_eq!(
+            detail.as_deref(),
+            Some("2.5 GB of files in workspace/ have not changed in 14 days, and every backup copies them. Biggest: builds/site-redesign (1.5 GB), \
+downloads/report.zip (640 MB), renders/promo (300 MB). Delete what finished work left that can be rebuilt or fetched again; keep notes, scripts and finished work.")
+        );
+        assert_eq!(old_files_detail(&places(&[("builds/site-redesign", 1000 * MB), ("plan.md", 24 * MB)])), None, "a gigabyte is not over the line");
+        assert_eq!(bytes(1500), "2 KB");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_workspace_holding_old_bulk_is_worth_a_look() {
+        let dir = family("");
+        let ws = dir.join("workspace");
+        aged(&ws.join("builds/site-redesign/render.mov"), 1100 * 1024 * 1024, 20);
+        aged(&dir.join("records/2026-03-14-scan/scan.dcm"), 4 * 1024 * 1024 * 1024, 20);
+        let found = findings(&dir, HealthKind::OldFiles);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].skill.as_deref(), found[0].file.as_deref()), (None, Some("workspace/")));
+        assert!(found[0].detail.starts_with("1.1 GB of files in workspace/") && found[0].detail.contains("Biggest: builds/site-redesign (1.1 GB)."), "{}", found[0].detail);
+
+        aged(&ws.join("builds/site-redesign/render.mov"), 1100 * 1024 * 1024, 2);
+        assert!(findings(&dir, HealthKind::OldFiles).is_empty(), "fresh files are work in progress");
+        fs::remove_dir_all(ws.join("builds")).unwrap();
+        aged(&ws.join("app/node_modules/film.bin"), 1100 * 1024 * 1024, 20);
+        aged(&ws.join("tools/.venv/film.bin"), 1100 * 1024 * 1024, 20);
+        assert!(findings(&dir, HealthKind::OldFiles).is_empty(), "bulk a backup leaves out");
         let _ = fs::remove_dir_all(&dir);
     }
 

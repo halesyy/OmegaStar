@@ -823,6 +823,7 @@ export function fullOffice(): World {
     juniper: { findings: [
       { kind: "looseNotes", skill: null, file: "notes/scratch.md", detail: "3 notes sit outside any skill." },
       { kind: "unused", skill: "old-launch-checklist", file: null, detail: "old-launch-checklist hasn't been used in 60 days." },
+      { kind: "oldFiles", skill: null, file: "workspace/", detail: "1.8 GB of files in workspace/ have not changed in 14 days, and every backup copies them. Biggest: builds/booking-widget (1.1 GB), exports/january-bookings.csv (420 MB), renders/promo (180 MB). Delete what finished work left that can be rebuilt or fetched again; keep notes, scripts and finished work." },
     ] },
   };
   w.checks = [
