@@ -127,7 +127,7 @@
 .shell-collapsed .side-team { margin-top: 8px; padding-top: 10px; position: relative; }
 .shell-collapsed .side-team::before { content: ""; position: absolute; top: 0; left: 10px; right: 10px; height: 1px; background: var(--side-line); }
 /* The rail keeps the Inbox count, inside its own button. */
-.shell-collapsed .side-badge { position: absolute; top: 1px; right: -1px; min-width: 20px; height: 16px; padding: 0 5px; font-size: 10.5px; box-shadow: 0 0 0 2px var(--side); }
+.shell-collapsed .side-badge { position: absolute; top: 1px; right: -1px; min-width: 20px; height: 16px; padding: 0 5px; font-size: 11px; box-shadow: 0 0 0 2px var(--side); }
 .shell-collapsed .side-item-on .side-badge { box-shadow: 0 0 0 2px var(--side-on); }
 .shell-collapsed .side-you { justify-content: center; padding: 10px 0 0; }
 
