@@ -80,6 +80,9 @@
 }
 .irow-day { padding: 16px 12px 6px; font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
 .irow-w:first-child .irow-day { padding-top: 8px; }
+.irow-day-n { color: var(--faint); font-weight: 600; }
+/* The counts per project over a grouped Inbox: one line, cut with an ellipsis rather than wrapping. */
+.ilist-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .irow-skel .irow-t, .irow-skel .irow-m { display: flex; align-items: center; height: 18px; }
 
 /* ------------------------------------------------ the open item */

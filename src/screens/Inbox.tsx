@@ -7,6 +7,8 @@ import { decisions, inboxLists, type Decision } from "../lib/decisions";
 import { dayHeading, firstName, typing, whenInline } from "../lib/format";
 import { refreshConversations, useOrg, useProposals, useQuery, useSkillScan } from "../lib/hooks";
 import { setMark } from "../lib/marks";
+import { grouped, projectOf, type Grouping } from "../lib/projects";
+import { storageGet, storageSet } from "../lib/storage";
 import { ms, reducedMotion, useFlip } from "../lib/motion";
 import { clearPending, markPending, usePending } from "../lib/pending";
 import { openChat, openInbox, openRun, useRoute, type InboxView } from "../lib/router";
@@ -32,6 +34,23 @@ const NOTES: Record<Exclude<InboxView, "inbox">, string> = {
   snoozed: "Each comes back at the time you picked, unless parked.",
   archive: "What needed nothing from you.",
 };
+
+/** The Inbox's orders, as its Group menu names them; Newest is the Inbox as it always was. */
+const GROUPINGS: { id: Grouping; label: string }[] = [{ id: "newest", label: "Newest first" }, { id: "project", label: "By project" }, { id: "owner", label: "By owner" }];
+/** Where this device keeps the order you picked. */
+const GROUPING_KEY = "omega.inbox.grouping";
+const savedGrouping = (): Grouping => GROUPINGS.find((g) => g.id === storageGet(GROUPING_KEY))?.id ?? "newest";
+
+/** The employee a row is from: who asked, proposed or wrote. OmegaStar's own alerts are from nobody. */
+function rowEmployee(row: Row): { id: string; name: string } | null {
+  switch (row.kind) {
+    case "alert": return null;
+    case "hire": return { id: row.p.employeeId, name: "" };
+    case "decision": return { id: row.d.run.employeeId, name: row.d.item.employee.name };
+    case "parked": return { id: row.run.employeeId, name: "" };
+    case "archived": return { id: row.item.employee.id, name: row.item.employee.name };
+  }
+}
 
 const kbd = (k: string) => <kbd className="kbd">{k}</kbd>;
 
@@ -112,6 +131,7 @@ export function InboxScreen() {
   const employees = useMemo(() => snap?.employees ?? [], [snap]);
   const people = useMemo(() => snap?.people ?? [], [snap]);
   const [filter, setFilter] = useState<Word | null>(null);
+  const [grouping, setGrouping] = useState<Grouping>(savedGrouping);
   const [keysOpen, setKeysOpen] = useState(false);
   const keysAnchor = useRef<HTMLButtonElement>(null);
   const detailRef = useRef<HTMLElement>(null);
@@ -156,8 +176,19 @@ export function InboxScreen() {
       ...parked.data.map((run): Row => ({ kind: "parked", id: run.id, run })),
     ];
   }, [snoozedDecisions, parked.data, pending]);
+  // Grouped by project or owner, each employee's rows sit under their heading, in the Inbox's own order within it.
+  const projectOfRow = (r: Row) => {
+    const e = rowEmployee(r);
+    return e ? projectOf(e.id, employees) : null;
+  };
+  const ownerOfRow = (r: Row) => {
+    const e = rowEmployee(r);
+    return e ? employees.find((x) => x.id === e.id)?.name ?? (e.name || "Someone who left") : null;
+  };
+  const groupOf = grouping === "project" ? projectOfRow : grouping === "owner" ? ownerOfRow : null;
+  const projects = view === "inbox" && groupOf && inboxRows ? grouped(inboxRows, projectOfRow).groups : [];
   const viewRows: Row[] | null =
-    view === "inbox" ? inboxRows
+    view === "inbox" ? (groupOf && inboxRows ? grouped(inboxRows, groupOf).rows : inboxRows)
     : view === "snoozed" ? laterRows
     : snap && archive.data ? archive.data.flatMap((t: Thread): Row[] => {
       const item = toItem(t, snap, false, ctx);
@@ -523,7 +554,8 @@ export function InboxScreen() {
       ) : (
         <h1 className="ilist-name">{viewTitle}{viewCount ? <span className="ilist-n num"><Roll value={viewCount} /></span> : null}</h1>
       )}
-      <ViewSwitch view={view} counts={{ snoozed: laterRows?.length ?? null, archive: archive.data?.length ?? null }} onPick={pickView} />
+      <ViewSwitch view={view} counts={{ snoozed: laterRows?.length ?? null, archive: archive.data?.length ?? null }} onPick={pickView}
+        lead={view === "inbox" ? <GroupMenu value={grouping} onPick={(g) => { setGrouping(g); storageSet(GROUPING_KEY, g); }} /> : null} />
     </header>
   );
 
@@ -560,12 +592,14 @@ export function InboxScreen() {
     <div className="ibx">
       <section className="ilist" aria-label={viewTitle}>
         {bar(true)}
-        {view === "inbox" ? null : <p className="ilist-note">{NOTES[view]}</p>}
+        {view !== "inbox" ? <p className="ilist-note">{NOTES[view]}</p>
+          : projects.length ? <p className="ilist-note ilist-sum num" aria-label="Open by project">{projects.map((g) => `${g.name} ${g.count}`).join(" · ")}</p> : null}
         {loading ? (
           <div className="irows" aria-hidden>{[64, 78, 56, 70, 60, 74, 52, 66, 72].map((w, i) => <RowSkeleton key={i} w={w} />)}</div>
         ) : listed ? (
           <RowList
-            key={`${view}:${activeFilter ?? "all"}`} rows={listed} selId={sel?.id ?? null} held={held.current}
+            key={`${view}:${activeFilter ?? "all"}:${grouping}`} rows={listed} selId={sel?.id ?? null} held={held.current}
+            groupOf={view === "archive" ? (r) => (r.kind === "archived" ? r.day : null) : view === "inbox" ? groupOf : null} counted={view === "inbox"}
             ctx={{ employees, people }} onSelect={(id) => select(id)}
             onEnter={() => { over.current = true; }}
             onLeave={() => {
@@ -694,9 +728,10 @@ function Swap({ row, phase, leaving, ctx, next, onNext }: { row: Row; phase: Lay
 /** The list: rows that move rather than swap. The open row's grey is one highlight under the rows, in the open row's
  *  slot: when you settle a row it stays where it is (only its height changes) while the row closes and the next row
  *  rises into it; when you move, it slides. A new row drops in as its room opens. The open row is kept in view, clear
- *  of the edges' fades. Day headings in the Archive. */
-function RowList({ rows, selId, held, ctx, onSelect, onEnter, onLeave }: {
-  rows: Row[]; selId: string | null; held: Map<string, Row>; ctx: RowContext;
+ *  of the edges' fades. A heading where `groupOf` changes (the day in the Archive; the project or owner in a grouped
+ *  Inbox, `counted` with how many it holds). */
+function RowList({ rows, selId, held, ctx, groupOf, counted, onSelect, onEnter, onLeave }: {
+  rows: Row[]; selId: string | null; held: Map<string, Row>; ctx: RowContext; groupOf: ((row: Row) => string | null) | null; counted: boolean;
   onSelect: (id: string) => void; onEnter: () => void; onLeave: () => void;
 }) {
   const shown = useLeaving(rows);
@@ -765,7 +800,12 @@ function RowList({ rows, selId, held, ctx, onSelect, onEnter, onLeave }: {
     return () => { window.removeEventListener("keydown", key, true); window.removeEventListener("pointerdown", pointer, true); };
   }, [flip]);
 
-  let day = "";
+  const counts = new Map<string, number>();
+  for (const x of shown) {
+    const g = !x.leaving && groupOf ? groupOf(x.row) : null;
+    if (g) counts.set(g, (counts.get(g) ?? 0) + 1);
+  }
+  let last: string | null = null;
   return (
     <div
       ref={(el) => { flip.current = el; fade.current = el; }}
@@ -773,13 +813,14 @@ function RowList({ rows, selId, held, ctx, onSelect, onEnter, onLeave }: {
     >
       <div ref={hl} className="irow-hl" aria-hidden />
       {shown.map(({ row, leaving }) => {
-        const heading = row.kind === "archived" && row.day !== day ? row.day : null;
-        if (row.kind === "archived") day = row.day;
+        const g = groupOf ? groupOf(row) : null;
+        const heading = g !== null && g !== last ? g : null;
+        last = g;
         const on = !leaving && row.id === selId;
         return (
           <div key={row.id} data-key={row.id} className={`irow-w collapse ${on ? "irow-w-on" : ""}`} data-open={!leaving}>
             <div>
-              {heading ? <div className="irow-day">{heading}</div> : null}
+              {heading ? <div className="irow-day">{heading}{counted && counts.get(heading) ? <span className="irow-day-n num"> {counts.get(heading)}</span> : null}</div> : null}
               <InboxRow id={row.id} view={rowView(row, ctx)} selected={on} held={held.has(row.id)} onSelect={() => onSelect(row.id)} />
             </div>
           </div>
@@ -895,9 +936,10 @@ function Chips({ counts, total, active, onPick, loading }: { counts: Map<Word, n
 
 /** The way to Later and the Archive, at the end of the list's bar. The open one stays lit, and pressing it again goes
  *  back to the Inbox. Each says how many it holds, the Archive's once it has been read. */
-function ViewSwitch({ view, counts, onPick }: { view: InboxView; counts: Record<Exclude<InboxView, "inbox">, number | null>; onPick: (v: InboxView) => void }) {
+function ViewSwitch({ view, counts, onPick, lead }: { view: InboxView; counts: Record<Exclude<InboxView, "inbox">, number | null>; onPick: (v: InboxView) => void; lead: ReactNode }) {
   return (
     <div className="ilist-views" role="group" aria-label="Show">
+      {lead}
       {SIDE_VIEWS.map((v) => {
         const label = VIEW_LABEL[v.id];
         return (
@@ -910,6 +952,33 @@ function ViewSwitch({ view, counts, onPick }: { view: InboxView; counts: Record<
         );
       })}
     </div>
+  );
+}
+
+/** How the Inbox is ordered: Newest first (as it always was), or under a heading per project or per owner, with a line
+ *  of counts per project on top. Lit while grouped. */
+function GroupMenu({ value, onPick }: { value: Grouping; onPick: (g: Grouping) => void }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const label = GROUPINGS.find((g) => g.id === value)!.label;
+  return (
+    <>
+      <button
+        ref={anchor} type="button" className="btn btn-ghost btn-icon" aria-pressed={value !== "newest"} aria-label={`Order: ${label}`}
+        aria-haspopup="menu" aria-expanded={open} data-tip={open ? undefined : label} onClick={() => setOpen((o) => !o)}
+      >
+        <Icon name="layers" size={15} />
+      </button>
+      <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} width={180} align="end">
+        <div className="menu" role="menu" aria-label="Order the Inbox">
+          {GROUPINGS.map((g) => (
+            <button key={g.id} type="button" role="menuitemradio" aria-checked={g.id === value} className="menu-item" onClick={() => { setOpen(false); onPick(g.id); }}>
+              <span className="grow">{g.label}</span>{g.id === value ? <Icon name="check" size={13} /> : null}
+            </button>
+          ))}
+        </div>
+      </Popover>
+    </>
   );
 }
 
