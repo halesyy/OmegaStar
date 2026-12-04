@@ -69,7 +69,7 @@ export function ClearancePicker({ value, onChange }: { value: Clearance; onChang
       <button type="button" role="radio" aria-checked={value === "supervised"} className="clearance-opt" onClick={() => onChange("supervised")}>
         <span className="clearance-icon"><Icon name="shield" size={15} /></span>
         <span className="stack">
-          <span className="clearance-title">Supervised <span className="pill pill-outline" style={{ height: 18, fontSize: 10.5 }}>Recommended</span></span>
+          <span className="clearance-title">Supervised <span className="pill pill-outline" style={{ height: 18, fontSize: 11 }}>Recommended</span></span>
           <span className="clearance-desc">Edits files in their own workspace and uses the tools you've allowed. Anything else is blocked and shown to you with an "Allow" button.</span>
         </span>
       </button>

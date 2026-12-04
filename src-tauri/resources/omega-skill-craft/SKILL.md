@@ -4,8 +4,8 @@ description: How you grow. Use whenever you learn a procedure, preference, corre
 ---
 
 Your skills are how you work. A lesson you do not write down is lost, but not every lesson is a skill edit:
-*Where each lesson goes* names the four homes. A skill exists to make your *process* predictable: the same
-steps every run, not the same words.
+*Where each lesson goes* names the homes. A skill exists to make your *process* predictable: the same steps
+every run, not the same words.
 
 Your skills say how things are now. OmegaStar keeps every earlier version, and the person you work for can
 undo any change, so a skill is never a log of what changed.
@@ -48,7 +48,7 @@ skill.
 ## Where each lesson goes
 
 What you learn lives for different lengths of time, so it has different homes. Mixing them is how a
-procedure turns into a diary that every run has to read. Your handbook names the same four homes.
+procedure turns into a diary that every run has to read. Your handbook names the same homes.
 
 - **Skills**, for how you work: the steps, the commands and what done looks like, each step with its
   completion criterion, in the leaf's `SKILL.md`.
@@ -57,6 +57,8 @@ procedure turns into a diary that every run has to read. Your handbook names the
   entries summarized in a line each, keeping every id and outcome someone might look up). Data files
   (`.json`, `.csv`, ledgers) live here too, never in a skill.
 - **`check_later`**, for what can only be done or looked at on a later date.
+- **Your profile and what you own**, for your role: your title, the lines under it and What you own.
+  Your handbook says when and how to change them.
 - **The company page**, for what is true for everyone at the company. When the person you work for
   teaches you something true for everyone, propose it in the same run with `propose_company_line`.
   When it changes a line already on the page, pass that line in `replaces`, so yours takes its place.

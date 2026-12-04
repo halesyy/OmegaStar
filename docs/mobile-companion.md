@@ -687,4 +687,3 @@ These are assumptions in this design that were not confirmed against documentati
 | Keep the computer awake while a phone is paired | No for version 1 |
 | Where the relay lives | A private repository, at `relay.abramindustries.com` |
 | Phones per computer | One |
-| How the app is sold | Paid upfront, which needs no accounts |
