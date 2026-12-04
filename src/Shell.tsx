@@ -122,7 +122,7 @@ export function Shell({ arriving = false }: { arriving?: boolean }) {
     case "chat": page = <ConversationScreen route={route} />; break;
     case "inbox": page = <InboxScreen />; break;
     case "activity": page = <ActivityScreen view={route.view} />; break;
-    case "settings": page = <SettingsScreen />; break;
+    case "settings": page = <SettingsScreen group={route.group ?? null} />; break;
     case "analytics": page = <AnalyticsScreen />; break;
     case "run": page = <RunRedirect key={route.runId} runId={route.runId} />; break;
   }
