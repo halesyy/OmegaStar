@@ -31,7 +31,7 @@ const LOG: &str = "omega.log";
 const INSTALLERS: [&str; 11] = ["dmg", "pkg", "exe", "msi", "AppImage", "deb", "rpm", "snap", "apk", "aab", "ipa"];
 /// Dependency, build and cache folders, left out wherever they are in the office folder.
 const BULK_DIRS: [&str; 12] = ["node_modules", "target", ".gradle", "DerivedData", "Pods", "__pycache__", ".venv", ".cache", ".next", ".turbo", "build", "dist"];
-const LEFT_OUT_NOTE: &str = "App installers and bundles, Python environments, and dependency, build and cache folders (such as node_modules, target, build and dist) are not in this backup.";
+const LEFT_OUT_NOTE: &str = "App installers and bundles, Python environments, and dependency, build and cache folders (such as node_modules, target, build and dist) are not in this backup, unless an employee keeps them as a record.";
 const GB: u64 = 1024 * 1024 * 1024;
 pub const RESTORE_STEPS: &str = "Quit OmegaStar from the tray, replace the contents of the office folder with the contents \
 of this zip, then start OmegaStar.";
@@ -267,7 +267,8 @@ fn hash_files(root: &Path, dir: &Path, whole: bool, h: &mut DefaultHasher) {
     for item in items(root, dir, whole).unwrap_or_default() {
         match item {
             Item::Dir { path, whole, .. } => hash_files(root, &path, whole, h),
-            Item::File { name, meta, .. } if !(dir == root && name == LOG) => {
+            Item::File { name, path, .. } if !(dir == root && name == LOG) => {
+                let meta = fs::metadata(&path).ok();
                 name.hash(h);
                 meta.as_ref().map(|m| m.len()).hash(h);
                 meta.and_then(|m| m.modified().ok()).hash(h);

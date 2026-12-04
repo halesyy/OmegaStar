@@ -495,7 +495,7 @@ front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for propos
 
     format!(
         "This run tidies your own skills and notes. It does not perform any procedure and it does not investigate: read your \
-skills and notes, use a tool only to settle an unfinished note, and change nothing outside your skills, `workspace/` and checks. Nobody is \
+skills and notes, use a tool only to settle an unfinished note or clear old files, and change nothing outside your skills, `workspace/` and checks. Nobody is \
 watching: work autonomously. Follow `omega-skill-craft` for every skill you write, and do not rewrite what works: a change that \
 is not needed is churn.\n\n{b}{steps}"
     )

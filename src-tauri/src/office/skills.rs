@@ -30,7 +30,7 @@ impl Office {
     /// The employee's old-files finding, measured at most once a minute (see `Inner::old_files`).
     fn old_files(&self, employee_id: &str, at: Ts) -> Option<HealthFinding> {
         if let Some((when, found)) = lock(&self.0.old_files).get(employee_id) {
-            if at - *when < chrono::Duration::minutes(1) {
+            if (chrono::Duration::zero()..chrono::Duration::minutes(1)).contains(&(at - *when)) {
                 return found.clone();
             }
         }
