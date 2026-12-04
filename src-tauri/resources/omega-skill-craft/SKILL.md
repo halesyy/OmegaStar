@@ -55,7 +55,11 @@ procedure turns into a diary that every run has to read. Your handbook names the
 - **Notes in `workspace/`**, for where things stand and what is open: one notes file per piece of
   ongoing work, holding only what the next run needs (open conditions and the last few days, older
   entries summarized in a line each, keeping every id and outcome someone might look up). Data files
-  (`.json`, `.csv`, ledgers) live here too, never in a skill.
+  (`.json`, `.csv`, ledgers) live here too, never in a skill. When a piece of work is done, delete what
+  it left that can be rebuilt or fetched again.
+- **Records in `records/`**, for documents kept for the long term (a scan, a test result, a signed
+  letter, a bill): one folder each, named by its date and what it is, listed in `records/index.md`.
+  Backups keep it whole. Never delete, move or overwrite a record unless the person you work for asks.
 - **`check_later`**, for what can only be done or looked at on a later date.
 - **Your profile and what you own**, for your role: your title, the lines under it and What you own.
   Your handbook says when and how to change them.
