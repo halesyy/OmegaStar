@@ -40,7 +40,7 @@ pub fn signature(findings: &[HealthFinding]) -> Vec<String> {
     findings.iter().map(key).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-/// How a signature records the size a tidy left a file at: `size|<skill>|<file>|<characters>`.
+/// How a signature records the size a tidy left a place at: `size|<skill>|<file>|<size>`, as `size` measures it.
 const SIZE: &str = "size|";
 
 /// The file a finding points to, as `<skill>|<file>` (no skill for a notes file).
@@ -48,10 +48,15 @@ fn place(f: &HealthFinding) -> Option<String> {
     Some(format!("{}|{}", f.skill.as_deref().unwrap_or(""), f.file.as_deref()?))
 }
 
-/// How many characters the file at `place` holds; `None` when it is gone.
-fn chars(employee_dir: &Path, place: &str) -> Option<usize> {
+/// How big the thing at `place` is: the characters a file holds, or for a folder (a place ending in `/`) the bytes
+/// of its old files (`health::old_files`). `None` when it is gone.
+fn size(employee_dir: &Path, place: &str) -> Option<usize> {
     let (skill, file) = place.split_once('|')?;
     let path = if skill.is_empty() { employee_dir.join(file) } else { own_skills::skills_dir(employee_dir).join(skill).join(file) };
+    if file.ends_with('/') {
+        let old: u64 = path.is_dir().then(|| crate::health::old_files(&path, chrono::Utc::now()).values().sum())?;
+        return Some(usize::try_from(old).unwrap_or(usize::MAX));
+    }
     fs::read_to_string(path).ok().map(|t| t.chars().count())
 }
 
@@ -59,19 +64,19 @@ fn role_place(slug: &str) -> String {
     format!("{slug}|SKILL.md")
 }
 
-/// How long each file a finding points to is now, and the role skill `slug`, by place.
+/// How big each place a finding points to is now (`size`), and the role skill `slug`, by place.
 pub fn sizes(employee_dir: &Path, slug: &str, findings: &[HealthFinding]) -> BTreeMap<String, usize> {
-    findings.iter().filter_map(place).chain([role_place(slug)]).filter_map(|p| Some((p.clone(), chars(employee_dir, &p)?))).collect()
+    findings.iter().filter_map(place).chain([role_place(slug)]).filter_map(|p| Some((p.clone(), size(employee_dir, &p)?))).collect()
 }
 
-/// Adds to a finished tidy's signature how long it left each file it was shown, and the role skill, so a later
-/// look can tell whether one grew back.
+/// Adds to a finished tidy's signature how big it left each place it was shown (`size`), and the role skill, so a
+/// later look can tell whether one grew back.
 pub fn note_sizes(signature: &mut Vec<String>, employee_dir: &Path, slug: &str) {
     signature.retain(|s| !s.starts_with(SIZE));
     let places: BTreeSet<String> =
         signature.iter().filter_map(|k| k.split_once('|').map(|(_, p)| p.to_string())).filter(|p| !p.ends_with('|')).chain([role_place(slug)]).collect();
     for p in places {
-        if let Some(n) = chars(employee_dir, &p) {
+        if let Some(n) = size(employee_dir, &p) {
             signature.push(format!("{SIZE}{p}|{n}"));
         }
     }
@@ -105,8 +110,8 @@ pub struct Situation<'a> {
     pub sizes: &'a BTreeMap<String, usize>,
 }
 
-/// Why a tidy should start whatever the cooldown: a flagged file grew by more than half since the last tidy left
-/// it, or the role skill went past 2.5 times its comfortable size since then. A size the last tidy did not
+/// Why a tidy should start whatever the cooldown: a flagged file, or a workspace's old files, grew by more than
+/// half since the last tidy left it, or the role skill went past 2.5 times its comfortable size since then. A size the last tidy did not
 /// record starts nothing, so a tidy that failed is not retried at once.
 fn outgrown(s: &Situation) -> Option<String> {
     let left = left(s.last?.1);
@@ -647,6 +652,35 @@ mod tests {
         let unrecorded = ["TooLong|ada|SKILL.md".to_string()];
         let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, slug: "ada", sizes: &measured });
         assert_eq!(early, None, "a tidy that recorded no sizes, or failed, starts nothing early");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_files_start_a_tidy_once_and_again_only_when_they_grow_by_half() {
+        let now = chrono::Utc::now();
+        let dir = folder(&[("skills/ada/SKILL.md", 100)]);
+        let old = |rel: &str, len: u64| {
+            let path = dir.join("workspace").join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let f = fs::File::create(path).unwrap();
+            f.set_len(len).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 24 * 60 * 60)).unwrap();
+        };
+        old("builds/site/out.bin", 1000);
+        let found = [HealthFinding { kind: HealthKind::OldFiles, skill: None, file: Some(crate::health::WORKSPACE.into()), detail: String::new() }];
+        let first = due(&Situation { now, findings: &found, last: None, taught: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
+        assert_eq!(first.as_deref(), Some("1 thing to tidy since the last look"));
+
+        let mut seen = signature(&found);
+        note_sizes(&mut seen, &dir, "ada");
+        assert!(seen.contains(&"size||workspace/|1000".to_string()), "{seen:?}");
+        let last = now - chrono::Duration::days(30);
+        let at = || due(&Situation { now, findings: &found, last: Some((last, seen.as_slice())), taught: 0, slug: "ada", sizes: &sizes(&dir, "ada", &found) });
+        assert_eq!(at(), None, "the same old files weeks later start nothing");
+        old("downloads/report.zip", 500);
+        assert_eq!(at(), None, "half as much again is not more than half");
+        old("downloads/notes.zip", 1);
+        assert_eq!(at().as_deref(), Some("`workspace/` grew by more than half since your last tidy"));
         let _ = fs::remove_dir_all(&dir);
     }
 
