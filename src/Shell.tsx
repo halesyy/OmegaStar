@@ -1,5 +1,6 @@
 // The app once you have a company: sidebar, the current page, and the sheets and palette any page can open.
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { call } from "./api/client";
 import type { HireProposal } from "./api/types";
 import { Icon, LogoMark, type IconName } from "./components/Icon";
 import { CommandPalette } from "./components/CommandPalette";
@@ -14,7 +15,7 @@ import { decisions } from "./lib/decisions";
 import { capitalize, firstName, initials, MOD } from "./lib/format";
 import { openChat, openYou, useRoute } from "./lib/router";
 import { YOU_ID } from "./lib/org";
-import { useOrg, useProposals } from "./lib/hooks";
+import { useOrg, useProposals, useQuery } from "./lib/hooks";
 import { dragRegion, macChrome } from "./lib/chrome";
 import { usePresence } from "./lib/motion";
 import { usePending } from "./lib/pending";
@@ -25,6 +26,7 @@ import { workLabel } from "./lib/workTitle";
 import { OrgScreen } from "./screens/Org";
 import { ConversationScreen, RunRedirect } from "./screens/Conversation";
 import { InboxScreen } from "./screens/Inbox";
+import { alertId } from "./screens/InboxItem";
 import { ActivityScreen } from "./screens/Activity";
 import { SettingsScreen } from "./screens/Settings";
 import { AnalyticsScreen } from "./screens/Analytics";
@@ -99,10 +101,12 @@ export function Shell({ arriving = false }: { arriving?: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const proposals = useProposals();
-  // The badge counts decisions: hire proposals, and every entry the Inbox shows, less the answers still on their way
-  // (inside an Undo), so it always matches the Inbox's own count. The dock shows it too.
+  const alerts = useQuery(() => call("alerts"), [], ["alerts:updated"]);
+  // The badge counts decisions: what OmegaStar itself needs you for, hire proposals, and every entry the Inbox shows,
+  // less the answers still on their way (inside an Undo), so it always matches the Inbox's own count. The dock shows it too.
   const pending = usePending();
-  const inboxCount = (proposals ?? []).filter((p) => p.state === "open" && !pending.has(p.id)).length
+  const inboxCount = (alerts.data ?? []).filter((a) => !pending.has(alertId(a))).length
+    + (proposals ?? []).filter((p) => p.state === "open" && !pending.has(p.id)).length
     + decisions((items ?? []).filter((i) => i.status.inbox)).filter((d) => !pending.has(d.id)).length;
   useEffect(() => { void dockBadge(inboxCount); }, [inboxCount]);
 
@@ -122,7 +126,7 @@ export function Shell({ arriving = false }: { arriving?: boolean }) {
     case "chat": page = <ConversationScreen route={route} />; break;
     case "inbox": page = <InboxScreen />; break;
     case "activity": page = <ActivityScreen view={route.view} />; break;
-    case "settings": page = <SettingsScreen />; break;
+    case "settings": page = <SettingsScreen group={route.group ?? null} />; break;
     case "analytics": page = <AnalyticsScreen />; break;
     case "run": page = <RunRedirect key={route.runId} runId={route.runId} />; break;
   }

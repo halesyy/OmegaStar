@@ -26,6 +26,8 @@ const DID: Record<string, string> = {
   set_archived: "Marked a conversation done",
   unarchive_runs: "Brought a conversation back",
   retry_run: "Retried a failed run",
+  backup_now: "Started a backup",
+  archive_alert: "Archived an alert",
   push_register: "Changed where its notifications go",
 };
 

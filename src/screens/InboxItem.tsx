@@ -1,20 +1,20 @@
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { call, errorMessage } from "../api/client";
-import type { BriefRow, Card, CardReply, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, SkillInfo, Thread } from "../api/types";
+import type { Alert, BriefRow, Card, CardReply, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, SkillInfo, Thread } from "../api/types";
 import { askAboutCard, askAboutCards, usePendingAnswers } from "../lib/cardAnswers";
 import { saveEdit, savingEdit } from "../lib/cardEdits";
 import type { CardDecision, Decision, Group } from "../lib/decisions";
 import { dateLong, firstName, listNames, plural, shortAge, taskLabel, threadTitle, whenInline } from "../lib/format";
-import { useThread } from "../lib/hooks";
+import { useQuery, useThread } from "../lib/hooks";
 import { lastMoved, useMarkSeen } from "../lib/marks";
-import { openChat } from "../lib/router";
+import { navigate, openChat } from "../lib/router";
 import { toolName } from "../lib/rules";
 import { toast } from "../lib/toasts";
 import { activityAt, archivable, askedAbout, askedText, didNotFinish, isLive, isOpen, isTeamWeek, latestFinished, rowThreads, STREAK, threadBusy, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
 import { kindNames } from "../lib/workTitle";
 import { BlockedCard } from "../components/BlockedCard";
-import { Icon, type IconName } from "../components/Icon";
+import { Icon, LogoMark, type IconName } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
 import { ProposalActions, ProposalRecord, hireTitle } from "../components/ProposalCard";
 import { Avatar, tipWhenCut } from "../components/ui";
@@ -25,6 +25,7 @@ import { lines } from "../components/conversation/RowHistory";
 import { ThreadView, useRetry } from "../components/conversation/ThreadView";
 import { WhatIChanged } from "../components/conversation/WhatIChanged";
 import type { Item } from "../components/conversation/useStatuses";
+import { sentence } from "./settings/rows";
 
 // ---------------------------------------------------------------- the model: what each row is and needs
 
@@ -32,9 +33,10 @@ import type { Item } from "../components/conversation/useStatuses";
 export type Word = "Hire" | "Decide" | "Approve" | "Do" | "Answer" | "Know" | "Reply" | "Failed";
 export const WORDS: Word[] = ["Hire", "Decide", "Approve", "Do", "Answer", "Know", "Reply", "Failed"];
 
-/** One row of the list: a hire proposal, a decision (with the group of one employee's cards it is in), a run holding
- *  cards you parked, or a line of the Archive under its day. */
+/** One row of the list: something OmegaStar itself needs you for, a hire proposal, a decision (with the group of one
+ *  employee's cards it is in), a run holding cards you parked, or a line of the Archive under its day. */
 export type Row =
+  | { kind: "alert"; id: string; a: Alert }
   | { kind: "hire"; id: string; p: HireProposal }
   | { kind: "decision"; id: string; d: Decision<Item>; group: Group<Item> | null }
   | { kind: "parked"; id: string; run: Run }
@@ -103,7 +105,25 @@ function wordOf(d: Decision<Item>): Word {
   }
 }
 
-export const rowWord = (r: Row): Word | null => (r.kind === "hire" ? "Hire" : r.kind === "decision" ? wordOf(r.d) : null);
+export const rowWord = (r: Row): Word | null => (r.kind === "alert" ? "Failed" : r.kind === "hire" ? "Hire" : r.kind === "decision" ? wordOf(r.d) : null);
+
+/** An alert's row id: one per kind, since each kind shows once at most. */
+export const alertId = (a: Alert) => `alert:${a.kind}`;
+
+/** Days between two dates on the calendar: "today", "yesterday", "4 days ago". */
+function daysAgo(iso: string, now = new Date()): string {
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const n = Math.round((day(now) - day(new Date(iso))) / 86_400_000);
+  return n <= 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`;
+}
+
+/** When the last good backup was, as the backup alert says it: "Last good backup 4 days ago", or "No backup yet". */
+const lastGood = (lastAt: string | null) => (lastAt ? `Last good backup ${daysAgo(lastAt)}` : "No backup yet");
+
+/** OmegaStar's own avatar, on what it needs you for: its mark on the sidebar's ultramarine. */
+const OmegaAvatar = ({ size }: { size: number }) => (
+  <span className="irow-noav omega-av" aria-hidden><LogoMark size={Math.round(size * 0.78)} /></span>
+);
 
 /** The card an entry leads with: its first open card that is not a to-do (its to-dos sit under it), else its first
  *  open card. */
@@ -172,6 +192,12 @@ export type RowContext = { employees: EmployeeView[]; people: PersonView[] };
 export type RowView = { title: string; meta: string; avatar: ReactNode; word: Word | "Parked" | null; side: string; sideTip: string; unread: boolean };
 
 export function rowView(row: Row, { employees, people }: RowContext): RowView {
+  if (row.kind === "alert") {
+    return {
+      title: "Backups aren't working", meta: `OmegaStar · ${lastGood(row.a.lastAt)}`, avatar: <OmegaAvatar size={28} />, word: "Failed",
+      side: shortAge(row.a.since), sideTip: dateLong(row.a.since), unread: true,
+    };
+  }
   if (row.kind === "hire") {
     const by = employees.find((e) => e.id === row.p.employeeId);
     return {
@@ -269,6 +295,8 @@ export type DetailContext = RowContext & {
   select: (id: string) => void;
   reviewProposal: (p: HireProposal, from: HTMLElement | null) => void;
   reopen: (id: string) => void;
+  /** Archive an alert until what caused it comes back. */
+  archiveAlert: (a: Alert) => void;
 };
 
 type Portal = (node: ReactNode) => ReactNode;
@@ -277,6 +305,7 @@ type Portal = (node: ReactNode) => ReactNode;
  *  the open card's own buttons (CardView's actionsSlot), so the answer sits where Enter presses it. */
 export function DetailBody({ row, ctx, foot, slot }: { row: Row; ctx: DetailContext; foot: HTMLElement | null; slot: HTMLElement | null }) {
   const actions: Portal = (node) => (foot ? createPortal(node, foot) : null);
+  if (row.kind === "alert") return <AlertBody a={row.a} ctx={ctx} actions={actions} />;
   if (row.kind === "hire") return <HireBody p={row.p} ctx={ctx} actions={actions} />;
   if (row.kind === "parked") return <ParkedBody run={row.run} ctx={ctx} slot={slot} />;
   if (row.kind === "archived") return <ArchivedBody row={row} ctx={ctx} actions={actions} />;
@@ -285,7 +314,9 @@ export function DetailBody({ row, ctx, foot, slot }: { row: Row; ctx: DetailCont
 
 /** The open item's first line: who, what they did, what about and when, on one line with even space round each dot.
  *  When what it is about doesn't fit whole, it is left out (the list's row says it), never cut short. */
-function From({ e, verb, about, at }: { e: { name: string; hue: number; image?: string | null } | null; verb: ReactNode; about: string | null; at: string | null }) {
+function From({ e, avatar, verb, about, at }: {
+  e: { name: string; hue: number; image?: string | null } | null; avatar?: ReactNode; verb: ReactNode; about: string | null; at: string | null;
+}) {
   const line = useRef<HTMLDivElement>(null);
   const [fits, setFits] = useState(true);
   useLayoutEffect(() => {
@@ -306,7 +337,7 @@ function From({ e, verb, about, at }: { e: { name: string; hue: number; image?: 
   const shown = about && fits;
   return (
     <div ref={line} className="d-from">
-      {e ? <Avatar name={e.name} hue={e.hue} image={e.image} size={24} /> : null}
+      {avatar ?? (e ? <Avatar name={e.name} hue={e.hue} image={e.image} size={24} /> : null)}
       <span className="d-who">{e ? <><b>{e.name}</b> </> : null}{verb}</span>
       {about ? <><span className={`d-sep ${shown ? "" : "d-off"}`} aria-hidden>·</span><span className={`d-about ${shown ? "" : "d-off"}`}>{about}</span></> : null}
       {at ? <><span className="d-sep" aria-hidden>·</span><span className="d-at" title={dateLong(at)}>{ageLong(at)}</span></> : null}
@@ -385,6 +416,43 @@ function Main({ label, icon, disabled, title, onClick }: { label: string; icon?:
     <button type="button" className="btn btn-primary" data-main disabled={disabled} title={title} onClick={onClick}>
       {icon ? <Icon name={icon} size={14} /> : null}{label}<span className="kc">↵</span>
     </button>
+  );
+}
+
+/** What OmegaStar itself needs you for, opened: backups that keep failing, with Back up now on Enter, Settings at Data
+ *  and backups, and Archive (E), which hides it until backups fail again after a good one. */
+function AlertBody({ a, ctx, actions }: { a: Alert; ctx: DetailContext; actions: Portal }) {
+  const status = useQuery(() => call("backup_status"), [], ["backup:updated"]);
+  const [asking, setAsking] = useState(false);
+  const running = asking || !!status.data?.running;
+  const backUp = async () => {
+    setAsking(true);
+    try {
+      status.set(await call("backup_now"));
+    } catch (e) {
+      toast(sentence(errorMessage(e)), "err");
+      status.reload();
+    } finally {
+      setAsking(false);
+    }
+  };
+  return (
+    <>
+      <From e={null} avatar={<OmegaAvatar size={24} />} verb={<><b>OmegaStar</b> couldn't back up the office</>} about={null} at={a.since} />
+      <Title text="Backups aren't working" />
+      <p className="d-why">{lastGood(a.lastAt)}. {sentence(a.error)}</p>
+      {actions(
+        <>
+          <button type="button" className="btn btn-primary" data-main disabled={running} onClick={() => void backUp()}>
+            <Icon name="refresh" size={14} />{running ? "Backing up…" : <>Back up now<span className="kc">↵</span></>}
+          </button>
+          <button type="button" className="btn" onClick={() => navigate({ page: "settings", group: "data" })}><Icon name="settings" size={14} /> Settings</button>
+          <button type="button" className="btn" title="Hide it until backups fail again (E)" onClick={() => ctx.archiveAlert(a)}>
+            <Icon name="archive" size={14} /> Archive
+          </button>
+        </>,
+      )}
+    </>
   );
 }
 

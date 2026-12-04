@@ -136,6 +136,7 @@ impl Office {
         }
         if s.backup != old {
             self.sink().backup_updated(&self.backup_status()?);
+            self.sink().alerts_updated();
         }
         if s.proxy != prev.proxy {
             self.proxy_changed(s.proxy.url != prev.proxy.url);
@@ -202,6 +203,7 @@ impl Office {
             st.checked_at = Some(at);
             self.db().set_backup_status(&st)?;
             self.sink().backup_updated(&self.status_of_backups(false)?);
+            self.sink().alerts_updated();
             return Ok(());
         }
         if let Err(e) = self.run_backup(backing_up, at, BACKUP_LIMIT).await {
@@ -211,8 +213,12 @@ impl Office {
     }
 
     /// Records the outcome either way, a write still going after `limit` as a failure. The write holds
-    /// `backing_up` until it ends, so a stuck one stops the next from starting on top of it.
+    /// `backing_up` until it ends, so a stuck one stops the next from starting on top of it. Pops up once
+    /// when backups stop working: on the attempt that first finds the backup alert up. Both sides are judged at an
+    /// attempt's start, so one that runs across the line pops up once, not on it and again on the next.
     async fn run_backup(&self, backing_up: tokio::sync::OwnedMutexGuard<()>, at: Ts, limit: Duration) -> Result<BackupStatus> {
+        let prev = self.db().backup_status()?.unwrap_or_default();
+        let up_before = backup::alert(&self.settings()?.backup, &prev, prev.last_attempt_at.unwrap_or(at)).is_some();
         self.sink().backup_updated(&self.status_of_backups(true)?);
         let office = self.clone();
         let write = tokio::task::spawn_blocking(move || {
@@ -243,13 +249,13 @@ impl Office {
         self.db().set_backup_status(&st)?;
         let st = self.backup_status()?;
         self.sink().backup_updated(&st);
-        match result {
-            Ok(_) => Ok(st),
-            Err(e) => {
-                self.sink().notify("Backup failed", &e.message);
-                Err(e)
+        self.sink().alerts_updated();
+        if !up_before {
+            if let Some(Alert::Backup { last_at, error, .. }) = self.alerts_at(at)?.into_iter().find(|a| a.kind() == "backup") {
+                self.sink().notify("Backups aren't working", &backup::alert_body(last_at, &error, Local::now()));
             }
         }
+        result.map(|_| st)
     }
 
     /// Writes the zip beside older backups, then prunes. Returns the zip's path, and the office's
@@ -257,7 +263,7 @@ impl Office {
     fn write_backup(&self, at: Ts) -> Result<(String, backup::Summary, String)> {
         let settings = self.settings()?.backup;
         let dir = backup::validate_dir(&settings.dir, self.data_dir())?;
-        fs::create_dir_all(&dir).map_err(|e| AppError::invalid(format!("Could not create the backup folder {}: {e}", dir.display())))?;
+        backup::make_dir(&dir)?;
         let last_bytes = self.db().backup_status()?.unwrap_or_default().last_bytes;
         backup::make_room(&dir, settings.keep, last_bytes, free_bytes, backup::on_disk)?;
         let mut stamp = at.with_timezone(&Local);
@@ -288,6 +294,42 @@ impl Office {
             log!("could not prune old backups: {e}");
         }
         Ok((file.to_string_lossy().into_owned(), sum, fingerprint))
+    }
+
+    // ------------------------------------------------------------------ alerts
+
+    /// What OmegaStar itself needs you for, for the Inbox: today only automatic backups failing for longer
+    /// than the copies they keep cover. None in a sandbox, and none you archived until what caused it comes back.
+    pub fn alerts(&self) -> Result<Vec<Alert>> {
+        self.alerts_at(now())
+    }
+
+    /// The alerts showing at `at`, so an attempt is judged at its own start, as the one before it was.
+    fn alerts_at(&self, at: Ts) -> Result<Vec<Alert>> {
+        if self.0.sandbox {
+            return Ok(vec![]);
+        }
+        let st = self.db().backup_status()?.unwrap_or_default();
+        let archived = self.db().archived_alerts()?;
+        let backup = backup::alert(&self.settings()?.backup, &st, at);
+        Ok(backup.into_iter().filter(|a| archived.get(a.kind()) != Some(&a.episode())).collect())
+    }
+
+    /// Archives the alert of `kind` showing now until what caused it comes back; nothing when none shows.
+    /// Returns the alerts still showing.
+    pub fn archive_alert(&self, kind: &str) -> Result<Vec<Alert>> {
+        if !Alert::KINDS.contains(&kind) {
+            return Err(AppError::invalid("There's no alert of that kind."));
+        }
+        let Some(alert) = self.alerts()?.into_iter().find(|a| a.kind() == kind) else { return self.alerts() };
+        {
+            let db = self.db();
+            let mut archived = db.archived_alerts()?;
+            archived.insert(kind.to_string(), alert.episode());
+            db.set_archived_alerts(&archived)?;
+        }
+        self.sink().alerts_updated();
+        self.alerts()
     }
 
     // ------------------------------------------------------------------ transcripts
@@ -627,7 +669,7 @@ fn account_issue(recorded: Option<&str>, now: Option<&Account>) -> Option<Accoun
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{open_office, temp_dir};
+    use crate::fixtures::{open_office, temp_dir, Told};
 
     fn window(percent: f64) -> Option<UsageWindow> {
         Some(UsageWindow { percent, resets_at: None, resets_text: None })
@@ -780,6 +822,79 @@ mod tests {
         assert_eq!(office.backup_status().unwrap().last_error, Some(e.message), "recorded as any failed backup is");
         // The write still holds the backup lock, so no second backup starts until it ends.
         drop(office.0.backing_up.lock().await);
+        drop(office);
+        for d in [dir, backups] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[tokio::test]
+    async fn failing_backups_pop_up_once_and_stay_in_the_inbox_until_archived_or_fixed() {
+        let (dir, backups) = (temp_dir("alert-from"), temp_dir("alert-zips"));
+        let told = Arc::new(Told::default());
+        let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
+        // A file where the folder should be, so every backup fails.
+        let blocked = backups.join("taken");
+        fs::write(&blocked, "").unwrap();
+        let backup_to = |to: &Path| {
+            let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: to.to_string_lossy().into_owned(), keep: 3 };
+            office.save_settings(AppSettings { backup, ..office.settings().unwrap() }).unwrap();
+        };
+        let told_of = || told.0.lock().unwrap().clone();
+        backup_to(&blocked);
+        assert_eq!(office.alerts().unwrap(), []);
+
+        let e = office.backup_now().await.unwrap_err();
+        let alerts = office.alerts().unwrap();
+        assert!(matches!(&alerts[..], [Alert::Backup { last_at: None, error, .. }] if *error == e.message), "never backed up: {alerts:?}");
+        office.backup_now().await.unwrap_err();
+        assert_eq!(told_of(), [backup::alert_body(None, &e.message, Local::now())], "one pop-up, not one an attempt");
+
+        assert_eq!(office.archive_alert("backup").unwrap(), []);
+        office.backup_now().await.unwrap_err();
+        assert_eq!(office.alerts().unwrap(), [], "archived until a good backup ends this episode");
+        assert_eq!(office.archive_alert("backup").unwrap(), [], "nothing showing to archive");
+
+        backup_to(&backups);
+        office.backup_now().await.unwrap();
+        assert_eq!(office.alerts().unwrap(), [], "a good backup clears it");
+
+        // Failing for two days since: the alert came up by itself after the last attempt.
+        let last_at = Utc::now() - chrono::Duration::days(4);
+        let st = office.db().backup_status().unwrap().unwrap();
+        let failing = BackupStatus { last_at: Some(last_at), last_attempt_at: Some(last_at + chrono::Duration::days(2)), last_error: Some("earlier".into()), ..st };
+        office.db().set_backup_status(&failing).unwrap();
+        backup_to(&blocked);
+        let e = office.backup_now().await.unwrap_err();
+        assert!(matches!(&office.alerts().unwrap()[..], [Alert::Backup { last_at: Some(t), .. }] if *t == last_at), "a new episode shows again");
+        assert_eq!(told_of().len(), 2);
+        assert_eq!(told_of()[1], backup::alert_body(Some(last_at), &e.message, Local::now()), "the attempt that first finds it up pops up");
+        drop(office);
+        for d in [dir, backups] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_attempt_that_runs_across_the_line_pops_up_once() {
+        let (dir, backups) = (temp_dir("alert-across-from"), temp_dir("alert-across-zips"));
+        let told = Arc::new(Told::default());
+        let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
+        let blocked = backups.join("taken");
+        fs::write(&blocked, "").unwrap();
+        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: blocked.to_string_lossy().into_owned(), keep: 3 };
+        office.save_settings(AppSettings { backup, ..office.settings().unwrap() }).unwrap();
+        // The copies kept stopped covering the last good backup half an hour ago.
+        let line = Utc::now() - chrono::Duration::minutes(30);
+        let last_at = line - chrono::Duration::days(3);
+        let st = BackupStatus { last_at: Some(last_at), last_attempt_at: Some(last_at), ..BackupStatus::default() };
+        office.db().set_backup_status(&st).unwrap();
+        // The first attempt starts before the line and ends after it; the retries come an hour apart.
+        for at in [line - chrono::Duration::minutes(1), line + chrono::Duration::minutes(59), line + chrono::Duration::minutes(119)] {
+            let backing_up = office.0.backing_up.clone().try_lock_owned().unwrap();
+            office.run_backup(backing_up, at, BACKUP_LIMIT).await.unwrap_err();
+        }
+        assert_eq!(told.0.lock().unwrap().len(), 1, "one pop-up for the stretch");
         drop(office);
         for d in [dir, backups] {
             let _ = fs::remove_dir_all(d);

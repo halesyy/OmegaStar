@@ -19,8 +19,9 @@ const OPS_KEPT: usize = 200;
 const OPS_FOR: Duration = Duration::from_secs(600);
 
 const READS: [&str; 7] = ["inbox", "proposals", "team", "member_image", "thread", "card_file", "card_image"];
-const WRITES: [&str; 11] = [
+const WRITES: [&str; 13] = [
     "start_task", "answer_card", "save_card_file", "reply_to_run", "approve_blocked", "approve_tidy", "approve_proposal", "decline_proposal", "set_archived", "unarchive_runs", "retry_run",
+    "backup_now", "archive_alert",
 ];
 
 /// The room a request came in.
@@ -167,7 +168,7 @@ impl Ops {
 
 /// Answers a read or write in the paired room. A write runs once per `op`, a UUID: a resent one gets the saved
 /// answer, which is `too_large` when the write worked and its result would not fit in a frame.
-pub fn run(office: &Office, ops: &mut Ops, kind: Kind, req: &Request, now: Instant) -> Answer {
+pub async fn run(office: &Office, ops: &mut Ops, kind: Kind, req: &Request, now: Instant) -> Answer {
     if kind != Kind::Write {
         return call(office, req);
     }
@@ -177,7 +178,10 @@ pub fn run(office: &Office, ops: &mut Ops, kind: Kind, req: &Request, now: Insta
     if let Some(saved) = ops.get(op, now) {
         return saved;
     }
-    let mut answer = call(office, req);
+    let mut answer = match req.cmd.as_str() {
+        "backup_now" => backup_now(office).await,
+        _ => call(office, req),
+    };
     if answer.is_ok() && !fits(&res(req.id, &answer)) {
         answer = Err(too_large());
     }
@@ -289,6 +293,12 @@ struct RunIdsArgs {
     run_ids: Vec<String>,
 }
 
+/// `archive_alert`'s arguments: the alert's `kind`.
+#[derive(Deserialize)]
+struct KindArgs {
+    kind: String,
+}
+
 /// The result of `T` as JSON.
 fn ok<T: Serialize>(result: crate::error::Result<T>) -> Answer {
     Ok(serde_json::to_value(result?).map_err(AppError::from)?)
@@ -345,7 +355,20 @@ pub fn call(office: &Office, req: &Request) -> Answer {
         }
         "unarchive_runs" => ok(office.unarchive(&args::<RunIdsArgs>(req)?.run_ids)),
         "retry_run" => ok(office.retry_run(&args::<RunArgs>(req)?.run_id)),
+        "archive_alert" => ok(office.archive_alert(&args::<KindArgs>(req)?.kind)),
         cmd => Err(Failure::remote(RemoteCode::NotAllowed, format!("'{cmd}' is not a remote command."))),
+    }
+}
+
+/// Backs up now as the desktop's `backup_now` does, waiting for it no longer than for a read: a backup still going
+/// by then is answered with the status that says so, and its outcome reaches the phone as the Inbox changing.
+async fn backup_now(office: &Office) -> Answer {
+    let o = office.clone();
+    let job = tokio::spawn(async move { o.backup_now().await });
+    match tokio::time::timeout(super::READ_WITHIN, job).await {
+        Ok(Ok(done)) => ok(done),
+        Ok(Err(e)) => Err(AppError::internal(format!("The backup failed: {e}")).into()),
+        Err(_) => ok(office.backup_status()),
     }
 }
 
@@ -431,13 +454,13 @@ mod tests {
         let f = Fixture::new("remote-api-bad").await;
         let mut ops = Ops::default();
         let now = Instant::now();
-        let bad = run(&f.office, &mut ops, Kind::Read, &req(1, "thread", json!({"run": "x"}), None), now).unwrap_err();
+        let bad = run(&f.office, &mut ops, Kind::Read, &req(1, "thread", json!({"run": "x"}), None), now).await.unwrap_err();
         assert_eq!(bad.code, Code::Remote(RemoteCode::BadRequest));
         for op in [None, Some(""), Some("op-1")] {
-            let no_op = run(&f.office, &mut ops, Kind::Write, &req(2, "retry_run", json!({"runId": f.failed}), op), now).unwrap_err();
+            let no_op = run(&f.office, &mut ops, Kind::Write, &req(2, "retry_run", json!({"runId": f.failed}), op), now).await.unwrap_err();
             assert_eq!(no_op.code, Code::Remote(RemoteCode::BadRequest), "{op:?}");
         }
-        let missing = run(&f.office, &mut ops, Kind::Read, &req(3, "thread", json!({"runId": "nope"}), None), now).unwrap_err();
+        let missing = run(&f.office, &mut ops, Kind::Read, &req(3, "thread", json!({"runId": "nope"}), None), now).await.unwrap_err();
         assert_eq!(serde_json::to_value(&missing).unwrap()["code"], "notFound", "the Office's own codes keep their names");
     }
 
@@ -447,14 +470,14 @@ mod tests {
         let mut ops = Ops::default();
         let now = Instant::now();
         let archive = req(1, "set_archived", json!({"runId": f.done, "archived": true}), Some(OP));
-        let first = run(&f.office, &mut ops, Kind::Write, &archive, now).unwrap();
+        let first = run(&f.office, &mut ops, Kind::Write, &archive, now).await.unwrap();
         f.office.unarchive(std::slice::from_ref(&f.done)).unwrap();
 
-        let again = run(&f.office, &mut ops, Kind::Write, &archive, now + Duration::from_secs(60)).unwrap();
+        let again = run(&f.office, &mut ops, Kind::Write, &archive, now + Duration::from_secs(60)).await.unwrap();
         assert_eq!(again, first);
         assert!(f.office.run(&f.done).unwrap().archived_at.is_none(), "the resent op did not run again");
 
-        let later = run(&f.office, &mut ops, Kind::Write, &archive, now + OPS_FOR + Duration::from_secs(1)).unwrap();
+        let later = run(&f.office, &mut ops, Kind::Write, &archive, now + OPS_FOR + Duration::from_secs(1)).await.unwrap();
         assert_eq!(later, first);
         assert!(f.office.run(&f.done).unwrap().archived_at.is_some(), "after ten minutes the op runs again");
     }
@@ -466,13 +489,13 @@ mod tests {
         let now = Instant::now();
         let path = f.dir.join("order.md");
         let save = req(1, "save_card_file", json!({"runId": f.carded, "card": 0, "base": "Two belts and a pump.", "text": "Three belts and a pump."}), Some(OP));
-        assert_eq!(run(&f.office, &mut ops, Kind::Write, &save, now), Ok(Value::Null));
+        assert_eq!(run(&f.office, &mut ops, Kind::Write, &save, now).await, Ok(Value::Null));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Three belts and a pump.");
         assert!(f.office.run(&f.carded).unwrap().cards[0].edited);
 
-        assert_eq!(run(&f.office, &mut ops, Kind::Write, &save, now + Duration::from_secs(60)), Ok(Value::Null), "not refused as changed since");
+        assert_eq!(run(&f.office, &mut ops, Kind::Write, &save, now + Duration::from_secs(60)).await, Ok(Value::Null), "not refused as changed since");
         let again = req(2, "save_card_file", json!({"runId": f.carded, "card": 0, "base": "Two belts and a pump.", "text": "Four belts."}), Some(&uuid::Uuid::new_v4().to_string()));
-        let refused = run(&f.office, &mut ops, Kind::Write, &again, now).unwrap_err();
+        let refused = run(&f.office, &mut ops, Kind::Write, &again, now).await.unwrap_err();
         assert_eq!(serde_json::to_value(&refused).unwrap()["code"], "conflict", "a new op from an old base");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Three belts and a pump.");
     }
@@ -484,15 +507,15 @@ mod tests {
         let now = Instant::now();
         let before = f.office.runs(Some(&f.ada), 100).unwrap().len();
         let start = req(1, "start_task", json!({"employeeId": f.ada, "text": "Draft the spring menu."}), Some(OP));
-        let started = run(&f.office, &mut ops, Kind::Write, &start, now).unwrap();
+        let started = run(&f.office, &mut ops, Kind::Write, &start, now).await.unwrap();
         assert_eq!(started["employeeId"], f.ada.as_str());
         assert_eq!(started["prompt"], "Draft the spring menu.");
         assert_eq!((started["kind"]["type"].as_str(), started["state"].as_str()), (Some("task"), Some("queued")));
 
-        assert_eq!(run(&f.office, &mut ops, Kind::Write, &start, now).unwrap(), started);
+        assert_eq!(run(&f.office, &mut ops, Kind::Write, &start, now).await.unwrap(), started);
         assert_eq!(f.office.runs(Some(&f.ada), 100).unwrap().len(), before + 1, "the resent op started nothing more");
 
-        let thread = run(&f.office, &mut ops, Kind::Read, &req(2, "thread", json!({"runId": started["id"]}), None), now).unwrap();
+        let thread = run(&f.office, &mut ops, Kind::Read, &req(2, "thread", json!({"runId": started["id"]}), None), now).await.unwrap();
         assert_eq!(thread["root"]["id"], started["id"]);
     }
 
@@ -507,7 +530,7 @@ mod tests {
             (json!({"text": "Hi."}), "bad_request"),
         ] {
             let start = req(1, "start_task", args.clone(), Some(&uuid::Uuid::new_v4().to_string()));
-            let refused = run(&f.office, &mut ops, Kind::Write, &start, now).unwrap_err();
+            let refused = run(&f.office, &mut ops, Kind::Write, &start, now).await.unwrap_err();
             assert_eq!(serde_json::to_value(&refused).unwrap()["code"], code, "{args}");
         }
     }
@@ -548,7 +571,7 @@ mod tests {
         }
 
         let start = req(1, "start_task", json!({"employeeId": f.ada, "text": "Draft the spring menu."}), Some(OP));
-        let started = run(&f.office, &mut ops, Kind::Write, &start, now).unwrap();
+        let started = run(&f.office, &mut ops, Kind::Write, &start, now).await.unwrap();
         let queued = json!({"kind": "queued", "runId": started["id"], "what": "Draft the spring menu"});
         assert_eq!(activity_of(&f, &f.ada), queued, "up next, with the run to open");
 
@@ -562,11 +585,11 @@ mod tests {
         let f = Fixture::new("remote-api-team-huge").await;
         let mut ops = Ops::default();
         let now = Instant::now();
-        let before = serde_json::to_string(&run(&f.office, &mut ops, Kind::Read, &req(0, "team", Value::Null, None), now).unwrap()).unwrap().len();
+        let before = serde_json::to_string(&run(&f.office, &mut ops, Kind::Read, &req(0, "team", Value::Null, None), now).await.unwrap()).unwrap().len();
         let huge = "Count every jar on every shelf ".repeat(100_000);
         let start = req(1, "start_task", json!({"employeeId": f.ada, "text": huge}), Some(OP));
-        assert!(run(&f.office, &mut ops, Kind::Write, &start, now).is_ok());
-        let team = run(&f.office, &mut ops, Kind::Read, &req(2, "team", Value::Null, None), now).unwrap();
+        assert!(run(&f.office, &mut ops, Kind::Write, &start, now).await.is_ok());
+        let team = run(&f.office, &mut ops, Kind::Read, &req(2, "team", Value::Null, None), now).await.unwrap();
         let ada = team.as_array().unwrap().iter().find(|m| m["id"] == f.ada.as_str()).unwrap();
         assert_eq!(ada["activity"]["kind"], "queued");
         assert!(ada["activity"]["what"].as_str().unwrap().chars().count() <= 120, "{}", ada["activity"]["what"]);
@@ -599,9 +622,54 @@ mod tests {
         let mut ops = Ops::default();
         let now = Instant::now();
         let reply = req(1, "reply_to_run", json!({"runId": f.done, "text": "x".repeat(MAX_FRAME), "archive": false}), Some(OP));
-        let first = run(&f.office, &mut ops, Kind::Write, &reply, now).unwrap_err();
+        let first = run(&f.office, &mut ops, Kind::Write, &reply, now).await.unwrap_err();
         assert_eq!(first.code, Code::Remote(RemoteCode::TooLarge));
         assert_eq!(ops.get(OP, now), Some(Err(first)), "the resent op hears too_large, not a result it cannot take");
+    }
+
+    #[tokio::test]
+    async fn the_inbox_brings_the_backup_alert_and_the_phone_can_archive_it() {
+        let f = Fixture::new("remote-api-alert").await;
+        let mut ops = Ops::default();
+        let now = Instant::now();
+        let inbox = || call(&f.office, &req(0, "inbox", Value::Null, None)).unwrap();
+        let alert = inbox()["alerts"][0].clone();
+        assert_eq!((alert["kind"].as_str(), alert["error"].as_str().map(|e| e.starts_with("The drive Travel isn't connected"))), (Some("backup"), Some(true)), "{alert}");
+        assert!(alert["since"].is_string() && alert["lastAt"].is_string(), "{alert}");
+
+        let missing = run(&f.office, &mut ops, Kind::Write, &req(1, "archive_alert", json!({}), Some(OP)), now).await.unwrap_err();
+        assert_eq!(missing.code, Code::Remote(RemoteCode::BadRequest));
+        let unknown = run(&f.office, &mut ops, Kind::Write, &req(3, "archive_alert", json!({"kind": "nope"}), Some(&uuid::Uuid::new_v4().to_string())), now).await;
+        assert_eq!(unknown.unwrap_err().code, Code::Office(crate::error::ErrorCode::Invalid), "not logged as an action");
+        let archive = req(2, "archive_alert", json!({"kind": "backup"}), Some(&uuid::Uuid::new_v4().to_string()));
+        assert_eq!(run(&f.office, &mut ops, Kind::Write, &archive, now).await, Ok(json!([])), "the alerts still showing");
+        assert_eq!(inbox()["alerts"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn backup_now_answers_with_the_backup_or_why_it_failed() {
+        let f = Fixture::new("remote-api-backup").await;
+        let mut ops = Ops::default();
+        let now = Instant::now();
+        let to = |dir: &std::path::Path| {
+            let backup = crate::model::BackupSettings { dir: dir.display().to_string(), ..f.office.settings().unwrap().backup };
+            f.office.save_settings(crate::model::AppSettings { backup, ..f.office.settings().unwrap() }).unwrap();
+        };
+        let backup_now = || req(1, "backup_now", json!({}), Some(OP));
+        // A file where the folder should be.
+        let taken = f.backups.join("taken");
+        std::fs::write(&taken, "").unwrap();
+        to(&taken);
+        let failed = run(&f.office, &mut ops, Kind::Write, &backup_now(), now).await.unwrap_err();
+        assert_eq!(serde_json::to_value(&failed).unwrap()["code"], "invalid");
+        assert!(failed.message.starts_with("Could not create the backup folder"), "{}", failed.message);
+        assert_eq!(call(&f.office, &req(0, "inbox", Value::Null, None)).unwrap()["alerts"][0]["error"], failed.message.as_str());
+
+        to(&f.backups);
+        let done = run(&f.office, &mut ops, Kind::Write, &req(2, "backup_now", json!({}), Some(&uuid::Uuid::new_v4().to_string())), now).await.unwrap();
+        assert_eq!((&done["running"], &done["lastError"]), (&json!(false), &Value::Null), "{done}");
+        assert!(std::path::Path::new(done["lastFile"].as_str().unwrap()).starts_with(&f.backups), "{done}");
+        assert_eq!(call(&f.office, &req(0, "inbox", Value::Null, None)).unwrap()["alerts"], json!([]), "a good backup clears the alert");
     }
 
     #[test]
@@ -629,7 +697,7 @@ mod tests {
     #[tokio::test]
     async fn the_shape_of_every_remote_commands_result_matches_the_snapshot() {
         let f = Fixture::new("remote-api-shapes").await;
-        let shapes = fixture::shapes(&f);
+        let shapes = fixture::shapes(&f).await;
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/remote/shapes.json");
         let text = serde_json::to_string_pretty(&shapes).unwrap() + "\n";
         if std::env::var_os("UPDATE_SHAPES").is_some() {

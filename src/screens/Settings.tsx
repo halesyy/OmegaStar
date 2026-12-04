@@ -31,8 +31,8 @@ function timeZones(current: string): string[] {
 }
 
 /** Settings: the phone pairing card while no phone is paired, then one line per group saying what it is set to,
- *  each opening its rows in place, one at a time. */
-export function SettingsScreen() {
+ *  each opening its rows in place, one at a time. `group`: the one open as the page opens. */
+export function SettingsScreen({ group = null }: { group?: string | null }) {
   const status = useQuery(() => call("setup_status"), []);
   const settings = useQuery(() => call("settings"), []);
   const remote = useQuery(() => call("remote_status"), [], ["remote:updated"]);
@@ -43,7 +43,7 @@ export function SettingsScreen() {
   useEffect(() => { rescanSkills(); }, []);
   const saves = useRowSaves();
   const { view: s, change } = useSettingsSaves(settings, saves);
-  const [open, setOpen] = useState<GroupId | null>(null);
+  const [open, setOpen] = useState<string | null>(group);
 
   const setBackground = async (enabled: boolean) => {
     const before = status.data;

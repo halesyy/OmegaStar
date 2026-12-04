@@ -111,6 +111,60 @@ pub fn up_to_date(st: &BackupStatus, fingerprint: &str, dir: &str, data_dir: &Pa
     st.last_error.is_none() && st.fingerprint.as_deref() == Some(fingerprint) && st.last_file.as_deref().map(Path::new).is_some_and(in_place)
 }
 
+/// The alert for automatic backups that keep failing: up once the office's last good backup is older than the
+/// copies kept cover (`keep` intervals), or at once when there never was one. A due check that found nothing changed
+/// since the last backup counts as good, so an office left alone for days is not flagged on its first failure.
+/// `None` while backups are off or the last attempt worked; whether the office is a sandbox is the Office's to say.
+pub fn alert(settings: &BackupSettings, st: &BackupStatus, now: Ts) -> Option<Alert> {
+    let interval = settings.frequency.interval()?;
+    let error = st.last_error.clone()?;
+    let good = st.last_at.max(st.checked_at);
+    let since = match good {
+        Some(t) => t.checked_add_signed(interval.checked_mul(i32::try_from(settings.keep).ok()?)?)?,
+        None => st.last_attempt_at?,
+    };
+    (good.is_none() || now > since).then_some(Alert::Backup { since, last_at: good, error })
+}
+
+/// What the pop-up says when backups stop working: when the last good one was, in calendar days where `now`
+/// is, then why.
+pub fn alert_body<Z: chrono::TimeZone>(last_at: Option<Ts>, error: &str, now: DateTime<Z>) -> String {
+    let when = match last_at.map(|t| (now.date_naive() - t.with_timezone(&now.timezone()).date_naive()).num_days()) {
+        None => "No backup yet.".to_string(),
+        Some(n) if n <= 0 => "Last good backup today.".to_string(),
+        Some(1) => "Last good backup yesterday.".to_string(),
+        Some(n) => format!("Last good backup {n} days ago."),
+    };
+    let stop = if error.ends_with(['.', '!', '?']) { "" } else { "." };
+    format!("{when} {error}{stop}")
+}
+
+/// The name of the drive `dir` is on when that drive isn't there: `/Volumes/<name>` on a Mac, or a drive root
+/// such as `E:\` on Windows. `exists` says whether a path is there. `None` for any other folder.
+pub fn missing_drive(dir: &str, exists: impl Fn(&Path) -> bool) -> Option<String> {
+    let b = dir.as_bytes();
+    let (root, name) = if let Some(rest) = dir.strip_prefix("/Volumes/") {
+        let name = rest.split('/').next().filter(|n| !n.is_empty())?;
+        (format!("/Volumes/{name}"), name.to_string())
+    } else if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') {
+        (dir[..3].to_string(), format!("{}:", dir[..1].to_ascii_uppercase()))
+    } else {
+        return None;
+    };
+    (!exists(Path::new(&root))).then_some(name)
+}
+
+/// Makes the backup folder if need be. On a drive that isn't connected it says so in plain words, rather
+/// than making the folder on this computer's own disk in its place or failing with a system error.
+pub fn make_dir(dir: &Path) -> Result<()> {
+    if let Some(drive) = missing_drive(&dir.to_string_lossy(), Path::exists) {
+        return Err(AppError::invalid(format!(
+            "The drive {drive} isn't connected, so OmegaStar can't reach the backup folder. Connect it and backups carry on by themselves."
+        )));
+    }
+    fs::create_dir_all(dir).map_err(|e| AppError::invalid(format!("Could not create the backup folder {}: {e}", dir.display())))
+}
+
 #[derive(Debug, Default)]
 pub struct Summary {
     pub files: u64,
@@ -694,6 +748,62 @@ mod tests {
         let st = BackupStatus { last_at: Some(t), checked_at: Some(t + Duration::minutes(30)), ..Default::default() };
         let next = next_at(BackupFrequency::Hourly, &st, t + Duration::minutes(50));
         assert_eq!(next, Some(t + Duration::minutes(90)));
+    }
+
+    #[test]
+    fn backups_alert_once_failing_outlasts_the_copies_kept() {
+        let now: Ts = "2026-03-10T09:00:00Z".parse().unwrap();
+        let error = "The backup folder is read-only";
+        let daily = BackupSettings { frequency: BackupFrequency::Daily, dir: "/backups".into(), keep: 3 };
+        let failing = |last_at: Option<Ts>| BackupStatus {
+            last_at,
+            last_attempt_at: Some(now - Duration::hours(1)),
+            last_error: Some(error.into()),
+            ..Default::default()
+        };
+        let days = |n| Some(now - Duration::days(n));
+
+        assert_eq!(alert(&daily, &failing(days(2)), now), None, "the copies kept still cover it");
+        assert_eq!(alert(&daily, &failing(days(3)), now), None, "only just covered");
+        assert_eq!(alert(&daily, &failing(days(4)), now), Some(Alert::Backup { since: now - Duration::days(1), last_at: days(4), error: error.into() }));
+        assert_eq!(
+            alert(&daily, &failing(None), now),
+            Some(Alert::Backup { since: now - Duration::hours(1), last_at: None, error: error.into() }),
+            "never backed up: up from the first failure"
+        );
+        assert_eq!(alert(&daily, &BackupStatus { last_error: None, ..failing(days(4)) }, now), None, "the last attempt worked");
+        let unchanged = BackupStatus { checked_at: days(1), ..failing(days(10)) };
+        assert_eq!(alert(&daily, &unchanged, now), None, "nothing changed since the old backup until yesterday's check");
+        let unchanged = BackupStatus { checked_at: days(5), ..failing(days(10)) };
+        assert_eq!(alert(&daily, &unchanged, now), Some(Alert::Backup { since: now - Duration::days(2), last_at: days(5), error: error.into() }));
+        let off = BackupSettings { frequency: BackupFrequency::Off, ..daily.clone() };
+        assert_eq!(alert(&off, &failing(None), now), None, "backups are off");
+        let hourly = BackupSettings { frequency: BackupFrequency::Hourly, ..daily.clone() };
+        assert!(alert(&hourly, &failing(Some(now - Duration::hours(4))), now).is_some(), "hourly counts hours");
+        let weekly = BackupSettings { frequency: BackupFrequency::Weekly, ..daily };
+        assert_eq!(alert(&weekly, &failing(days(20)), now), None, "weekly counts weeks");
+    }
+
+    #[test]
+    fn the_pop_up_says_when_the_last_good_backup_was() {
+        let now: DateTime<chrono::Utc> = "2026-03-10T09:00:00Z".parse().unwrap();
+        let error = "Could not create the backup folder: permission denied";
+        assert_eq!(alert_body(Some(now - Duration::days(4)), error, now), format!("Last good backup 4 days ago. {error}."));
+        assert_eq!(alert_body(Some(now - Duration::hours(10)), error, now), format!("Last good backup yesterday. {error}."), "by the calendar");
+        assert_eq!(alert_body(Some(now - Duration::hours(2)), error, now), format!("Last good backup today. {error}."));
+        assert_eq!(alert_body(None, "The drive is full.", now), "No backup yet. The drive is full.");
+    }
+
+    #[test]
+    fn an_unplugged_drive_is_named() {
+        let there = |p: &Path| p == Path::new("/Volumes/Archive") || p == Path::new("C:\\");
+        assert_eq!(missing_drive("/Volumes/Travel/OmegaStar", there).as_deref(), Some("Travel"));
+        assert_eq!(missing_drive("/Volumes/Travel", there).as_deref(), Some("Travel"), "the drive itself");
+        assert_eq!(missing_drive("/Volumes/Archive/OmegaStar", there), None, "connected");
+        assert_eq!(missing_drive("e:\\Backups\\OmegaStar", there).as_deref(), Some("E:"));
+        assert_eq!(missing_drive("C:\\Backups", there), None, "connected");
+        assert_eq!(missing_drive("/media/sam/Travel/OmegaStar", |_| false), None, "other folders keep their own error");
+        assert_eq!(missing_drive("/Volumes/", |_| false), None);
     }
 
     #[test]

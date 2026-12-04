@@ -20,7 +20,7 @@ import { MenuButton, Popover, Roll, type MenuItem } from "../components/ui";
 import { LaterMenu } from "../components/conversation/LaterMenu";
 import { markDone, reopen, sendAndDone, SnoozeButton } from "../components/conversation/ThreadView";
 import { toItem, useStatuses, type Item } from "../components/conversation/useStatuses";
-import { DetailBody, InboxRow, RowSkeleton, rowView, rowWord, WORDS, type DetailContext, type ItemActions, type Row, type RowContext, type Word } from "./InboxItem";
+import { alertId, DetailBody, InboxRow, RowSkeleton, rowView, rowWord, WORDS, type DetailContext, type ItemActions, type Row, type RowContext, type Word } from "./InboxItem";
 import "./Inbox.css";
 
 /** What each view is called. Snoozed is Later, as the button that puts things there. */
@@ -89,7 +89,8 @@ function inPlace(before: string[], now: Row[], extra: Map<string, Row>): Row[] {
 
 /**
  * The Inbox: what needs you, one item at a time. The list on the left holds every row, each saying in one word what it
- * needs (hire proposals first, then decisions oldest waiting first, then replies newest first); the item you are on is
+ * needs (what OmegaStar itself needs first, then hire proposals, then decisions oldest waiting first, then replies newest
+ * first); the item you are on is
  * open on the right, its evidence above and its actions in a bar at the foot, the main one on Enter. Settling an item
  * takes it out of the list at once (an answer still inside its Undo window included, with Undo in a toast), and the
  * next rises into its place. Later (with the cards you parked) and the Archive are views in the list's head. Keys act on
@@ -107,6 +108,7 @@ export function InboxScreen() {
   const shell = useShell();
   const archive = useQuery(() => (view === "archive" ? call("archived") : Promise.resolve(undefined)), [view], ["run:updated"]);
   const parked = useQuery(() => call("parked_runs"), [], ["run:updated"]);
+  const alerts = useQuery(() => call("alerts"), [], ["alerts:updated"]);
   const employees = useMemo(() => snap?.employees ?? [], [snap]);
   const people = useMemo(() => snap?.people ?? [], [snap]);
   const [filter, setFilter] = useState<Word | null>(null);
@@ -137,14 +139,15 @@ export function InboxScreen() {
     [items],
   );
   const inboxRows = useMemo((): Row[] | null => {
-    if (!inboxDecisions || !allProposals) return null;
+    if (!inboxDecisions || !allProposals || (!alerts.data && !alerts.error)) return null;
     const lists = inboxLists(inboxDecisions.filter((d) => !pending.has(d.id)));
     return [
+      ...(alerts.data ?? []).map((a): Row => ({ kind: "alert", id: alertId(a), a })).filter((r) => !pending.has(r.id)),
       ...proposals.filter((p) => !pending.has(p.id)).map((p): Row => ({ kind: "hire", id: p.id, p })),
       ...lists.decisions.flatMap((x): Row[] => (x.type === "group" ? x.decisions.map((d) => ({ kind: "decision", id: d.id, d, group: x })) : [{ kind: "decision", id: x.id, d: x, group: null }])),
       ...lists.replies.map((d): Row => ({ kind: "decision", id: d.id, d, group: null })),
     ];
-  }, [inboxDecisions, allProposals, proposals, pending]);
+  }, [inboxDecisions, allProposals, proposals, pending, alerts.data, alerts.error]);
   // Later: what comes back at a time you picked, soonest first, then the cards you parked, newest first.
   const laterRows = useMemo((): Row[] | null => {
     if (!snoozedDecisions || !parked.data) return null;
@@ -246,8 +249,8 @@ export function InboxScreen() {
   // Your settles leave the list at once; they stay out until the Inbox no longer has them, or come back.
   const liveIds = useMemo(() => {
     if (!inboxDecisions || !allProposals) return null;
-    return new Set([...proposals.map((p) => p.id), ...inboxDecisions.map((d) => d.id), ...(snoozedDecisions ?? []).map((d) => d.id)]);
-  }, [inboxDecisions, snoozedDecisions, proposals, allProposals]);
+    return new Set([...(alerts.data ?? []).map(alertId), ...proposals.map((p) => p.id), ...inboxDecisions.map((d) => d.id), ...(snoozedDecisions ?? []).map((d) => d.id)]);
+  }, [inboxDecisions, snoozedDecisions, proposals, allProposals, alerts.data]);
   useEffect(() => {
     if (!liveIds) return;
     for (const id of [...marked.current]) {
@@ -381,6 +384,15 @@ export function InboxScreen() {
     select: (id) => select(id),
     reviewProposal: (p: HireProposal, from) => shell.reviewProposal(p, from),
     reopen: (id) => void reopen(id),
+    archiveAlert: (a) => settle([alertId(a)], async () => {
+      try {
+        await call("archive_alert", { kind: a.kind });
+        return true;
+      } catch (err) {
+        toast(errorMessage(err), "err");
+        return false;
+      }
+    }),
   };
 
   // ---------------------------------------------------------------- keys
@@ -463,6 +475,10 @@ export function InboxScreen() {
         }
         case "e": {
           const row = L.shownRow;
+          if (row?.kind === "alert") {
+            L.detailCtx.archiveAlert(row.a);
+            break;
+          }
           if (row?.kind === "archived") {
             if (!wasArchived(row.item.thread)) return;
             L.detailCtx.reopen(row.item.thread.root.id);
@@ -616,6 +632,7 @@ function focusRow(id: string) {
 
 /** The ⋯ menu's actions for the open item: the conversation it came from. */
 function moreFor(row: Row, ctx: DetailContext): MenuItem[] {
+  if (row.kind === "alert") return [];
   const talk = (employeeId: string, focus: string): MenuItem[] =>
     ctx.employees.some((x) => x.id === employeeId) ? [{ label: "Open the conversation", icon: "chat", onSelect: () => openChat(employeeId, focus) }] : [];
   if (row.kind === "hire") {

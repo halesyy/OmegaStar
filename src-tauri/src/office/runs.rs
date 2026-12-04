@@ -1820,6 +1820,10 @@ mod tests {
         assert!(office.backup_now().await.is_err(), "a sandbox never backs up");
         office.backup_tick(now()).await.unwrap();
         assert_eq!(office.db().backup_status().unwrap().unwrap_or_default().last_attempt_at, None);
+        let daily = AppSettings { backup: BackupSettings { frequency: BackupFrequency::Daily, ..BackupSettings::default() }, ..office.settings().unwrap() };
+        office.db().set_settings(&daily).unwrap();
+        office.db().set_backup_status(&BackupStatus { last_attempt_at: Some(now()), last_error: Some("The drive is full".into()), ..BackupStatus::default() }).unwrap();
+        assert_eq!(office.alerts().unwrap(), [], "nor says backups aren't working");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
