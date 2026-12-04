@@ -1,7 +1,7 @@
 //! Office backups: one zip of the office folder per backup, with a consistent database snapshot in
-//! place of the live `office.db`, pruned to the newest few. What can be rebuilt (dependencies,
-//! builds and app installers) is left out, except in an employee's `records/`, which goes in whole.
-//! File work only; the Office decides when.
+//! place of the live `office.db`, pruned to the newest few plus one a week for the past 4 weeks. What can be
+//! rebuilt (dependencies, builds and app installers) is left out, except in an employee's `records/`, which goes
+//! in whole. File work only; the Office decides when.
 
 use crate::model::*;
 use crate::office::RUNNING_MARKER;
@@ -46,10 +46,18 @@ pub fn file_name(at: DateTime<Local>) -> String {
     format!("{PREFIX}{}{EXT}", at.format(STAMP))
 }
 
+/// The time a backup was taken, read from its file name; `None` for a name that isn't a finished backup's.
+fn taken_at(name: &str) -> Option<NaiveDateTime> {
+    let stamp = name.strip_prefix(PREFIX)?.strip_suffix(EXT)?;
+    if stamp.len() != 15 {
+        return None;
+    }
+    NaiveDateTime::parse_from_str(stamp, STAMP).ok()
+}
+
+/// Whether `name` is a finished backup's file name.
 fn is_backup_name(name: &str) -> bool {
-    name.strip_prefix(PREFIX)
-        .and_then(|r| r.strip_suffix(EXT))
-        .is_some_and(|stamp| stamp.len() == 15 && NaiveDateTime::parse_from_str(stamp, STAMP).is_ok())
+    taken_at(name).is_some()
 }
 
 /// When the next automatic backup is due: an interval after the last success or the last check that
@@ -400,8 +408,8 @@ pub fn write_archive(data_dir: &Path, db_snapshot: &Path, dest: &Path, mut manif
     Ok(s)
 }
 
-/// Deletes all but the newest `keep` backups in `dir`, and any half-written ones. Files that aren't
-/// OmegaStar backups are never touched.
+/// Deletes every backup in `dir` that isn't one of the newest `keep` or a weekly copy (see `WEEKS`), and any
+/// half-written ones. Files that aren't OmegaStar backups are never touched.
 pub fn prune(dir: &Path, keep: u32) -> Result<()> {
     for path in prunable(dir, keep)? {
         fs::remove_file(path)?;
@@ -409,8 +417,25 @@ pub fn prune(dir: &Path, keep: u32) -> Result<()> {
     Ok(())
 }
 
-/// What `prune` deletes: the backups older than the newest `keep`, and any half-written ones.
+/// What `prune` deletes: the finished backups `kept` doesn't keep, and any half-written ones.
 fn prunable(dir: &Path, keep: u32) -> Result<Vec<PathBuf>> {
+    let (done, partial) = backups(dir)?;
+    let stays = kept(&done, keep);
+    let old = done.into_iter().zip(stays).filter(|(_, stays)| !stays).map(|((_, name), _)| name);
+    Ok(old.chain(partial).map(|name| dir.join(name)).collect())
+}
+
+/// How many calendar weeks before the newest backup's own week keep their newest backup on top of the newest
+/// `keep`, so a mistake noticed weeks later can still be undone. Weeks are fixed calendar weeks rather than a
+/// span counted back from now, so the copy kept for a week is the same one from day to day; and they are the
+/// weeks that have a backup, so the copies stay when backups stop for a while.
+const WEEKS: usize = 4;
+
+/// A finished backup: when it was taken, and its file name.
+type Finished = (NaiveDateTime, String);
+
+/// The backups in `dir`: the finished ones, oldest first, and the half-written ones.
+fn backups(dir: &Path) -> Result<(Vec<Finished>, Vec<String>)> {
     let mut done = Vec::new();
     let mut partial = Vec::new();
     for e in fs::read_dir(dir)?.flatten() {
@@ -418,36 +443,66 @@ fn prunable(dir: &Path, keep: u32) -> Result<Vec<PathBuf>> {
             continue;
         }
         let name = e.file_name().to_string_lossy().into_owned();
-        if is_backup_name(&name) {
-            done.push(name);
+        if let Some(at) = taken_at(&name) {
+            done.push((at, name));
         } else if name.strip_suffix(PARTIAL).is_some_and(is_backup_name) {
             partial.push(name);
         }
     }
-    done.sort(); // the stamp sorts by time
-    let excess = done.len().saturating_sub(keep.max(1) as usize);
-    Ok(done.into_iter().take(excess).chain(partial).map(|name| dir.join(name)).collect())
+    done.sort();
+    Ok((done, partial))
+}
+
+/// Which of the finished backups `done` (oldest first) stay: the newest `keep` (at least one), and the newest
+/// of the newest backup's calendar week and of each of the `WEEKS` weeks before it that have a backup.
+fn kept(done: &[Finished], keep: u32) -> Vec<bool> {
+    let newest = done.len().saturating_sub(keep.max(1) as usize);
+    let mut stays = vec![false; done.len()];
+    let mut weeks = 0;
+    let mut last_week = None;
+    for (i, (at, _)) in done.iter().enumerate().rev() {
+        let week = at.iso_week();
+        let newest_of_week = last_week != Some(week);
+        if newest_of_week {
+            weeks += 1;
+            last_week = Some(week);
+        }
+        stays[i] = i >= newest || (newest_of_week && weeks <= WEEKS + 1);
+    }
+    stays
 }
 
 /// Makes room in `dir` for a backup: it wants twice the size of the last one free (`last_bytes`), or a
-/// gigabyte before the first. When `free` reports less, the oldest backups go first, down to one fewer
-/// than `keep` (never the last one, see `prune`), but only when that frees enough on this disk (`on_disk`, the
-/// space each takes here): a backup a cloud service keeps only online frees nothing, so it is never deleted for
-/// nothing. When there is still not enough, no backup is written. A volume whose free space can't be read is let
-/// through.
+/// gigabyte before the first. When `free` reports less, it deletes the fewest backups that make enough room,
+/// half-written ones first, then the oldest finished ones, weekly copies included, since a fresh backup is worth
+/// more than a month-old one; never one of the newest `keep` but one (and never the last one, see `prune`). What
+/// a backup frees is the space it takes on this disk (`on_disk`): a backup a cloud service keeps only online frees
+/// nothing, so it is never deleted for nothing. When deleting them all would still not be enough, nothing is
+/// deleted and no backup is written. A volume whose free space can't be read is let through.
 pub fn make_room(dir: &Path, keep: u32, last_bytes: Option<u64>, free: impl Fn(&Path) -> Option<u64>, on_disk: impl Fn(&Path) -> u64) -> Result<()> {
     let need = last_bytes.map_or(GB, |b| b.saturating_mul(2));
-    let short = || free(dir).is_some_and(|f| f < need);
-    if short() {
-        let doomed = prunable(dir, keep.saturating_sub(1))?;
-        let freed: u64 = doomed.iter().map(|p| on_disk(p)).sum();
-        if free(dir).is_some_and(|f| f.saturating_add(freed) >= need) {
+    if let Some(mut room) = free(dir).filter(|&f| f < need) {
+        let (done, partial) = backups(dir)?;
+        let spare = done.len().saturating_sub(keep.saturating_sub(1).max(1) as usize);
+        let candidates = partial.into_iter().chain(done.into_iter().take(spare).map(|(_, name)| name));
+        let mut doomed = Vec::new();
+        for path in candidates.map(|name| dir.join(name)) {
+            if room >= need {
+                break;
+            }
+            let bytes = on_disk(&path);
+            if bytes > 0 {
+                room = room.saturating_add(bytes);
+                doomed.push(path);
+            }
+        }
+        if room >= need {
             for path in &doomed {
                 fs::remove_file(path)?;
             }
         }
     }
-    if short() {
+    if free(dir).is_some_and(|f| f < need) {
         return Err(AppError::invalid(format!("Not enough free disk space for a backup: it needs about {:.1} GB.", need as f64 / GB as f64)));
     }
     Ok(())
@@ -569,6 +624,69 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
     }
 
+    /// The file names in `dir`, sorted.
+    fn listing(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    /// Noon on a Monday, at the start of an ISO week.
+    fn monday() -> DateTime<Local> {
+        use chrono::TimeZone;
+        Local.with_ymd_and_hms(2026, 3, 2, 12, 0, 0).unwrap()
+    }
+
+    /// The backup file name for noon `days` after `monday()`.
+    fn day(days: i64) -> String {
+        file_name(monday() + Duration::days(days))
+    }
+
+    /// Writes an empty backup named for each time, pruning after each one as a real backup does.
+    fn back_up_and_prune(dir: &Path, keep: u32, times: impl IntoIterator<Item = DateTime<Local>>) {
+        for at in times {
+            put(&dir.join(file_name(at)), "");
+            prune(dir, keep).unwrap();
+        }
+    }
+
+    #[test]
+    fn daily_backups_keep_the_newest_and_one_a_week_for_four_weeks() {
+        let dir = temp_office("weekly");
+        // Six weeks of daily backups, from a Monday to the Wednesday of the sixth week.
+        back_up_and_prune(&dir, 3, (0..=37).map(|d| monday() + Duration::days(d)));
+        assert_eq!(listing(&dir), vec![day(13), day(20), day(27), day(34), day(35), day(36), day(37)], "the newest 3, plus the Sundays of the 4 weeks before this one");
+
+        back_up_and_prune(&dir, 3, [monday() + Duration::days(38)]);
+        assert_eq!(listing(&dir), vec![day(13), day(20), day(27), day(34), day(36), day(37), day(38)], "a day later the weekly copies are the same ones");
+
+        back_up_and_prune(&dir, 3, (39..=42).map(|d| monday() + Duration::days(d)));
+        assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(40), day(41), day(42)], "a new week lets the oldest weekly copy go");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn weekly_copies_stay_when_backups_stop() {
+        let dir = temp_office("stopped");
+        back_up_and_prune(&dir, 3, (0..=37).map(|d| monday() + Duration::days(d)));
+        let before = listing(&dir);
+        prune(&dir, 3).unwrap();
+        assert_eq!(listing(&dir), before, "with no new backup, nothing more goes, however long ago the last one was");
+
+        back_up_and_prune(&dir, 3, [monday() + Duration::days(37 + 35)]);
+        assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(36), day(37), day(72)], "the 4 newest weeks before the gap keep their copy");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hourly_backups_in_one_week_keep_only_the_newest() {
+        let dir = temp_office("hourly");
+        let hours: Vec<DateTime<Local>> = (0..48).map(|h| monday() + Duration::days(1) + Duration::hours(h)).collect();
+        back_up_and_prune(&dir, 3, hours.clone());
+        assert_eq!(listing(&dir), hours[45..].iter().map(|&at| file_name(at)).collect::<Vec<_>>(), "the week's newest is one of the newest 3, so nothing more stays");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn records_go_in_whole() {
         let office = temp_office("records");
@@ -606,6 +724,27 @@ mod tests {
     }
 
     #[test]
+    fn a_short_disk_drops_the_oldest_weekly_copies_first() {
+        let dir = temp_office("room-weekly");
+        back_up_and_prune(&dir, 3, (0..=37).map(|d| monday() + Duration::days(d)));
+        assert_eq!(listing(&dir), vec![day(13), day(20), day(27), day(34), day(35), day(36), day(37)]);
+        // A disk where each backup takes a gigabyte, with 1 GB free beside the seven.
+        let free = |d: &Path| Some((8 - fs::read_dir(d).unwrap().count() as u64) * GB);
+        let local = |_: &Path| GB;
+
+        let err = make_room(&dir, 3, Some(4 * GB), free, local).unwrap_err();
+        assert_eq!(err.message, "Not enough free disk space for a backup: it needs about 8.0 GB.");
+        assert_eq!(listing(&dir).len(), 7, "all five that may go would still not be enough, so nothing goes");
+
+        make_room(&dir, 3, Some(GB), free, local).unwrap();
+        assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(35), day(36), day(37)], "only the oldest weekly copy, since that was enough");
+
+        make_room(&dir, 3, Some(3 * GB), free, local).unwrap();
+        assert_eq!(listing(&dir), vec![day(36), day(37)], "down to the newest 2, never one of them");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_short_disk_drops_the_oldest_backups_before_giving_up() {
         let dir = temp_office("room");
         let backups = ["OmegaStar-backup-20260101-090000.zip", "OmegaStar-backup-20260102-090000.zip", "OmegaStar-backup-20260103-090000.zip"];
@@ -614,11 +753,7 @@ mod tests {
         }
         put(&dir.join(format!("OmegaStar-backup-20260104-090000.zip{PARTIAL}")), "half");
         put(&dir.join("notes.txt"), "not a backup");
-        let left = || {
-            let mut v: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-            v.sort();
-            v
-        };
+        let left = || listing(&dir);
         // A 6 GB disk where each file in the folder takes a gigabyte.
         let free = |d: &Path| Some((6 - fs::read_dir(d).unwrap().count() as u64) * GB);
         let local = |_: &Path| GB;
@@ -634,11 +769,13 @@ mod tests {
         assert_eq!(left().len(), 5, "nothing is deleted for nothing");
 
         make_room(&dir, 3, Some(GB), free, local).unwrap();
-        assert_eq!(left(), vec![backups[1], backups[2], "notes.txt"], "the oldest backup and the half-written one made room");
+        assert_eq!(left(), vec![backups[0], backups[1], backups[2], "notes.txt"], "the half-written one goes first, and was enough");
 
         let err = make_room(&dir, 2, Some(5 * GB / 2), free, local).unwrap_err();
         assert_eq!(err.message, "Not enough free disk space for a backup: it needs about 5.0 GB.");
-        assert_eq!(left(), vec![backups[1], backups[2], "notes.txt"], "down to one fewer than keep would still be short, so nothing goes");
+        assert_eq!(left(), vec![backups[0], backups[1], backups[2], "notes.txt"], "down to one fewer than keep would still be short, so nothing goes");
+        make_room(&dir, 2, Some(3 * GB / 2), free, local).unwrap();
+        assert_eq!(left(), vec![backups[1], backups[2], "notes.txt"], "the oldest alone was enough");
         make_room(&dir, 2, Some(2 * GB), free, local).unwrap();
         assert_eq!(left(), vec![backups[2], "notes.txt"], "down to one fewer than keep");
         let err = make_room(&dir, 1, None, |_| Some(GB / 2), local).unwrap_err();

@@ -261,7 +261,8 @@ pub struct BackupSettings {
     pub frequency: BackupFrequency,
     /// Where backup zips go. Never inside the office folder.
     pub dir: String,
-    /// How many backups to keep; older ones are deleted after each successful backup.
+    /// How many backups to keep; older ones are deleted after each successful backup, apart from one a week
+    /// for the 4 weeks before the newest backup's week (see `backup::prune`).
     pub keep: u32,
 }
 
