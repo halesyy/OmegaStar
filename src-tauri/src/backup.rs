@@ -110,17 +110,19 @@ pub fn up_to_date(st: &BackupStatus, fingerprint: &str, dir: &str, data_dir: &Pa
     st.last_error.is_none() && st.fingerprint.as_deref() == Some(fingerprint) && st.last_file.as_deref().map(Path::new).is_some_and(in_place)
 }
 
-/// The alert for automatic backups that keep failing: up once the last good backup is older than the copies
-/// kept cover (`keep` intervals), or at once when there never was one. `None` while backups are off or the
-/// last attempt worked; whether the office is a sandbox is the Office's to say.
+/// The alert for automatic backups that keep failing: up once the office's last good backup is older than the
+/// copies kept cover (`keep` intervals), or at once when there never was one. A due check that found nothing changed
+/// since the last backup counts as good, so an office left alone for days is not flagged on its first failure.
+/// `None` while backups are off or the last attempt worked; whether the office is a sandbox is the Office's to say.
 pub fn alert(settings: &BackupSettings, st: &BackupStatus, now: Ts) -> Option<Alert> {
     let interval = settings.frequency.interval()?;
     let error = st.last_error.clone()?;
-    let since = match st.last_at {
+    let good = st.last_at.max(st.checked_at);
+    let since = match good {
         Some(t) => t.checked_add_signed(interval.checked_mul(i32::try_from(settings.keep).ok()?)?)?,
         None => st.last_attempt_at?,
     };
-    (st.last_at.is_none() || now > since).then_some(Alert::Backup { since, last_at: st.last_at, error })
+    (good.is_none() || now > since).then_some(Alert::Backup { since, last_at: good, error })
 }
 
 /// What the pop-up says when backups stop working: when the last good one was, in calendar days where `now`
@@ -713,6 +715,10 @@ mod tests {
             "never backed up: up from the first failure"
         );
         assert_eq!(alert(&daily, &BackupStatus { last_error: None, ..failing(days(4)) }, now), None, "the last attempt worked");
+        let unchanged = BackupStatus { checked_at: days(1), ..failing(days(10)) };
+        assert_eq!(alert(&daily, &unchanged, now), None, "nothing changed since the old backup until yesterday's check");
+        let unchanged = BackupStatus { checked_at: days(5), ..failing(days(10)) };
+        assert_eq!(alert(&daily, &unchanged, now), Some(Alert::Backup { since: now - Duration::days(2), last_at: days(5), error: error.into() }));
         let off = BackupSettings { frequency: BackupFrequency::Off, ..daily.clone() };
         assert_eq!(alert(&off, &failing(None), now), None, "backups are off");
         let hourly = BackupSettings { frequency: BackupFrequency::Hourly, ..daily.clone() };
