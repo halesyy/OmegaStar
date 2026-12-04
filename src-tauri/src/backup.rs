@@ -473,24 +473,36 @@ fn kept(done: &[Finished], keep: u32) -> Vec<bool> {
 }
 
 /// Makes room in `dir` for a backup: it wants twice the size of the last one free (`last_bytes`), or a
-/// gigabyte before the first. When `free` reports less, the oldest backups go first, down to one fewer
-/// than `keep` (never the last one, see `prune`), but only when that frees enough on this disk (`on_disk`, the
-/// space each takes here): a backup a cloud service keeps only online frees nothing, so it is never deleted for
-/// nothing. When there is still not enough, no backup is written. A volume whose free space can't be read is let
-/// through.
+/// gigabyte before the first. When `free` reports less, it deletes the fewest backups that make enough room,
+/// half-written ones first, then the oldest finished ones, weekly copies included, since a fresh backup is worth
+/// more than a month-old one; never one of the newest `keep` but one (and never the last one, see `prune`). What
+/// a backup frees is the space it takes on this disk (`on_disk`): a backup a cloud service keeps only online frees
+/// nothing, so it is never deleted for nothing. When deleting them all would still not be enough, nothing is
+/// deleted and no backup is written. A volume whose free space can't be read is let through.
 pub fn make_room(dir: &Path, keep: u32, last_bytes: Option<u64>, free: impl Fn(&Path) -> Option<u64>, on_disk: impl Fn(&Path) -> u64) -> Result<()> {
     let need = last_bytes.map_or(GB, |b| b.saturating_mul(2));
-    let short = || free(dir).is_some_and(|f| f < need);
-    if short() {
-        let doomed = prunable(dir, keep.saturating_sub(1))?;
-        let freed: u64 = doomed.iter().map(|p| on_disk(p)).sum();
-        if free(dir).is_some_and(|f| f.saturating_add(freed) >= need) {
+    if let Some(mut room) = free(dir).filter(|&f| f < need) {
+        let (done, partial) = backups(dir)?;
+        let spare = done.len().saturating_sub(keep.saturating_sub(1).max(1) as usize);
+        let candidates = partial.into_iter().chain(done.into_iter().take(spare).map(|(_, name)| name));
+        let mut doomed = Vec::new();
+        for path in candidates.map(|name| dir.join(name)) {
+            if room >= need {
+                break;
+            }
+            let bytes = on_disk(&path);
+            if bytes > 0 {
+                room = room.saturating_add(bytes);
+                doomed.push(path);
+            }
+        }
+        if room >= need {
             for path in &doomed {
                 fs::remove_file(path)?;
             }
         }
     }
-    if short() {
+    if free(dir).is_some_and(|f| f < need) {
         return Err(AppError::invalid(format!("Not enough free disk space for a backup: it needs about {:.1} GB.", need as f64 / GB as f64)));
     }
     Ok(())
@@ -712,6 +724,27 @@ mod tests {
     }
 
     #[test]
+    fn a_short_disk_drops_the_oldest_weekly_copies_first() {
+        let dir = temp_office("room-weekly");
+        back_up_and_prune(&dir, 3, (0..=37).map(|d| monday() + Duration::days(d)));
+        assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(35), day(36), day(37)]);
+        // A disk where each backup takes a gigabyte, with 1 GB free beside the six.
+        let free = |d: &Path| Some((7 - fs::read_dir(d).unwrap().count() as u64) * GB);
+        let local = |_: &Path| GB;
+
+        let err = make_room(&dir, 3, Some(3 * GB), free, local).unwrap_err();
+        assert_eq!(err.message, "Not enough free disk space for a backup: it needs about 6.0 GB.");
+        assert_eq!(listing(&dir).len(), 6, "all four that may go would still not be enough, so nothing goes");
+
+        make_room(&dir, 3, Some(GB), free, local).unwrap();
+        assert_eq!(listing(&dir), vec![day(27), day(34), day(35), day(36), day(37)], "only the oldest weekly copy, since that was enough");
+
+        make_room(&dir, 3, Some(5 * GB / 2), free, local).unwrap();
+        assert_eq!(listing(&dir), vec![day(36), day(37)], "down to the newest 2, never one of them");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_short_disk_drops_the_oldest_backups_before_giving_up() {
         let dir = temp_office("room");
         let backups = ["OmegaStar-backup-20260101-090000.zip", "OmegaStar-backup-20260102-090000.zip", "OmegaStar-backup-20260103-090000.zip"];
@@ -720,11 +753,7 @@ mod tests {
         }
         put(&dir.join(format!("OmegaStar-backup-20260104-090000.zip{PARTIAL}")), "half");
         put(&dir.join("notes.txt"), "not a backup");
-        let left = || {
-            let mut v: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-            v.sort();
-            v
-        };
+        let left = || listing(&dir);
         // A 6 GB disk where each file in the folder takes a gigabyte.
         let free = |d: &Path| Some((6 - fs::read_dir(d).unwrap().count() as u64) * GB);
         let local = |_: &Path| GB;
@@ -740,11 +769,13 @@ mod tests {
         assert_eq!(left().len(), 5, "nothing is deleted for nothing");
 
         make_room(&dir, 3, Some(GB), free, local).unwrap();
-        assert_eq!(left(), vec![backups[1], backups[2], "notes.txt"], "the oldest backup and the half-written one made room");
+        assert_eq!(left(), vec![backups[0], backups[1], backups[2], "notes.txt"], "the half-written one goes first, and was enough");
 
         let err = make_room(&dir, 2, Some(5 * GB / 2), free, local).unwrap_err();
         assert_eq!(err.message, "Not enough free disk space for a backup: it needs about 5.0 GB.");
-        assert_eq!(left(), vec![backups[1], backups[2], "notes.txt"], "down to one fewer than keep would still be short, so nothing goes");
+        assert_eq!(left(), vec![backups[0], backups[1], backups[2], "notes.txt"], "down to one fewer than keep would still be short, so nothing goes");
+        make_room(&dir, 2, Some(3 * GB / 2), free, local).unwrap();
+        assert_eq!(left(), vec![backups[1], backups[2], "notes.txt"], "the oldest alone was enough");
         make_room(&dir, 2, Some(2 * GB), free, local).unwrap();
         assert_eq!(left(), vec![backups[2], "notes.txt"], "down to one fewer than keep");
         let err = make_room(&dir, 1, None, |_| Some(GB / 2), local).unwrap_err();
