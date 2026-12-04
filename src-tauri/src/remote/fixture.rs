@@ -1,5 +1,6 @@
 //! An invented office for the remote tests and the `remote_e2e` harness: Pat's company Acme, Ada the tester, Sam the
-//! bookkeeper, and one Inbox item of each kind the phone acts on. Held for an hour, so nothing it queues starts.
+//! bookkeeper, one Inbox item of each kind the phone acts on, and backups that have failed for days, so the Inbox
+//! has its alert. Held for an hour, so nothing it queues starts.
 
 use super::api::{self, Kind, Ops, Request};
 use crate::fixtures::{acme, employee, employee_named, open_office, person, task, temp_dir};
@@ -18,6 +19,8 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+
 /// The invented office, and the ids of what is in it.
 pub struct Fixture {
     pub dir: PathBuf,
+    /// The folder backups go to, beside the office folder.
+    pub backups: PathBuf,
     pub office: Office,
     pub ada: String,
     /// Ada asks "Order the spare parts?" with a choice card that shows a file and an image.
@@ -39,6 +42,7 @@ pub struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.backups);
     }
 }
 
@@ -72,6 +76,7 @@ impl Fixture {
     /// The invented office in a new folder named after `tag`.
     pub async fn new(tag: &str) -> Fixture {
         let dir = fs::canonicalize(temp_dir(tag)).unwrap();
+        let backups = fs::canonicalize(temp_dir(&format!("{tag}-backups"))).unwrap();
         let png = base64::engine::general_purpose::STANDARD.decode(PNG).unwrap();
         let image = format!("data:image/png;base64,{PNG}");
         fs::write(dir.join("parts.png"), &png).unwrap();
@@ -83,6 +88,12 @@ impl Fixture {
         db.set_company(&Company { image: Some(image), ..acme() }).unwrap();
         db.save_employee(&ada).unwrap();
         db.save_person(&person()).unwrap();
+        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: backups.display().to_string(), keep: 3 };
+        db.set_settings(&AppSettings { backup, ..AppSettings::default() }).unwrap();
+        let last_at = chrono::Utc::now() - chrono::Duration::days(4);
+        let error = "The drive Travel isn't connected, so OmegaStar can't reach the backup folder. Connect it and backups carry on by themselves.";
+        let failing = BackupStatus { last_at: Some(last_at), last_attempt_at: Some(chrono::Utc::now()), last_error: Some(error.into()), ..BackupStatus::default() };
+        db.set_backup_status(&failing).unwrap();
 
         let mut carded = finished(&ada, RunKind::Manual, "Check the supplier site.", RunState::Succeeded);
         let mut card = Card::new("Order the spare parts?", Some("The pump is wearing out.".into()), None, CardAsk::Choices { choices: vec!["Not now".into(), "Order".into()], recommended: 1, details: vec![] });
@@ -116,6 +127,7 @@ impl Fixture {
         Fixture {
             office: open_office(&dir).await,
             dir,
+            backups,
             ada: ada.id,
             carded: carded.id,
             blocked: blocked.id,
@@ -168,7 +180,7 @@ fn merge(a: Value, b: Value) -> Value {
 
 /// The shape of every remote command's result in `f`: reads first, each write once, then `team` again, once the writes
 /// have given an employee work, merged into its first shape.
-pub fn shapes(f: &Fixture) -> Value {
+pub async fn shapes(f: &Fixture) -> Value {
     let calls = [
         ("inbox", json!({})),
         ("proposals", json!({})),
@@ -188,6 +200,8 @@ pub fn shapes(f: &Fixture) -> Value {
         ("set_archived", json!({ "runId": f.failed, "archived": true })),
         ("unarchive_runs", json!({ "runIds": [f.failed] })),
         ("retry_run", json!({ "runId": f.failed })),
+        ("archive_alert", json!({ "kind": "backup" })),
+        ("backup_now", json!({})),
         ("team", json!({})),
     ];
     let mut ops = Ops::default();
@@ -196,7 +210,7 @@ pub fn shapes(f: &Fixture) -> Value {
         let kind = api::check(api::Room::Paired, cmd).unwrap();
         let op = (kind == Kind::Write).then(|| format!("00000000-0000-4000-8000-{i:012}"));
         let req = Request { id: i as u64, cmd: cmd.into(), args, op };
-        let ret = api::run(&f.office, &mut ops, kind, &req, Instant::now()).unwrap_or_else(|e| panic!("{cmd}: {}", e.message));
+        let ret = api::run(&f.office, &mut ops, kind, &req, Instant::now()).await.unwrap_or_else(|e| panic!("{cmd}: {}", e.message));
         let shaped = match out.remove(cmd) {
             Some(before) => merge(before, shape(&ret)),
             None => shape(&ret),

@@ -185,6 +185,20 @@
     "transientRetries": "number",
     "turns": "null"
   },
+  "archive_alert": [],
+  "backup_now": {
+    "checkedAt": "null",
+    "fingerprint": "string",
+    "lastAt": "string",
+    "lastAttemptAt": "string",
+    "lastBytes": "number",
+    "lastError": "null",
+    "lastFile": "string",
+    "leftOut": "number",
+    "nextAt": "string",
+    "running": "boolean",
+    "skipped": "number"
+  },
   "card_file": "string",
   "card_image": "string",
   "decline_proposal": {
@@ -220,6 +234,14 @@
     "state": "string"
   },
   "inbox": {
+    "alerts": [
+      {
+        "error": "string",
+        "kind": "string",
+        "lastAt": "string",
+        "since": "string"
+      }
+    ],
     "threads": [
       {
         "related": [],

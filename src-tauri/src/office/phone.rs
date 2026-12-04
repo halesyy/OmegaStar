@@ -98,6 +98,8 @@ fn what(run: &Run) -> String {
 #[derive(Debug, Clone, Serialize)]
 pub struct InboxView {
     pub threads: Vec<Thread>,
+    /// What OmegaStar itself needs you for (`Office::alerts`), listed before the threads.
+    pub alerts: Vec<Alert>,
 }
 
 impl Office {
@@ -109,7 +111,8 @@ impl Office {
     pub fn inbox(&self) -> Result<InboxView> {
         let Conversations { threads, inbox } = self.conversations()?;
         let filed: HashSet<String> = inbox.into_iter().collect();
-        Ok(InboxView { threads: threads.into_iter().filter(|t| filed.contains(&t.root.id) || threads::waits_for_you(t)).collect() })
+        let threads = threads.into_iter().filter(|t| filed.contains(&t.root.id) || threads::waits_for_you(t)).collect();
+        Ok(InboxView { threads, alerts: self.alerts()? })
     }
 
     /// The company's name, as pairing tells the phone.
