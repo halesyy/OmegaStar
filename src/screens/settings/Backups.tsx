@@ -155,7 +155,7 @@ export function BackupRows({ s, change, saves, status, onOpenData }: {
         <button className="btn" onClick={() => void choose()}>Choose…</button>
         <button className="btn" onClick={() => void open()}><Icon name="folder" size={13} /> Open</button>
       </Row>
-      <Row title="Backups to keep" desc={<>Older backups are deleted automatically, apart from one a week for the last 4 weeks.{b.keep === 1 && b.frequency !== "off" ? <span className="set-note set-warn">One copy is a single restore point: a mistake you notice after the next backup can't be undone. Keep at least 3.</span> : null}</>}>
+      <Row title="Backups to keep" desc={<>Older backups are deleted automatically, apart from one a week for the past 4 weeks.{b.keep === 1 && b.frequency !== "off" ? <span className="set-note set-warn">With one copy, a mistake you notice after the next backup can only be undone from last week's copy. Keep at least 3.</span> : null}</>}>
         <Stepper
           label="Backups to keep" value={b.keep} min={1} max={100} less="Fewer backups to keep" more="More backups to keep"
           onChange={(v) => setBackup("Backups to keep", { keep: v })}

@@ -1,7 +1,7 @@
 //! Office backups: one zip of the office folder per backup, with a consistent database snapshot in
-//! place of the live `office.db`, pruned to the newest few. What can be rebuilt (dependencies,
-//! builds and app installers) is left out, except in an employee's `records/`, which goes in whole.
-//! File work only; the Office decides when.
+//! place of the live `office.db`, pruned to the newest few plus one a week for the past 4 weeks. What can be
+//! rebuilt (dependencies, builds and app installers) is left out, except in an employee's `records/`, which goes
+//! in whole. File work only; the Office decides when.
 
 use crate::model::*;
 use crate::office::RUNNING_MARKER;
@@ -425,10 +425,10 @@ fn prunable(dir: &Path, keep: u32) -> Result<Vec<PathBuf>> {
     Ok(old.chain(partial).map(|name| dir.join(name)).collect())
 }
 
-/// How many recent calendar weeks keep their newest backup on top of the newest `keep`, so a mistake noticed
-/// weeks later can still be undone. Weeks are fixed calendar weeks rather than a span counted back from now,
-/// so the copy kept for a week is the same one from day to day; and they are the weeks that have a backup,
-/// so the copies stay when backups stop for a while.
+/// How many calendar weeks before the newest backup's own week keep their newest backup on top of the newest
+/// `keep`, so a mistake noticed weeks later can still be undone. Weeks are fixed calendar weeks rather than a
+/// span counted back from now, so the copy kept for a week is the same one from day to day; and they are the
+/// weeks that have a backup, so the copies stay when backups stop for a while.
 const WEEKS: usize = 4;
 
 /// A finished backup: when it was taken, and its file name.
@@ -454,7 +454,7 @@ fn backups(dir: &Path) -> Result<(Vec<Finished>, Vec<String>)> {
 }
 
 /// Which of the finished backups `done` (oldest first) stay: the newest `keep` (at least one), and the newest
-/// of each of the `WEEKS` most recent calendar weeks that have a backup.
+/// of the newest backup's calendar week and of each of the `WEEKS` weeks before it that have a backup.
 fn kept(done: &[Finished], keep: u32) -> Vec<bool> {
     let newest = done.len().saturating_sub(keep.max(1) as usize);
     let mut stays = vec![false; done.len()];
@@ -467,7 +467,7 @@ fn kept(done: &[Finished], keep: u32) -> Vec<bool> {
             weeks += 1;
             last_week = Some(week);
         }
-        stays[i] = i >= newest || (newest_of_week && weeks <= WEEKS);
+        stays[i] = i >= newest || (newest_of_week && weeks <= WEEKS + 1);
     }
     stays
 }
@@ -655,13 +655,13 @@ mod tests {
         let dir = temp_office("weekly");
         // Six weeks of daily backups, from a Monday to the Wednesday of the sixth week.
         back_up_and_prune(&dir, 3, (0..=37).map(|d| monday() + Duration::days(d)));
-        assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(35), day(36), day(37)], "the newest 3, plus the Sundays of the 3 weeks before this one");
+        assert_eq!(listing(&dir), vec![day(13), day(20), day(27), day(34), day(35), day(36), day(37)], "the newest 3, plus the Sundays of the 4 weeks before this one");
 
         back_up_and_prune(&dir, 3, [monday() + Duration::days(38)]);
-        assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(36), day(37), day(38)], "a day later the weekly copies are the same ones");
+        assert_eq!(listing(&dir), vec![day(13), day(20), day(27), day(34), day(36), day(37), day(38)], "a day later the weekly copies are the same ones");
 
         back_up_and_prune(&dir, 3, (39..=42).map(|d| monday() + Duration::days(d)));
-        assert_eq!(listing(&dir), vec![day(27), day(34), day(40), day(41), day(42)], "a new week lets the oldest weekly copy go");
+        assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(40), day(41), day(42)], "a new week lets the oldest weekly copy go");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(listing(&dir), before, "with no new backup, nothing more goes, however long ago the last one was");
 
         back_up_and_prune(&dir, 3, [monday() + Duration::days(37 + 35)]);
-        assert_eq!(listing(&dir), vec![day(27), day(34), day(36), day(37), day(72)], "the 3 newest weeks before the gap keep their copy");
+        assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(36), day(37), day(72)], "the 4 newest weeks before the gap keep their copy");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -727,19 +727,19 @@ mod tests {
     fn a_short_disk_drops_the_oldest_weekly_copies_first() {
         let dir = temp_office("room-weekly");
         back_up_and_prune(&dir, 3, (0..=37).map(|d| monday() + Duration::days(d)));
-        assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(35), day(36), day(37)]);
-        // A disk where each backup takes a gigabyte, with 1 GB free beside the six.
-        let free = |d: &Path| Some((7 - fs::read_dir(d).unwrap().count() as u64) * GB);
+        assert_eq!(listing(&dir), vec![day(13), day(20), day(27), day(34), day(35), day(36), day(37)]);
+        // A disk where each backup takes a gigabyte, with 1 GB free beside the seven.
+        let free = |d: &Path| Some((8 - fs::read_dir(d).unwrap().count() as u64) * GB);
         let local = |_: &Path| GB;
 
-        let err = make_room(&dir, 3, Some(3 * GB), free, local).unwrap_err();
-        assert_eq!(err.message, "Not enough free disk space for a backup: it needs about 6.0 GB.");
-        assert_eq!(listing(&dir).len(), 6, "all four that may go would still not be enough, so nothing goes");
+        let err = make_room(&dir, 3, Some(4 * GB), free, local).unwrap_err();
+        assert_eq!(err.message, "Not enough free disk space for a backup: it needs about 8.0 GB.");
+        assert_eq!(listing(&dir).len(), 7, "all five that may go would still not be enough, so nothing goes");
 
         make_room(&dir, 3, Some(GB), free, local).unwrap();
-        assert_eq!(listing(&dir), vec![day(27), day(34), day(35), day(36), day(37)], "only the oldest weekly copy, since that was enough");
+        assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(35), day(36), day(37)], "only the oldest weekly copy, since that was enough");
 
-        make_room(&dir, 3, Some(5 * GB / 2), free, local).unwrap();
+        make_room(&dir, 3, Some(3 * GB), free, local).unwrap();
         assert_eq!(listing(&dir), vec![day(36), day(37)], "down to the newest 2, never one of them");
         let _ = fs::remove_dir_all(&dir);
     }
