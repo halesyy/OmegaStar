@@ -13,7 +13,7 @@ the page loads.
 ## The URL
 
 ```
-http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts=1][&dictated=1][&chrome=mac]#<route>
+http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts=1][&dictated=1][&chrome=mac][&backup=stale-long]#<route>
 ```
 
 `?preview=parts` is not an office: it is every shared part on one page, from the real components (`Parts.tsx`; add
@@ -27,6 +27,7 @@ http://localhost:1420/?preview=<state>&theme=<theme>[&sidebar=collapsed][&toasts
 | `toasts` | `1`: three toasts show once the office loads (the two that report something done leave after 4 seconds; the failure stays until dismissed) | off |
 | `dictated` | `1`: every message you send counts as just dictated with Vibe Typer, so its reward plays as it goes | off: every message counts as typed |
 | `chrome` | `mac`: the macOS overlay title bar's room at the top of the sidebar (no traffic lights are drawn) | the browser's |
+| `backup` | `stale-long`: automatic backups have failed for longer than the copies they keep cover (the last good one 4 days ago, its drive not connected), so the Inbox leads with OmegaStar's alert; `never`: the same with no backup yet | backups working |
 
 ### States
 

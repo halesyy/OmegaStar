@@ -3,7 +3,7 @@
 // The URL picks what it shows; README.md beside this file lists every option.
 import type { Transport } from "../api/client";
 import type {
-  AnswerHow, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HumanRequest, OrgSnapshot,
+  Alert, AnswerHow, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HumanRequest, OrgSnapshot,
   RemoteStatus, Run, RunEvent, RunKind, TeamStats, Thread,
 } from "../api/types";
 import { describeCron } from "../lib/cron";
@@ -206,6 +206,32 @@ export function previewTransport(): Transport {
     : UNPAIRED;
   /** In the `star-ask` state, the sidebar's ask for a star on GitHub is due until either of its buttons answers it. */
   let starAsk = state === "star-ask";
+  // `?backup=` makes automatic backups fail for longer than the copies they keep cover (daily, keeping 3), so the Inbox
+  // leads with OmegaStar's alert: `stale-long` with the last good backup 4 days ago, `never` with none.
+  const failing = params.get("backup");
+  if (failing === "stale-long" || failing === "never") {
+    const none = failing === "never";
+    w.settings.backup = { ...w.settings.backup, frequency: "daily", keep: 3, dir: none ? w.settings.backup.dir : "/Volumes/Travel/OmegaStar" };
+    w.backup = {
+      ...w.backup, lastAttemptAt: iso(NOW), checkedAt: null,
+      lastError: none ? "Not enough free disk space for a backup: it needs about 2.4 GB." : "The drive Travel isn't connected, so OmegaStar can't reach the backup folder. Connect it and backups carry on by themselves.",
+      lastAt: none ? null : onDay(-4, 3), lastFile: none ? null : w.backup.lastFile, lastBytes: none ? null : w.backup.lastBytes,
+    };
+  }
+  /** Each alert kind you archived, beside the last good backup it was archived at (Rust's `archived_alerts`). */
+  const archivedAlerts = new Map<string, string | null>();
+  /** What `Office::alerts` shows: the backup alert once backups have failed for longer than the copies kept cover, or
+   *  at once when there never was a good one (`backup::alert`), unless archived since that last good backup. */
+  function alerts(): Alert[] {
+    const { frequency, keep } = w.settings.backup;
+    const b = w.backup;
+    const step = { off: 0, hourly: 3_600_000, daily: DAY, weekly: 7 * DAY }[frequency];
+    if (!step || !b.lastError) return [];
+    const since = b.lastAt ? iso(Date.parse(b.lastAt) + keep * step) : b.lastAttemptAt;
+    if (!since || (b.lastAt && Date.now() <= Date.parse(since))) return [];
+    const a: Alert = { kind: "backup", since, lastAt: b.lastAt, error: b.lastError };
+    return archivedAlerts.has(a.kind) && archivedAlerts.get(a.kind) === a.lastAt ? [] : [a];
+  }
 
   installTauriShim((at) => {
     const [runId, card, ...slot] = at.split("/");
@@ -861,6 +887,7 @@ export function previewTransport(): Transport {
     save_settings: ({ settings }) => {
       w.settings = settings;
       changed();
+      emit("alerts:updated", null);
       return settings;
     },
     open_data_dir: () => null,
@@ -868,11 +895,21 @@ export function previewTransport(): Transport {
     backup_now: () => {
       w.backup = { ...w.backup, running: true };
       window.setTimeout(() => {
-        w.backup = { ...w.backup, running: false, lastAt: iso(Date.now()), lastAttemptAt: iso(Date.now()) };
+        w.backup = { ...w.backup, running: false, lastAt: iso(Date.now()), lastAttemptAt: iso(Date.now()), lastError: null };
         emit("backup:updated", w.backup);
+        emit("alerts:updated", null);
       }, 1800);
       emit("backup:updated", w.backup);
       return w.backup;
+    },
+    alerts: () => alerts(),
+    archive_alert: ({ kind }) => {
+      const a = alerts().find((x) => x.kind === kind);
+      if (a) {
+        archivedAlerts.set(a.kind, a.lastAt);
+        emit("alerts:updated", null);
+      }
+      return alerts();
     },
     pick_backup_dir: () => `${HOME}/Backups/OmegaStar`,
     open_backup_dir: () => null,

@@ -401,6 +401,11 @@ export type BackupStatus = {
   leftOut: number;                // installers and build folders the last backup left out
 };
 
+/** Something OmegaStar itself needs you for: a row in the Inbox from OmegaStar, until what caused it clears or you archive it. */
+export type Alert =
+  /** Automatic backups have failed for longer than the copies they keep cover. */
+  | { kind: "backup"; since: string; lastAt: string | null; error: string };
+
 /** The phone link: `off` with no phone, `pairing` while a code shows, then for a paired phone `connecting` to the relay,
  *  `online` there with no phone, and `session` while the phone is connected. */
 export type RemoteState = "off" | "pairing" | "connecting" | "online" | "session";
@@ -548,6 +553,9 @@ export type Commands = {
   open_data_dir: { args: Record<string, never>; ret: null };
   backup_status: { args: Record<string, never>; ret: BackupStatus };
   backup_now: { args: Record<string, never>; ret: BackupStatus };
+  alerts: { args: Record<string, never>; ret: Alert[] };
+  /** Hides the alert of this kind until it comes up again; returns the alerts left. */
+  archive_alert: { args: { kind: Alert["kind"] }; ret: Alert[] };
   pick_backup_dir: { args: Record<string, never>; ret: string | null };
   open_backup_dir: { args: Record<string, never>; ret: null };
   remote_status: { args: Record<string, never>; ret: RemoteStatus };
@@ -576,6 +584,8 @@ export type Events = {
   "proposal:updated": HireProposal;
   "usage:updated": UsageLimits;
   "backup:updated": BackupStatus;
+  /** What `alerts` returns may have changed. */
+  "alerts:updated": null;
   "remote:updated": RemoteStatus;
   /** An employee's `open` of a notes file: show it beside the conversation whose first run is `rootId`. */
   "reader:open": { rootId: string; path: string };
