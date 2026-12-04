@@ -134,7 +134,7 @@ export function BackupRows({ s, change, saves, status, onOpenData }: {
         title={AUTO}
         desc={
           <>
-            <Swap on={String(b.frequency === "off")}>{b.frequency === "off" ? "Only when you back up by hand." : "A copy of the office: employees, their history, skills and notes. Skipped when nothing has changed. App installers and build and cache folders such as node_modules are left out."}</Swap>
+            <Swap on={String(b.frequency === "off")}>{b.frequency === "off" ? "Only when you back up by hand." : "A copy of the office: employees, their history, skills and notes. Skipped when nothing has changed. App installers and build and cache folders such as node_modules are left out, unless an employee keeps them as a record."}</Swap>
             <Swap on={lastKey}>{st ? <LastBackup st={st} frequency={b.frequency} hideFailure={nowSave?.state === "failed"} /> : status.error ? <span className="set-note set-err">{sentence(status.error)}</span> : <span className="set-note">Checking…</span>}</Swap>
             <FailLine id={failId} save={nowSave} />
           </>

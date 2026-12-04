@@ -278,7 +278,7 @@ export type OwnSkill = {
 /** Worst first: broken structure, then housekeeping. */
 export type HealthKind =
   | "overdueCheck" | "dangling" | "unreachable" | "looseNotes" | "churn" | "repeatedEntries"
-  | "tooLong" | "unused" | "datedLines" | "history" | "saidTwice" | "descriptionsHeavy" | "description" | "junk" | "nameMismatch";
+  | "tooLong" | "unused" | "datedLines" | "history" | "saidTwice" | "descriptionsHeavy" | "description" | "junk" | "oldFiles" | "nameMismatch";
 export type HealthFinding = { kind: HealthKind; skill: string | null; file: string | null; detail: string };
 export type SkillHealth = { findings: HealthFinding[] };
 /** The page every employee reads at the start of every run. */

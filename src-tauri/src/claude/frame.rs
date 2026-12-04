@@ -472,6 +472,8 @@ is re-checked when a run next relies on it.\n\
    - Fix pointers: a skill that names one that does not exist, and a skill that nothing points to.\n\
    - Tighten a description that is long; push detail only some runs need into a sibling file behind a pointer that says when to open it.\n\
    - Keep each rule in one place: when you find it twice, keep the better one and point to it.\n\
+   - For old files taking space, delete what finished work left in `workspace/` that can be rebuilt or fetched again. Keep \
+notes, scripts and finished work, and never touch `records/`.\n\
    - Rewrite history into state. A line with several dates, or one that says it was updated, becomes the current rule with \
 one date, its latest. A dated list of decisions becomes the current rules it adds up to. A past case goes to `examples.md` \
 only if it still teaches something, and otherwise it goes. OmegaStar keeps every earlier version, so nothing is lost.\n\
@@ -493,7 +495,7 @@ front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for propos
 
     format!(
         "This run tidies your own skills and notes. It does not perform any procedure and it does not investigate: read your \
-skills and notes, use a tool only to settle an unfinished note, and change nothing outside your skills, notes and checks. Nobody is \
+skills and notes, use a tool only to settle an unfinished note or clear old files, and change nothing outside your skills, `workspace/` and checks. Nobody is \
 watching: work autonomously. Follow `omega-skill-craft` for every skill you write, and do not rewrite what works: a change that \
 is not needed is churn.\n\n{b}{steps}"
     )
@@ -619,6 +621,7 @@ mod tests {
         assert!(f.contains("Put to Pat on one card (`notify`), not in your proposals, only what is really open"), "a clash between taught rules is a question, not a proposal: {f}");
         assert!(f.contains("rewrite that line into the new one") && f.contains("call `supersede_rule(rule, by)`") && f.contains("when it refuses, leave the line as it is"), "a newer word replaces a taught line, through the tool: {f}");
         assert!(f.contains("when no newer word of Pat's replaces it;") && f.contains("Rewrite history into state."), "{f}");
+        assert!(f.contains("delete what finished work left in `workspace/` that can be rebuilt or fetched again") && f.contains("never touch `records/`"), "{f}");
         assert!(!f.contains("stays as it is in this run") && !f.contains("Tidy the company page") && !f.contains("as how things are now\n\n"), "{f}");
         let approved = frame(&snap(), &run(RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) }));
         assert!(!approved.contains("propose_company_line") && !approved.contains("Check your rules agree"), "an approved tidy makes only the approved changes: {approved}");

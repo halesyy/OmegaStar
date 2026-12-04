@@ -25,6 +25,7 @@ const LABEL: Record<HealthKind, string> = {
   descriptionsHeavy: "Descriptions are heavy",
   description: "Description",
   junk: "Leftover files",
+  oldFiles: "Old files taking space",
   nameMismatch: "Name mismatch",
 };
 

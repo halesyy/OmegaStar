@@ -138,6 +138,8 @@ pub enum HealthKind {
     Description,
     /// Generated or leftover files (`__pycache__`, `.bak`) inside a skill folder.
     Junk,
+    /// Files in `workspace/` nobody has changed for weeks add up to a lot, and every backup copies them.
+    OldFiles,
     /// The frontmatter name is not the folder name.
     NameMismatch,
 }
@@ -160,6 +162,7 @@ impl HealthKind {
             HealthKind::DescriptionsHeavy => "Descriptions are heavy",
             HealthKind::Description => "Description",
             HealthKind::Junk => "Leftover files",
+            HealthKind::OldFiles => "Old files taking space",
             HealthKind::NameMismatch => "Name mismatch",
         }
     }

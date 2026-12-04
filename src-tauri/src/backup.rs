@@ -1,6 +1,7 @@
 //! Office backups: one zip of the office folder per backup, with a consistent database snapshot in
 //! place of the live `office.db`, pruned to the newest few. What can be rebuilt (dependencies,
-//! builds and app installers) is left out. File work only; the Office decides when.
+//! builds and app installers) is left out, except in an employee's `records/`, which goes in whole.
+//! File work only; the Office decides when.
 
 use crate::model::*;
 use crate::office::RUNNING_MARKER;
@@ -30,7 +31,7 @@ const LOG: &str = "omega.log";
 const INSTALLERS: [&str; 11] = ["dmg", "pkg", "exe", "msi", "AppImage", "deb", "rpm", "snap", "apk", "aab", "ipa"];
 /// Dependency, build and cache folders, left out wherever they are in the office folder.
 const BULK_DIRS: [&str; 12] = ["node_modules", "target", ".gradle", "DerivedData", "Pods", "__pycache__", ".venv", ".cache", ".next", ".turbo", "build", "dist"];
-const LEFT_OUT_NOTE: &str = "App installers and bundles, Python environments, and dependency, build and cache folders (such as node_modules, target, build and dist) are not in this backup.";
+const LEFT_OUT_NOTE: &str = "App installers and bundles, Python environments, and dependency, build and cache folders (such as node_modules, target, build and dist) are not in this backup, unless an employee keeps them as a record.";
 const GB: u64 = 1024 * 1024 * 1024;
 pub const RESTORE_STEPS: &str = "Quit OmegaStar from the tray, replace the contents of the office folder with the contents \
 of this zip, then start OmegaStar.";
@@ -167,18 +168,24 @@ fn left_out(path: &Path, is_dir: bool) -> bool {
     BULK_DIRS.contains(&name.as_ref()) || name.ends_with(".app") || path.join("CACHEDIR.TAG").is_file() || path.join("pyvenv.cfg").is_file()
 }
 
-/// One entry of a folder, as backups see it.
+/// Whether the folder backups name `name` is an employee's records (`employees/<id>/records`): documents kept
+/// for good, so nothing in it is bulk.
+fn is_records(name: &str) -> bool {
+    matches!(name.split('/').collect::<Vec<_>>()[..], ["employees", _, "records"])
+}
+
+/// One entry of a folder, as backups see it. `whole` marks a folder inside records, kept with everything in it.
 enum Item {
-    Dir { path: PathBuf, name: String, meta: Option<fs::Metadata> },
-    File { path: PathBuf, name: String },
+    Dir { path: PathBuf, name: String, meta: Option<fs::Metadata>, whole: bool },
+    File { path: PathBuf, name: String, meta: Option<fs::Metadata> },
     LeftOut,
     Unreadable,
 }
 
 /// The entries of `dir` in name order, without links (`.claude/skills` points at `skills/` and is
-/// rebuilt by OmegaStar; following it would store its target twice) and the live database. `None`
-/// when the folder can't be read.
-fn items(root: &Path, dir: &Path) -> Option<Vec<Item>> {
+/// rebuilt by OmegaStar; following it would store its target twice) and the live database. Bulk is
+/// left out unless `dir` is `whole` or is records. `None` when the folder can't be read.
+fn items(root: &Path, dir: &Path, whole: bool) -> Option<Vec<Item>> {
     let mut entries: Vec<_> = fs::read_dir(dir).ok()?.collect();
     entries.sort_by_key(|e| e.as_ref().map(|e| e.file_name()).ok());
     let mut out = Vec::new();
@@ -202,19 +209,20 @@ fn items(root: &Path, dir: &Path) -> Option<Vec<Item>> {
             continue;
         }
         let meta = e.metadata().ok();
-        if (ft.is_dir() || ft.is_file()) && left_out(&path, ft.is_dir()) {
+        let whole = whole || (ft.is_dir() && is_records(&name));
+        if !whole && (ft.is_dir() || ft.is_file()) && left_out(&path, ft.is_dir()) {
             out.push(Item::LeftOut);
         } else if ft.is_dir() {
-            out.push(Item::Dir { path, name, meta });
+            out.push(Item::Dir { path, name, meta, whole });
         } else if ft.is_file() {
-            out.push(Item::File { path, name });
+            out.push(Item::File { path, name, meta });
         }
     }
     Some(out)
 }
 
-fn walk<W: Write + std::io::Seek>(root: &Path, dir: &Path, zip: &mut ZipWriter<W>, s: &mut Summary) -> Result<()> {
-    let Some(items) = items(root, dir) else {
+fn walk<W: Write + std::io::Seek>(root: &Path, dir: &Path, whole: bool, zip: &mut ZipWriter<W>, s: &mut Summary) -> Result<()> {
+    let Some(items) = items(root, dir, whole) else {
         s.skipped += 1;
         return Ok(());
     };
@@ -222,11 +230,11 @@ fn walk<W: Write + std::io::Seek>(root: &Path, dir: &Path, zip: &mut ZipWriter<W
         match item {
             Item::Unreadable => s.skipped += 1,
             Item::LeftOut => s.left_out += 1,
-            Item::Dir { path, name, meta } => {
+            Item::Dir { path, name, meta, whole } => {
                 zip.add_directory(format!("{name}/"), options(meta.as_ref()))?;
-                walk(root, &path, zip, s)?;
+                walk(root, &path, whole, zip, s)?;
             }
-            Item::File { path, name } => {
+            Item::File { path, name, .. } => {
                 let Ok(mut f) = File::open(&path) else {
                     s.skipped += 1;
                     continue;
@@ -248,23 +256,36 @@ fn walk<W: Write + std::io::Seek>(root: &Path, dir: &Path, zip: &mut ZipWriter<W
 /// and the log are ignored, so a backup or a check never changes it.
 pub fn fingerprint(data_dir: &Path) -> String {
     let mut h = DefaultHasher::new();
-    hash_files(data_dir, data_dir, &mut h);
+    hash_files(data_dir, data_dir, false, &mut h);
     if let Err(e) = hash_db(&data_dir.join(DB_FILE), &mut h) {
         e.to_string().hash(&mut h);
     }
     format!("{:016x}", h.finish())
 }
 
-fn hash_files(root: &Path, dir: &Path, h: &mut DefaultHasher) {
-    for item in items(root, dir).unwrap_or_default() {
+fn hash_files(root: &Path, dir: &Path, whole: bool, h: &mut DefaultHasher) {
+    for item in items(root, dir, whole).unwrap_or_default() {
         match item {
-            Item::Dir { path, .. } => hash_files(root, &path, h),
-            Item::File { path, name } if !(dir == root && name == LOG) => {
-                name.hash(h);
+            Item::Dir { path, whole, .. } => hash_files(root, &path, whole, h),
+            Item::File { name, path, .. } if !(dir == root && name == LOG) => {
                 let meta = fs::metadata(&path).ok();
+                name.hash(h);
                 meta.as_ref().map(|m| m.len()).hash(h);
                 meta.and_then(|m| m.modified().ok()).hash(h);
             }
+            _ => {}
+        }
+    }
+}
+
+/// Calls `visit` with every file in `dir` that a backup holds and its metadata, bulk and links left out as a
+/// backup leaves them. Only for folders below the office folder's top level, such as a workspace, whose files
+/// are never the office's own.
+pub(crate) fn each_kept_file(dir: &Path, visit: &mut impl FnMut(&Path, &fs::Metadata)) {
+    for item in items(dir.parent().unwrap_or(dir), dir, false).unwrap_or_default() {
+        match item {
+            Item::Dir { path, .. } => each_kept_file(&path, visit),
+            Item::File { path, meta: Some(m), .. } => visit(&path, &m),
             _ => {}
         }
     }
@@ -312,7 +333,7 @@ pub fn write_archive(data_dir: &Path, db_snapshot: &Path, dest: &Path, mut manif
         return Err(AppError::internal("could not read the database snapshot"));
     }
     s.files += 1;
-    walk(data_dir, data_dir, &mut zip, &mut s)?;
+    walk(data_dir, data_dir, false, &mut zip, &mut s)?;
     manifest["files"] = s.files.into();
     manifest["skipped"] = s.skipped.into();
     manifest["leftOut"] = s.left_out.into();
@@ -489,6 +510,42 @@ mod tests {
             assert!(names.contains(&kept), "{kept} kept: {names:?}");
         }
         assert!(!names.iter().any(|n| n.ends_with("out.txt")), "{names:?}");
+
+        let _ = fs::remove_dir_all(&office);
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn records_go_in_whole() {
+        let office = temp_office("records");
+        let e1 = office.join("employees/e1");
+        for base in ["records", "workspace"] {
+            put(&e1.join(base).join("2026-03-14-lease/build/scan.pdf"), "x");
+            put(&e1.join(base).join("setup.dmg"), "x");
+        }
+        let out = temp_office("records-out");
+        let snapshot = out.join("snapshot.db");
+        put(&snapshot, "db");
+        let dest = out.join("backup.zip");
+
+        let s = write_archive(&office, &snapshot, &dest, serde_json::json!({})).unwrap();
+        assert_eq!(s.left_out, 2, "only the workspace's build folder and installer");
+        let zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
+        let owned: Vec<_> = zip.file_names().collect::<zip::result::ZipResult<_>>().unwrap();
+        let names: Vec<&str> = owned.iter().map(|n| n.as_ref()).collect();
+        for kept in ["employees/e1/records/2026-03-14-lease/build/scan.pdf", "employees/e1/records/setup.dmg"] {
+            assert!(names.contains(&kept), "{kept} kept: {names:?}");
+        }
+        for gone in ["employees/e1/workspace/2026-03-14-lease/build/scan.pdf", "employees/e1/workspace/setup.dmg"] {
+            assert!(!names.contains(&gone), "{gone} left out: {names:?}");
+        }
+
+        let fp = fingerprint(&office);
+        put(&e1.join("records/2026-03-14-lease/build/scan.pdf"), "a rescan");
+        assert_ne!(fingerprint(&office), fp, "a change inside records is noticed");
+        let fp = fingerprint(&office);
+        put(&e1.join("workspace/2026-03-14-lease/build/scan.pdf"), "a rescan");
+        assert_eq!(fingerprint(&office), fp, "the workspace's build folder is still bulk");
 
         let _ = fs::remove_dir_all(&office);
         let _ = fs::remove_dir_all(&out);

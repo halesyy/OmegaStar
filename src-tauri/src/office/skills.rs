@@ -22,8 +22,21 @@ impl Office {
         };
         let mut h = health::check(&self.skills_dir(&e.id), &self.employee_dir(&e.id).join("workspace"), &e.slug, &edits, &used, counted_since, at);
         h.findings.extend(health::overdue_checks(&checks, at));
+        h.findings.extend(self.old_files(&e.id, at));
         h.findings.sort_by(|a, b| (a.kind, &a.skill, &a.file).cmp(&(b.kind, &b.skill, &b.file)));
         Ok(h)
+    }
+
+    /// The employee's old-files finding, measured at most once a minute (see `Inner::old_files`).
+    fn old_files(&self, employee_id: &str, at: Ts) -> Option<HealthFinding> {
+        if let Some((when, found)) = lock(&self.0.old_files).get(employee_id) {
+            if (chrono::Duration::zero()..chrono::Duration::minutes(1)).contains(&(at - *when)) {
+                return found.clone();
+            }
+        }
+        let found = health::old_files_finding(&self.employee_dir(employee_id).join("workspace"), at);
+        lock(&self.0.old_files).insert(employee_id.to_string(), (at, found.clone()));
+        found
     }
 
     pub fn read_skill_file(&self, employee_id: &str, skill: &str, file: &str) -> Result<String> {
