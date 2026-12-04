@@ -447,7 +447,7 @@ function AlertBody({ a, ctx, actions }: { a: Alert; ctx: DetailContext; actions:
             <Icon name="refresh" size={14} />{running ? "Backing up…" : <>Back up now<span className="kc">↵</span></>}
           </button>
           <button type="button" className="btn" onClick={() => navigate({ page: "settings", group: "data" })}><Icon name="settings" size={14} /> Settings</button>
-          <button type="button" className="btn" title="Move it to the Archive until backups fail again (E)" onClick={() => ctx.archiveAlert(a)}>
+          <button type="button" className="btn" title="Hide it until backups fail again (E)" onClick={() => ctx.archiveAlert(a)}>
             <Icon name="archive" size={14} /> Archive
           </button>
         </>,

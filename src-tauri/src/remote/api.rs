@@ -639,6 +639,8 @@ mod tests {
 
         let missing = run(&f.office, &mut ops, Kind::Write, &req(1, "archive_alert", json!({}), Some(OP)), now).await.unwrap_err();
         assert_eq!(missing.code, Code::Remote(RemoteCode::BadRequest));
+        let unknown = run(&f.office, &mut ops, Kind::Write, &req(3, "archive_alert", json!({"kind": "nope"}), Some(&uuid::Uuid::new_v4().to_string())), now).await;
+        assert_eq!(unknown.unwrap_err().code, Code::Office(crate::error::ErrorCode::Invalid), "not logged as an action");
         let archive = req(2, "archive_alert", json!({"kind": "backup"}), Some(&uuid::Uuid::new_v4().to_string()));
         assert_eq!(run(&f.office, &mut ops, Kind::Write, &archive, now).await, Ok(json!([])), "the alerts still showing");
         assert_eq!(inbox()["alerts"], json!([]));

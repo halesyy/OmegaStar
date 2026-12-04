@@ -278,7 +278,7 @@ Only these commands are accepted. Anything else returns `not_allowed`. Type name
 
 | Command | Arguments | Result | Notes |
 |---|---|---|---|
-| `inbox` | none | `{ threads: Thread[] }` | New. The threads the Inbox on the computer lists, taken from `Office::conversations`: each that leads an Inbox row, and each conversation or replied thread its employee has answered, until you mark it done. Later on a single card is saved on the card, so it holds here too. Any other Later is a mark the computer keeps in its own window, so that row is listed all the same. |
+| `inbox` | none | `{ threads: Thread[], alerts: Alert[] }` | `alerts` are OmegaStar's own rows, listed above the threads, as `Office::alerts` gives them: today only `{ kind: "backup", since, lastAt, error }`, when automatic backups keep failing. A computer before alerts sends none. The threads are new. The threads the Inbox on the computer lists, taken from `Office::conversations`: each that leads an Inbox row, and each conversation or replied thread its employee has answered, until you mark it done. Later on a single card is saved on the card, so it holds here too. Any other Later is a mark the computer keeps in its own window, so that row is listed all the same. |
 | `proposals` | none | `HireProposal[]` | Open proposals only. |
 | `team` | none | `{ id, name, title, hue, hasImage, activity }[]` | New. You, employees and people, without the image data. `activity` is below. |
 | `member_image` | `{ id }` | data URL | New. One member's picture. The phone caches it. |
@@ -301,6 +301,8 @@ Only these commands are accepted. Anything else returns `not_allowed`. Type name
 | `set_archived` | `{ runId, archived }` | `string[]` | Existing. Done. |
 | `unarchive_runs` | `{ runIds }` | `null` | Existing. Undo for Done. |
 | `retry_run` | `{ runId }` | `Run` | Existing. |
+| `backup_now` | `{}` | `BackupStatus` | Existing. Backs up now, waiting no longer than a read: a backup still going then is answered with `running: true`, and its outcome reaches the phone as `inbox` changing. Refused with `conflict` in a sandbox office or while a backup runs. |
+| `archive_alert` | `{ kind }` | `Alert[]` | Existing. Hides the alert of `kind` until what caused it comes back, and returns those still showing. Refused with `invalid` for a kind no alert has. |
 
 `activity` is what an employee is doing, as the org chart shows it, and `null` for you and the people you added:
 

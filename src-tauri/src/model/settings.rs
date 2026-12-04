@@ -311,6 +311,9 @@ pub enum Alert {
 }
 
 impl Alert {
+    /// Every `kind` an alert can have.
+    pub const KINDS: [&'static str; 1] = ["backup"];
+
     /// Its `kind` in JSON, which archiving names it by.
     pub fn kind(&self) -> &'static str {
         match self {
