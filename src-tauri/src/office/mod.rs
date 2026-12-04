@@ -186,6 +186,9 @@ struct Inner {
     transient_limits: AtomicU32,
     /// The office's disk was too full to start runs when last checked.
     disk_full: AtomicBool,
+    /// Each employee's old-files finding and when it was measured. The walk takes a moment on a big workspace and the
+    /// Skills tab asks after every run update, so `skill_health` measures it at most once a minute.
+    old_files: Mutex<HashMap<String, (Ts, Option<HealthFinding>)>>,
     /// A test copy (`sandbox`): it never starts Claude Code, backs up or watches anyone.
     sandbox: bool,
 }
@@ -315,6 +318,7 @@ impl Office {
             company_saved: Mutex::new(None),
             transient_limits: AtomicU32::new(rate_limits),
             disk_full: AtomicBool::new(false),
+            old_files: Mutex::new(HashMap::new()),
             sandbox,
         }));
         office.adopt_chat_turns()?;

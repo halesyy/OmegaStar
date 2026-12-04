@@ -313,6 +313,12 @@ finished work left that can be rebuilt or fetched again; keep notes, scripts and
     ))
 }
 
+/// Old files taking space in `workspace`, when they pass the line. Not part of `check`: it walks every file a backup keeps,
+/// so the caller decides how often to pay for that.
+pub fn old_files_finding(workspace: &Path, now: Ts) -> Option<HealthFinding> {
+    old_files_detail(&old_files(workspace, now)).map(|detail| HealthFinding { kind: HealthKind::OldFiles, skill: None, file: Some(WORKSPACE.into()), detail })
+}
+
 /// Open checks past their date, as findings. They come from the database, not the folders, so the
 /// Office adds them to what `check` found.
 pub fn overdue_checks(open: &[Check], now: Ts) -> Vec<HealthFinding> {
@@ -469,9 +475,6 @@ pub fn check(skills_dir: &Path, notes_dir: &Path, slug: &str, edits: &[(String, 
         if n >= REPEATED_LINES {
             add(HealthKind::RepeatedEntries, None, Some(rel), format!("{n} of its lines repeat an earlier entry. Keep the open conditions and recent days, and summarize the rest in a line."));
         }
-    }
-    if let Some(detail) = old_files_detail(&old_files(notes_dir, now)) {
-        add(HealthKind::OldFiles, None, Some(WORKSPACE), detail);
     }
 
     // Reachability: every skill should be found by following names from the role skill.
@@ -695,17 +698,17 @@ downloads/report.zip (640 MB), renders/promo (300 MB). Delete what finished work
         let ws = dir.join("workspace");
         aged(&ws.join("builds/site-redesign/render.mov"), 1100 * 1024 * 1024, 20);
         aged(&dir.join("records/2026-03-14-scan/scan.dcm"), 4 * 1024 * 1024 * 1024, 20);
-        let found = findings(&dir, HealthKind::OldFiles);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!((found[0].skill.as_deref(), found[0].file.as_deref()), (None, Some("workspace/")));
-        assert!(found[0].detail.starts_with("1.1 GB of files in workspace/") && found[0].detail.contains("Biggest: builds/site-redesign (1.1 GB)."), "{}", found[0].detail);
+        let found = || old_files_finding(&ws, chrono::Utc::now());
+        let f = found().expect("old bulk is found");
+        assert_eq!((f.skill.as_deref(), f.file.as_deref()), (None, Some("workspace/")));
+        assert!(f.detail.starts_with("1.1 GB of files in workspace/") && f.detail.contains("Biggest: builds/site-redesign (1.1 GB)."), "{}", f.detail);
 
         aged(&ws.join("builds/site-redesign/render.mov"), 1100 * 1024 * 1024, 2);
-        assert!(findings(&dir, HealthKind::OldFiles).is_empty(), "fresh files are work in progress");
+        assert_eq!(found(), None, "fresh files are work in progress");
         fs::remove_dir_all(ws.join("builds")).unwrap();
         aged(&ws.join("app/node_modules/film.bin"), 1100 * 1024 * 1024, 20);
         aged(&ws.join("tools/.venv/film.bin"), 1100 * 1024 * 1024, 20);
-        assert!(findings(&dir, HealthKind::OldFiles).is_empty(), "bulk a backup leaves out");
+        assert_eq!(found(), None, "bulk a backup leaves out");
         let _ = fs::remove_dir_all(&dir);
     }
 
