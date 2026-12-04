@@ -130,6 +130,10 @@ impl EventSink for TauriSink {
     fn backup_updated(&self, status: &BackupStatus) {
         let _ = self.app.emit("backup:updated", status);
     }
+    fn alerts_updated(&self) {
+        let _ = self.app.emit("alerts:updated", ());
+        self.remote.changed(remote::What::Inbox);
+    }
     fn notify(&self, title: &str, body: &str) {
         let now = self.notices().add(title, body, Instant::now(), local_minute());
         if let Some((title, body)) = now {
@@ -549,6 +553,8 @@ pub fn run() {
             commands::open_data_dir,
             commands::backup_status,
             commands::backup_now,
+            commands::alerts,
+            commands::archive_alert,
             commands::pick_backup_dir,
             commands::open_backup_dir,
             commands::usage_limits,

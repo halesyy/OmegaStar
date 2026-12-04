@@ -58,6 +58,8 @@ pub trait EventSink: Send + Sync + 'static {
     fn settings_changed(&self, _settings: &AppSettings) {}
     fn usage_updated(&self, _usage: &UsageLimits) {}
     fn backup_updated(&self, _status: &BackupStatus) {}
+    /// What `Office::alerts` returns may have changed.
+    fn alerts_updated(&self) {}
     /// A desktop notification: an employee flagged something that needs you. One titled "<name> needs you" is a
     /// decision of that employee's, which the sink may show together with their others (`notices`); the sink also
     /// holds notifications back in quiet hours, or drops them when you turned them off.

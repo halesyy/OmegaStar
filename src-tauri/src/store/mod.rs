@@ -5,7 +5,7 @@ use crate::log::log;
 use crate::model::*;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -348,6 +348,13 @@ impl Store {
     }
     pub fn set_backup_status(&self, s: &BackupStatus) -> Result<()> {
         self.set_meta(BACKUP_STATUS, s)
+    }
+    /// The alerts you archived, by kind, each with the time it came up (`Alert::episode`).
+    pub fn archived_alerts(&self) -> Result<BTreeMap<String, Option<Ts>>> {
+        Ok(self.meta("archived_alerts")?.unwrap_or_default())
+    }
+    pub fn set_archived_alerts(&self, archived: &BTreeMap<String, Option<Ts>>) -> Result<()> {
+        self.set_meta("archived_alerts", archived)
     }
     /// When the usage limit that holds the office resets; `None` when nothing holds it.
     pub fn held_until(&self) -> Result<Option<Ts>> {

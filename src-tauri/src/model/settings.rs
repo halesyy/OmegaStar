@@ -302,6 +302,30 @@ pub struct BackupStatus {
     pub left_out: u32,
 }
 
+/// Something OmegaStar itself needs you for: a row in the Inbox from OmegaStar, until what caused it clears or you archive it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Alert {
+    /// Automatic backups have failed for longer than the copies they keep cover.
+    Backup { since: Ts, last_at: Option<Ts>, error: String },
+}
+
+impl Alert {
+    /// Its `kind` in JSON, which archiving names it by.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Alert::Backup { .. } => "backup",
+        }
+    }
+
+    /// Which time this alert came up: archived, it stays hidden until this changes. For backups, the last good one.
+    pub fn episode(&self) -> Option<Ts> {
+        match self {
+            Alert::Backup { last_at, .. } => *last_at,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageWindow {
@@ -381,6 +405,15 @@ mod tests {
         assert_eq!(with(Some("Australia/Sydney")).zone(), chrono_tz::Australia::Sydney);
         let old: AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(old.time_zone, None, "settings saved before the zone load");
+    }
+
+    #[test]
+    fn an_alert_is_its_kind_beside_its_fields() {
+        let at: Ts = "2026-03-02T09:00:00Z".parse().unwrap();
+        let a = Alert::Backup { since: at, last_at: None, error: "The backup folder is read-only".into() };
+        let want = serde_json::json!({"kind": "backup", "since": "2026-03-02T09:00:00Z", "lastAt": null, "error": "The backup folder is read-only"});
+        assert_eq!(serde_json::to_value(&a).unwrap(), want);
+        assert_eq!(serde_json::from_value::<Alert>(want).unwrap(), a);
     }
 
     #[test]

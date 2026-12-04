@@ -534,6 +534,18 @@ pub async fn backup_now(office: O<'_>) -> Result<BackupStatus> {
     office.backup_now().await
 }
 
+/// What OmegaStar itself needs you for, shown first in the Inbox.
+#[tauri::command]
+pub async fn alerts(office: O<'_>) -> Result<Vec<Alert>> {
+    office.alerts()
+}
+
+/// Archives the alert of `kind` until what caused it comes back. Returns the alerts still showing.
+#[tauri::command]
+pub async fn archive_alert(office: O<'_>, kind: String) -> Result<Vec<Alert>> {
+    office.archive_alert(&kind)
+}
+
 /// A native folder picker, run from Rust so the webview needs no dialog or path permissions.
 /// `None` when cancelled.
 #[tauri::command]
@@ -562,7 +574,7 @@ pub async fn pick_backup_dir(app: AppHandle, office: O<'_>) -> Result<Option<Str
 #[tauri::command]
 pub async fn open_backup_dir(app: AppHandle, office: O<'_>) -> Result<()> {
     let dir = backup::validate_dir(&office.settings()?.backup.dir, office.data_dir())?;
-    std::fs::create_dir_all(&dir)?;
+    backup::make_dir(&dir)?;
     app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| AppError::internal(format!("Could not open the backup folder: {e}")))
 }
 
