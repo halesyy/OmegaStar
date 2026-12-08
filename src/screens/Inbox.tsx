@@ -7,7 +7,7 @@ import { decisions, inboxLists, type Decision } from "../lib/decisions";
 import { dayHeading, firstName, typing, whenInline } from "../lib/format";
 import { refreshConversations, useOrg, useProposals, useQuery, useSkillScan } from "../lib/hooks";
 import { setMark } from "../lib/marks";
-import { grouped, projectOf, type Grouping } from "../lib/projects";
+import { grouped, NO_PROJECT, projectOf, type Grouping } from "../lib/projects";
 import { storageGet, storageSet } from "../lib/storage";
 import { ms, reducedMotion, useFlip } from "../lib/motion";
 import { clearPending, markPending, usePending } from "../lib/pending";
@@ -187,10 +187,11 @@ export function InboxScreen() {
     const id = rowEmployee(r);
     return id ? employees.find((x) => x.id === id)?.name ?? LEFT : null;
   };
-  const groupOf = grouping === "project" ? projectOfRow : grouping === "owner" ? ownerOfRow : null;
-  const projects = view === "inbox" && groupOf && inboxRows ? grouped(inboxRows, projectOfRow).groups : [];
+  const group = grouping === "project" ? { of: projectOfRow, last: NO_PROJECT } : grouping === "owner" ? { of: ownerOfRow, last: LEFT } : null;
+  const groupOf = group?.of ?? null;
+  const projects = view === "inbox" && groupOf && inboxRows ? grouped(inboxRows, projectOfRow, NO_PROJECT).groups : [];
   const viewRows: Row[] | null =
-    view === "inbox" ? (groupOf && inboxRows ? grouped(inboxRows, groupOf).rows : inboxRows)
+    view === "inbox" ? (group && inboxRows ? grouped(inboxRows, group.of, group.last).rows : inboxRows)
     : view === "snoozed" ? laterRows
     : snap && archive.data ? archive.data.flatMap((t: Thread): Row[] => {
       const item = toItem(t, snap, false, ctx);

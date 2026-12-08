@@ -19,16 +19,18 @@ export function projectOf(employeeId: string, employees: Employee[]): string {
   return NO_PROJECT;
 }
 
-/** `rows` under their group's heading, groups in name order with No project last; rows with no group (null) stay first,
- *  and each group keeps the rows' own order. `groups` counts each, in the same order. */
-export function grouped<T>(rows: T[], groupOf: (row: T) => string | null): { rows: T[]; groups: { name: string; count: number }[] } {
+/** `rows` under their group's heading, groups in name order with the catch-all `last` at the end; rows with no group
+ *  (null) stay first, and each group keeps the rows' own order. `groups` counts each, in the same order. */
+export function grouped<T>(rows: T[], groupOf: (row: T) => string | null, last: string): { rows: T[]; groups: { name: string; count: number }[] } {
   const by = new Map<string | null, T[]>();
   for (const r of rows) {
     const g = groupOf(r);
-    by.set(g, [...(by.get(g) ?? []), r]);
+    const list = by.get(g);
+    if (list) list.push(r);
+    else by.set(g, [r]);
   }
   const names = [...by.keys()].filter((g): g is string => g !== null)
-    .sort((a, b) => Number(a === NO_PROJECT) - Number(b === NO_PROJECT) || a.localeCompare(b));
+    .sort((a, b) => Number(a === last) - Number(b === last) || a.localeCompare(b));
   return {
     rows: [...(by.get(null) ?? []), ...names.flatMap((g) => by.get(g)!)],
     groups: names.map((name) => ({ name, count: by.get(name)!.length })),
