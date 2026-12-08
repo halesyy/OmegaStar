@@ -1,7 +1,7 @@
 import type { Employee } from "../api/types";
 
-/** How the Inbox orders what needs you: as it comes (Newest), or under a heading per project or per owner. */
-export type Grouping = "newest" | "project" | "owner";
+/** How the Inbox orders what needs you: as it always was (Most urgent first), or under a heading per project or per owner. */
+export type Grouping = "urgent" | "project" | "owner";
 
 /** Where an employee nobody up the chain gave a project is counted. */
 export const NO_PROJECT = "No project";

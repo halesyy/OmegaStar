@@ -35,13 +35,13 @@ const NOTES: Record<Exclude<InboxView, "inbox">, string> = {
   archive: "What needed nothing from you.",
 };
 
-/** The Inbox's orders, as its Group menu names them; Newest is the Inbox as it always was. */
-const GROUPINGS: { id: Grouping; label: string }[] = [{ id: "newest", label: "Newest first" }, { id: "project", label: "By project" }, { id: "owner", label: "By owner" }];
+/** The Inbox's orders, as its Group menu names them; Most urgent first is the Inbox as it always was. */
+const GROUPINGS: { id: Grouping; label: string }[] = [{ id: "urgent", label: "Most urgent first" }, { id: "project", label: "By project" }, { id: "owner", label: "By owner" }];
 /** Where this device keeps the order you picked. */
 const GROUPING_KEY = "omega.inbox.grouping";
 /** The owner heading for rows from an employee who is no longer in the office. */
 const LEFT = "Someone who left";
-const savedGrouping = (): Grouping => GROUPINGS.find((g) => g.id === storageGet(GROUPING_KEY))?.id ?? "newest";
+const savedGrouping = (): Grouping => GROUPINGS.find((g) => g.id === storageGet(GROUPING_KEY))?.id ?? "urgent";
 
 /** The id of the employee a row is from: who asked, proposed or wrote. OmegaStar's own alerts are from nobody. */
 function rowEmployee(row: Row): string | null {
@@ -960,7 +960,7 @@ function ViewSwitch({ view, counts, onPick, lead }: { view: InboxView; counts: R
   );
 }
 
-/** How the Inbox is ordered: Newest first (as it always was), or under a heading per project or per owner, with a line
+/** How the Inbox is ordered: Most urgent first (as it always was), or under a heading per project or per owner, with a line
  *  of counts per project on top. Lit while grouped. */
 function GroupMenu({ value, onPick }: { value: Grouping; onPick: (g: Grouping) => void }) {
   const [open, setOpen] = useState(false);
@@ -969,7 +969,7 @@ function GroupMenu({ value, onPick }: { value: Grouping; onPick: (g: Grouping) =
   return (
     <>
       <button
-        ref={anchor} type="button" className="btn btn-ghost btn-icon" aria-pressed={value !== "newest"} aria-label={`Order: ${label}`}
+        ref={anchor} type="button" className="btn btn-ghost btn-icon" aria-pressed={value !== "urgent"} aria-label={`Order: ${label}`}
         aria-haspopup="menu" aria-expanded={open} data-tip={open ? undefined : label} onClick={() => setOpen((o) => !o)}
       >
         <Icon name="layers" size={15} />
