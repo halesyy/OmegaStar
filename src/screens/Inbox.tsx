@@ -825,7 +825,7 @@ function RowList({ rows, selId, held, ctx, groupOf, counted, onSelect, onEnter, 
         return (
           <div key={row.id} data-key={row.id} className={`irow-w collapse ${on ? "irow-w-on" : ""}`} data-open={!leaving}>
             <div>
-              {heading ? <div className="irow-day">{heading}{counted && counts.get(heading) ? <span className="irow-day-n num"> {counts.get(heading)}</span> : null}</div> : null}
+              {heading ? <div className="irow-head">{heading}{counted && counts.get(heading) ? <span className="irow-head-n num"> {counts.get(heading)}</span> : null}</div> : null}
               <InboxRow id={row.id} view={rowView(row, ctx)} selected={on} held={held.has(row.id)} onSelect={() => onSelect(row.id)} />
             </div>
           </div>
