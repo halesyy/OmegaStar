@@ -39,16 +39,18 @@ const NOTES: Record<Exclude<InboxView, "inbox">, string> = {
 const GROUPINGS: { id: Grouping; label: string }[] = [{ id: "newest", label: "Newest first" }, { id: "project", label: "By project" }, { id: "owner", label: "By owner" }];
 /** Where this device keeps the order you picked. */
 const GROUPING_KEY = "omega.inbox.grouping";
+/** The owner heading for rows from an employee who is no longer in the office. */
+const LEFT = "Someone who left";
 const savedGrouping = (): Grouping => GROUPINGS.find((g) => g.id === storageGet(GROUPING_KEY))?.id ?? "newest";
 
-/** The employee a row is from: who asked, proposed or wrote. OmegaStar's own alerts are from nobody. */
-function rowEmployee(row: Row): { id: string; name: string } | null {
+/** The id of the employee a row is from: who asked, proposed or wrote. OmegaStar's own alerts are from nobody. */
+function rowEmployee(row: Row): string | null {
   switch (row.kind) {
     case "alert": return null;
-    case "hire": return { id: row.p.employeeId, name: "" };
-    case "decision": return { id: row.d.run.employeeId, name: row.d.item.employee.name };
-    case "parked": return { id: row.run.employeeId, name: "" };
-    case "archived": return { id: row.item.employee.id, name: row.item.employee.name };
+    case "hire": return row.p.employeeId;
+    case "decision": return row.d.run.employeeId;
+    case "parked": return row.run.employeeId;
+    case "archived": return row.item.employee.id;
   }
 }
 
@@ -178,12 +180,12 @@ export function InboxScreen() {
   }, [snoozedDecisions, parked.data, pending]);
   // Grouped by project or owner, each employee's rows sit under their heading, in the Inbox's own order within it.
   const projectOfRow = (r: Row) => {
-    const e = rowEmployee(r);
-    return e ? projectOf(e.id, employees) : null;
+    const id = rowEmployee(r);
+    return id ? projectOf(id, employees) : null;
   };
   const ownerOfRow = (r: Row) => {
-    const e = rowEmployee(r);
-    return e ? employees.find((x) => x.id === e.id)?.name ?? (e.name || "Someone who left") : null;
+    const id = rowEmployee(r);
+    return id ? employees.find((x) => x.id === id)?.name ?? LEFT : null;
   };
   const groupOf = grouping === "project" ? projectOfRow : grouping === "owner" ? ownerOfRow : null;
   const projects = view === "inbox" && groupOf && inboxRows ? grouped(inboxRows, projectOfRow).groups : [];
