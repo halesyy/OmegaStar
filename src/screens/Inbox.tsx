@@ -189,7 +189,6 @@ export function InboxScreen() {
   };
   const group = grouping === "project" ? { of: projectOfRow, last: NO_PROJECT } : grouping === "owner" ? { of: ownerOfRow, last: LEFT } : null;
   const groupOf = group?.of ?? null;
-  const projects = view === "inbox" && groupOf && inboxRows ? grouped(inboxRows, projectOfRow, NO_PROJECT).groups : [];
   const viewRows: Row[] | null =
     view === "inbox" ? (group && inboxRows ? grouped(inboxRows, group.of, group.last).rows : inboxRows)
     : view === "snoozed" ? laterRows
@@ -232,6 +231,9 @@ export function InboxScreen() {
   const activeFilter = view === "inbox" ? filter : null;
   const listed = shownRows?.filter((r) => !activeFilter || rowWord(r) === activeFilter) ?? null;
   const live = listed?.filter((r) => !held.current.has(r.id)) ?? [];
+  // The counts per project over a grouped Inbox count what the list shows under the chip, less the rows that already
+  // left, just as the headings do, so the two always agree.
+  const projects = view === "inbox" && groupOf ? grouped(live, projectOfRow, NO_PROJECT).groups : [];
   const inboxCount = inboxRows?.length ?? 0;
 
   // ---------------------------------------------------------------- the open item
@@ -732,7 +734,7 @@ function Swap({ row, phase, leaving, ctx, next, onNext }: { row: Row; phase: Lay
  *  slot: when you settle a row it stays where it is (only its height changes) while the row closes and the next row
  *  rises into it; when you move, it slides. A new row drops in as its room opens. The open row is kept in view, clear
  *  of the edges' fades. A heading where `groupOf` changes (the day in the Archive; the project or owner in a grouped
- *  Inbox, `counted` with how many it holds). */
+ *  Inbox, `counted` with how many of its rows still wait: not leaving and not held). */
 function RowList({ rows, selId, held, ctx, groupOf, counted, onSelect, onEnter, onLeave }: {
   rows: Row[]; selId: string | null; held: Map<string, Row>; ctx: RowContext; groupOf: ((row: Row) => string | null) | null; counted: boolean;
   onSelect: (id: string) => void; onEnter: () => void; onLeave: () => void;
@@ -805,7 +807,7 @@ function RowList({ rows, selId, held, ctx, groupOf, counted, onSelect, onEnter, 
 
   const counts = new Map<string, number>();
   for (const x of shown) {
-    const g = !x.leaving && groupOf ? groupOf(x.row) : null;
+    const g = !x.leaving && !held.has(x.row.id) && groupOf ? groupOf(x.row) : null;
     if (g) counts.set(g, (counts.get(g) ?? 0) + 1);
   }
   let last: string | null = null;
