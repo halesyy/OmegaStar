@@ -1,4 +1,4 @@
-/* What a run was blocked on: each action, what it tried and the rule it would save, then one pair of buttons. One
+/* What a run was blocked on: each action, what it tried and what a yes would allow, then one pair of buttons. One
    level, a 1px rule, coral for the shield because it needs you. */
 .blocked { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .blocked-head { display: flex; align-items: center; gap: 8px; font-size: var(--t-md); font-weight: 700; color: var(--ink); }
@@ -12,8 +12,10 @@
 .blocked-tool b { font-weight: 650; color: var(--ink); }
 .blocked .tag-ok { background: var(--ok-soft); color: var(--ok-text); }
 .blocked-brief { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 11.5px; color: var(--ink-2); }
-.blocked-brief .mono, .blocked-brief .blocked-prose { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.blocked-brief .blocked-prose { font-size: 13px; }
+/* Never cut short: together they say how much a yes gives away. */
+.blocked-brief :is(.mono, .blocked-prose, .blocked-words) { min-width: 0; overflow-wrap: anywhere; }
+.blocked-brief :is(.blocked-prose, .blocked-words) { font-size: 13px; }
+.blocked-words { color: var(--ink); }
 .blocked-label { flex: none; width: 40px; font-size: var(--t-sm); color: var(--muted); }
 .blocked-scope { flex: none; }
 /* The chosen scope is drawn as a raised step with an ink edge, as dark draws it, so the one solid block is Allow once. */

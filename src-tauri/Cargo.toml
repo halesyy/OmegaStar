@@ -46,6 +46,7 @@ iana-time-zone = "0.1.65"
 diffy = "0.5.2"
 tempfile = "3"
 tauri-plugin-global-shortcut = "2"
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
 tokio = { version = "1.53.3", features = ["test-util"] }
