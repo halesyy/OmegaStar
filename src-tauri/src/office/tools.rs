@@ -955,9 +955,10 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     }
 
     /// Closes the caller's cards about `key` still waiting on you (`Card::waiting`), ones put off with Later too: it was
-    /// settled without you, so they never come back. That takes in the loose-ends card OmegaStar raised on one of their
-    /// runs (`cards::close_key`). Rows left with nothing open leave your Inbox, news you have not seen aside. One already
-    /// answered or closed has nothing left to do, so only a key they never used is refused, with the keys they can close.
+    /// settled without you, so they never come back. That takes in their chores, but not a colleague's on the same
+    /// subject, and the loose-ends card OmegaStar raised on one of their runs (`cards::close_key`). Rows left with nothing
+    /// open leave your Inbox, news you have not seen aside. One already answered or closed has nothing left to do, so only
+    /// a key they never used is refused, with the keys they can close.
     pub fn close_ask_tool(&self, caller: &Employee, key: &str, reason: &str) -> Result<Value> {
         let topic = cards::close_key(key)?;
         let closed = self.withdraw(caller, &topic, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
@@ -1939,6 +1940,25 @@ mod tests {
         let again = office.close_ask_tool(&ada, &key, "Again.").unwrap();
         assert_eq!((again["closed"].as_u64(), again["note"].as_str()), (Some(0), Some("That card was closed already, so there is nothing to do.")));
         assert_eq!(saved(&o.db, &run.id).cards[0].answer.as_ref().unwrap().text, "Every episode went out.", "its answer stays");
+    }
+
+    #[tokio::test]
+    async fn close_ask_closes_your_own_chore_and_leaves_a_colleagues_on_the_same_site_waiting() {
+        let o = office();
+        let (ada, bo) = (employee(&o.db, "Ada", None), employee(&o.db, "Bo", None));
+        let (office, _) = told_office(&o).await;
+        let chore = json!({ "message": "Sign in to Acme.", "chore": "sign-in:acme" });
+        let asked = |e: &Employee| {
+            let run = saved_run(&o.db, e, RunKind::Manual, "Order the paper.", RunState::Succeeded, 30, None);
+            office.notify_tool(&run.id, e, &chore).unwrap();
+            run.id
+        };
+        let (hers, his) = (asked(&ada), asked(&bo));
+        let err = office.close_ask_tool(&ada, "pr:1", "No such card.").unwrap_err().message;
+        assert_eq!(err, "You have no open card about 'pr:1'. Your open cards: chore:sign-in:acme.", "listed under the key that closes it");
+        assert_eq!(office.close_ask_tool(&ada, "chore:sign-in:acme", "It was signed in already.").unwrap()["closed"], 1);
+        assert_eq!(saved(&o.db, &hers).cards[0].answer.as_ref().map(|a| a.how), Some(AnswerHow::Withdrawn));
+        assert!(saved(&o.db, &his).cards[0].pending(), "a colleague's run still waits on it");
     }
 
     #[tokio::test]

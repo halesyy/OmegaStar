@@ -114,12 +114,13 @@ pub fn key_label(key: &str) -> &str {
     key.strip_prefix(ASK).unwrap_or(key)
 }
 
-/// The stored key `close_ask` closes for `raw`: the loose-ends card OmegaStar raised on one of the employee's runs as it
-/// is stored, any other as the employee's own (`ask_key`). Both are listed to them under their label, so either closes.
+/// The stored key `close_ask` closes for `raw`: a chore, or the loose-ends card OmegaStar raised on one of the employee's
+/// runs, as it is stored, any other as the employee's own (`ask_key`). All are listed to them under their label, so each
+/// closes by it.
 pub fn close_key(raw: &str) -> Result<String> {
     let k = ask_key(raw)?;
     Ok(match key_label(&k) {
-        l if l.starts_with(LOOSE_ENDS) => l.to_string(),
+        l if l.starts_with(CHORE) || l.starts_with(LOOSE_ENDS) => l.to_string(),
         _ => k,
     })
 }
