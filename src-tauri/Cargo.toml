@@ -1,6 +1,6 @@
 [package]
 name = "omega-star"
-version = "0.7.0"
+version = "0.7.1"
 description = "OmegaStar desktop office for Claude Code and Codex"
 authors = ["Abram Industries Pty Ltd"]
 license = "AGPL-3.0-only"
