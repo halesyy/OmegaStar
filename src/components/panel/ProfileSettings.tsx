@@ -1,21 +1,22 @@
 import { useRef, useState, type ReactNode } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { Clearance, EmployeeDraft, EmployeeView } from "../../api/types";
+import type { Clearance, EmployeeDraft, EmployeeView, Harness } from "../../api/types";
 import { firstName } from "../../lib/format";
 import { HARNESS_NAME, harnessFor, modelChoices } from "../../lib/harness";
 import { refreshOrg, useModels, useOfficeHarness, useOrg } from "../../lib/hooks";
 import { employeeManagerOptions, up } from "../../lib/org";
 import { NO_PROJECT, projectOf } from "../../lib/projects";
 import { toast } from "../../lib/toasts";
-import { BROWSER_HELP, EFFORTS } from "../EmployeeFields";
+import { BROWSER_HELP, EFFORTS, supervisedOnCodex } from "../EmployeeFields";
 import { Icon } from "../Icon";
 import { Avatar, ConfirmButton, Switch } from "../ui";
 import { PickMenu, type PickOption } from "./PickMenu";
 
 type Save = (patch: Partial<EmployeeDraft>, said: string) => Promise<boolean>;
 
-const FREEDOM: (PickOption<Clearance> & { note: string })[] = [
-  { value: "supervised", label: "Supervised", icon: "shield", note: "Asks you in the Inbox before anything blocked." },
+/** How freely someone who runs on `harness` can work. `granted`: they have folders besides their own. */
+const freedoms = (harness: Harness, granted: boolean): (PickOption<Clearance> & { note: string })[] => [
+  { value: "supervised", label: "Supervised", icon: "shield", note: harness === "codex" ? supervisedOnCodex(granted) : "Asks you in the Inbox before anything blocked." },
   { value: "autonomous", label: "Autonomous", icon: "bolt", note: "Runs commands across your computer without asking, including ones that delete files or spend money." },
 ];
 
@@ -23,15 +24,16 @@ const FREEDOM: (PickOption<Clearance> & { note: string })[] = [
 export function ProfileSettings({ e, save, onGone }: { e: EmployeeView; save: Save; onGone: () => void }) {
   const harness = harnessFor(e, useOfficeHarness());
   const name = firstName(e.name);
-  const freedom = FREEDOM.find((f) => f.value === e.clearance);
+  const freedom = freedoms(harness, e.workspaces.length > 0);
   return (
     <div className="pf-sets">
       <ReportsTo e={e} save={save} />
       <Project e={e} save={save} />
-      <Setting label="Freedom" note={freedom?.note}>
-        <PickMenu label="Freedom" value={e.clearance} options={FREEDOM} width={320} onPick={(clearance) => void save({ clearance }, `${name} is ${clearance} now`)} />
+      <Setting label="Freedom" note={freedom.find((f) => f.value === e.clearance)?.note}>
+        <PickMenu label="Freedom" value={e.clearance} options={freedom} width={320} onPick={(clearance) => void save({ clearance }, `${name} is ${clearance} now`)} />
       </Setting>
-      {e.clearance === "supervised" ? <Allowed e={e} save={save} /> : null}
+      {/* Codex never asks, so there is nothing to allow ahead of it. */}
+      {e.clearance === "supervised" && harness === "claude" ? <Allowed e={e} save={save} /> : null}
       <Granted e={e} save={save} />
       <Model e={e} save={save} />
       <Setting label="Effort" note="More effort thinks longer and uses more of your limits.">

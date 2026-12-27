@@ -64,14 +64,19 @@ export function PersonManagerSelect({ value, onChange, snap, selfId }: {
   );
 }
 
-export function ClearancePicker({ value, onChange }: { value: Clearance; onChange: (v: Clearance) => void }) {
+/** What Supervised means on Codex, which has nothing like Claude Code's asking. `granted`: they have other folders too. */
+export const supervisedOnCodex = (granted: boolean) =>
+  `Never asks permission. Their commands can only change files in their own folder${granted ? ", the folders below" : ""} and temporary folders.`;
+
+/** How freely a new employee works. `harness`: what they will run on, which decides what Supervised means. */
+export function ClearancePicker({ value, harness, onChange }: { value: Clearance; harness: Harness; onChange: (v: Clearance) => void }) {
   return (
     <div className="clearance" role="radiogroup" aria-label="Clearance">
       <button type="button" role="radio" aria-checked={value === "supervised"} className="clearance-opt" onClick={() => onChange("supervised")}>
         <span className="clearance-icon"><Icon name="shield" size={15} /></span>
         <span className="stack">
           <span className="clearance-title">Supervised <span className="pill pill-outline" style={{ height: 18, fontSize: 11 }}>Recommended</span></span>
-          <span className="clearance-desc">Manages routines and skills independently. You review blocked actions in the Inbox.</span>
+          <span className="clearance-desc">{harness === "codex" ? supervisedOnCodex(false) : "Manages routines and skills independently. You review blocked actions in the Inbox."}</span>
         </span>
       </button>
       <button type="button" role="radio" aria-checked={value === "autonomous"} className="clearance-opt" onClick={() => onChange("autonomous")}>

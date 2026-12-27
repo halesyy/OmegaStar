@@ -381,7 +381,7 @@ export function HireSheet({ open, template, proposal, onClose, returnFocus = nul
           </label>
           <div className="field">
             <span className="field-label">Clearance</span>
-            <ClearancePicker value={draft.clearance} onChange={(v) => set("clearance", v)} />
+            <ClearancePicker value={draft.clearance} harness={harnessFor(draft, office)} onChange={(v) => set("clearance", v)} />
           </div>
           <AdvancedFields
             value={{ harness: draft.harness, model: draft.model, effort: draft.effort, browser: draft.browser, autoTidy: draft.autoTidy }}
