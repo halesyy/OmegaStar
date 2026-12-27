@@ -3,11 +3,12 @@
 // you type. When the office opens, the band opens to the sidebar it will be, and only the page changes.
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { call, errorMessage } from "../api/client";
-import type { SetupStatus } from "../api/types";
+import type { Harness, SetupStatus } from "../api/types";
 import { CopyCommand } from "../components/CopyCommand";
 import { Icon } from "../components/Icon";
 import { Avatar, ErrorNote, PageHeader, Roll, Section, Switch } from "../components/ui";
-import { INSTALL_CLAUDE, SHELL, signInCommand } from "../lib/claudeCode";
+import { INSTALL_CLAUDE, INSTALL_CODEX, SHELL, codexSignInCommand, signInCommand } from "../lib/claudeCode";
+import { HARNESSES, HARNESS_NAME } from "../lib/harness";
 import { dragRegion, macChrome } from "../lib/chrome";
 import { capitalize, initials } from "../lib/format";
 import { curve, ms, reducedMotion, usePresence } from "../lib/motion";
@@ -236,15 +237,54 @@ function Field({ label, hint, value, onChange, placeholder, error, inputRef, aut
   );
 }
 
-/** Claude Code and its sign-in. One line when both are fine; otherwise only the next thing to do, with its command. */
-function ClaudeCode({ status, checking, error, onCheck }: { status: SetupStatus; checking: boolean; error: string | null; onCheck: () => void }) {
-  const found = status.claude.found;
-  const account = status.account;
-  const ready = found && !!account?.loggedIn;
+/** One of the two tools employees can run on, as setup shows it. */
+interface Tool {
+  harness: Harness; name: string; found: boolean; path: string | null; version: string | null;
+  /** Whether it said if you're signed in. */
+  answered: boolean;
+  /** Found and signed in, so employees can run on it. */
+  ready: boolean;
+  /** Who it is signed in as, in words. */
+  account: string; plan: string | null;
+  /** The commands that install it and sign you in. */
+  install: string; signIn: string;
+}
+
+/** `harness` as the last check found it. */
+function toolOf(harness: Harness, { claude, account, codex }: SetupStatus): Tool {
+  const name = HARNESS_NAME[harness];
+  const signedInAs = (email?: string | null) => (email ? `signed in as ${email}` : "signed in");
+  if (harness === "claude") {
+    return {
+      ...claude, harness, name, answered: !!account, ready: claude.found && !!account?.loggedIn,
+      account: signedInAs(account?.email), plan: account?.plan ?? null,
+      install: INSTALL_CLAUDE, signIn: signInCommand(claude.path),
+    };
+  }
+  const { found, path, version, account: a } = codex;
+  return {
+    harness, name, found, path, version, answered: !!a, ready: found && !!a?.signedIn,
+    account: a?.provider ? `through ${a.provider}` : signedInAs(a?.email), plan: a?.plan ? capitalize(a.plan) : null,
+    install: INSTALL_CODEX, signIn: codexSignInCommand(path),
+  };
+}
+
+/** What each tool means for the employees who run on it. */
+const RUNS_ON: Record<Harness, string> = {
+  claude: "They can ask your permission before doing something you haven't allowed.",
+  codex: "They never ask permission. When you hire one, you choose what they can change.",
+};
+
+/** What employees run on, and whether it is ready. One line when it is; otherwise only the next thing to do, with its
+ *  command. */
+function RunsOn({ tool, checking, error, onPick, onCheck }: {
+  tool: Tool; checking: boolean; error: string | null; onPick: (h: Harness) => void; onCheck: () => void;
+}) {
+  const { harness, name, found, answered, ready } = tool;
   // The sign-in row closes as it was when everything turns ready, so a row on its way out never changes its words
   // (only its own state, Signed out to Signed in, which is the news).
-  const [rowFound, setRowFound] = useState(found);
-  if (!ready && rowFound !== found) setRowFound(found);
+  const [row, setRow] = useState({ harness, found, answered });
+  if (row.harness !== harness || (!ready && (row.found !== found || row.answered !== answered))) setRow({ harness, found, answered });
   // Only what arrives after the page opens fades in; what was there from the start is simply there.
   const [was] = useState({ found, ready });
   const arrives = (there: boolean) => (there ? "" : "ob-after enter-fade");
@@ -255,38 +295,59 @@ function ClaudeCode({ status, checking, error, onCheck }: { status: SetupStatus;
   );
   return (
     <div className="ob-cc" aria-live="polite">
-      <div className="ob-row">
+      <div className="ob-row ob-runs">
+        <div className="ob-bg-text">
+          <span className="ob-bg-title">Employees run on</span>
+          <span className="ob-line">{RUNS_ON[harness]}</span>
+        </div>
+        <div className="seg" role="group" aria-label="Employees run on">
+          {HARNESSES.map((h) => (
+            <button key={h} type="button" aria-pressed={harness === h} onClick={() => onPick(h)}>{HARNESS_NAME[h]}</button>
+          ))}
+        </div>
+      </div>
+      <div className="ob-row ob-row-next">
         <div className="ob-row-head">
           <span className="ob-row-title">
-            <span data-tip={found && status.claude.path ? status.claude.path : undefined}>Claude Code</span>
-            {found && status.claude.version ? <span className={`ob-ver ${arrives(was.found)}`}>{status.claude.version}</span> : null}
+            <span data-tip={found && tool.path ? tool.path : undefined}>{name}</span>
+            {found && tool.version ? <span className={`ob-ver ${arrives(was.found)}`}>{tool.version}</span> : null}
             {ready ? (
               <span className={`ob-acct ${arrives(was.ready)}`}>
                 <span className="ob-sep" aria-hidden>·</span>
-                <span className="ob-trunc">{account?.email ? `signed in as ${account.email}` : "signed in"}</span>
+                <span className="ob-trunc">{tool.account}</span>
               </span>
             ) : null}
-            {ready && account?.plan ? <span className={`tag ${arrives(was.ready)}`}>{account.plan}</span> : null}
+            {ready && tool.plan ? <span className={`tag ${arrives(was.ready)}`}>{tool.plan}</span> : null}
           </span>
           <State ok={found} word={ready ? "Ready" : found ? "Installed" : "Not installed"} />
         </div>
         <Collapse open={!found} className="ob-body">
           <div className="ob-body-in">
             <p className="ob-line">Run this in {SHELL} to install it, then come back here.</p>
-            <div className="ob-act"><CopyCommand command={INSTALL_CLAUDE} />{check}</div>
+            <div className="ob-act"><CopyCommand command={tool.install} />{check}</div>
           </div>
         </Collapse>
       </div>
       <Collapse open={!ready}>
         <div className="ob-row ob-row-next">
           <div className="ob-row-head">
-            <span className={`ob-row-title ${rowFound ? "" : "ob-waiting"}`}><Roll value={rowFound ? "Claude account" : "Next: sign in to Claude Code"} /></span>
-            {rowFound ? <span className={was.found ? "" : "enter-fade"}><State ok={ready} word={ready ? "Signed in" : "Signed out"} /></span> : null}
+            <span className={`ob-row-title ${row.found ? "" : "ob-waiting"}`}>
+              <Roll value={row.found ? `${harness === "claude" ? "Claude" : "Codex"} account` : `Next: sign in to ${name}`} />
+            </span>
+            {row.found ? (
+              <span className={was.found ? "" : "enter-fade"}>
+                <State ok={ready} word={ready ? "Signed in" : answered ? "Signed out" : "No answer"} />
+              </span>
+            ) : null}
           </div>
           <Collapse open={found && !ready} className="ob-body">
             <div className="ob-body-in">
-              <p className="ob-line">Run this in {SHELL} and follow the browser prompt.</p>
-              <div className="ob-act"><CopyCommand command={signInCommand(status.claude.path)} />{check}</div>
+              <p className="ob-line">
+                {row.answered
+                  ? `Run this in ${SHELL} and follow the browser prompt.`
+                  : `${name} didn't say whether you're signed in. Check again, or run this in ${SHELL} to sign in.`}
+              </p>
+              <div className="ob-act"><CopyCommand command={tool.signIn} />{check}</div>
             </div>
           </Collapse>
         </div>
@@ -328,8 +389,11 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
   const companyRef = useRef<HTMLInputElement>(null);
   const ceoRef = useRef<HTMLInputElement>(null);
 
-  const found = status.claude.found;
-  const ready = found && (status.account?.loggedIn ?? false);
+  // Until you pick, it is the one that is ready, else the one that is here.
+  const [picked, setPicked] = useState<Harness | null>(null);
+  const tools = HARNESSES.map((h) => toolOf(h, status));
+  const tool = tools.find((t) => t.harness === picked) ?? tools.find((t) => t.ready) ?? tools.find((t) => t.found) ?? tools[0];
+  const { harness, found, ready } = tool;
   const known = KNOW.filter((k) => (know[k.section] ?? "").trim());
 
   // One check at a time, whether it was asked for or came from returning to the window.
@@ -343,15 +407,17 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
   }, []);
   // A check that passes closes the block its Check again button was in, which drops the focus; hand it to the next
   // thing to do: the other check's button, or the company's name once both are done.
-  const checked = useRef({ found, ready });
+  const checked = useRef({ picked, found, ready });
   useEffect(() => {
-    // Only when a check changes; on load nothing takes focus while Claude Code is missing, so the command leads.
-    if (checked.current.found === found && checked.current.ready === ready) return;
-    checked.current = { found, ready };
+    // Only when a check changes; on load nothing takes focus while the tool is missing, so the command leads. Picking
+    // the other tool is no check, so focus stays.
+    const before = checked.current;
+    checked.current = { picked, found, ready };
+    if (before.picked !== picked || (before.found === found && before.ready === ready)) return;
     if (document.activeElement && document.activeElement !== document.body) return;
     const next = ready ? companyRef.current : [...document.querySelectorAll<HTMLButtonElement>(".ob-check")].find((b) => !b.closest("[inert]"));
     next?.focus();
-  }, [found, ready]);
+  }, [picked, found, ready]);
   // While something is missing, coming back to OmegaStar (from the terminal or the browser sign-in) checks again.
   useEffect(() => {
     if (ready) return;
@@ -386,7 +452,7 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
         const text = known.reduce((p, k) => withLine(p, k.section, `- ${know[k.section].trim()}`), page);
         if (text !== page) await call("save_company_page", { text, before: page });
       }
-      const c = await call("complete_setup", { companyName: company.trim(), ceoName: ceo.trim(), title: title.trim() || null });
+      const c = await call("complete_setup", { companyName: company.trim(), ceoName: ceo.trim(), title: title.trim() || null, harness });
       // The office's data starts loading now, so its sidebar, your row and the chart are there in its first frame.
       refreshOrg();
       setHandOff({ ...status, company: c });
@@ -474,8 +540,8 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
   if (name) you.current = { name, sub: [title.trim() || "CEO", company.trim()].filter(Boolean).join(" · ") };
   const showYou = usePresence(!!name, 160);
 
-  const note = !found ? "Install Claude Code first" : !ready ? "Sign in to Claude Code first" : createErr ? "" : "Next, you'll hire your first employee.";
-  // While Claude Code is missing or signed out, the command leads; the first field takes focus only once it can be used.
+  const note = !found ? `Install ${tool.name} first` : !ready ? `Sign in to ${tool.name} first` : createErr ? "" : "Next, you'll hire your first employee.";
+  // While the tool is missing or signed out, the command leads; the first field takes focus only once it can be used.
   const [focusFirst] = useState(ready);
 
   return (
@@ -500,14 +566,17 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
           {/* The title and its one-line intro hold still; only the form under them scrolls. */}
           <div className="ob-top">
             <PageHeader title="Set up your company" />
-            <p className="ob-lead">OmegaStar turns the Claude Code on this computer into a company you run. Name it and you're in.</p>
+            <p className="ob-lead">OmegaStar turns the Claude Code or Codex on this computer into a company you run. Name it and you're in.</p>
           </div>
           <div ref={scroll} className="pagecol-scroll scroll-fade ob-scroll">
             <div className="ob-stage">
               {/* The foot sits outside the form, so Open your office (attached by `form`) is its only submit button: Enter
                   in any field presses it, never a button that happens to come first. */}
               <form id={formId} className="pagecol-inner ob-inner" onSubmit={submit} noValidate aria-busy={busy}>
-                <ClaudeCode status={status} checking={checking} error={checkErr} onCheck={() => void recheck()} />
+                <RunsOn
+                  tool={tool} checking={checking} error={checkErr}
+                  onPick={(h) => { if (!busy) setPicked(h); }} onCheck={() => void recheck()}
+                />
 
                 <div className="ob-fields">
                   <Field

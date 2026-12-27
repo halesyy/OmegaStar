@@ -93,24 +93,32 @@ export type World = {
 export const HOME = "/Users/maren";
 const BUILD: RunBuild = { version: "0.5.1", commit: "a41c2e9", channel: "release", claude: "2.3.8", org: "Fernbrook" };
 
-/** What setup_status answers: Claude Code found (and signed in) unless `claude` (or `signedIn`) says otherwise. */
-export function setupStatus(company: Company | null, claude = true, signedIn = true): SetupStatus {
+/** How the setup check finds a tool: not installed, signed out, there without saying whether it is signed in, or ready. */
+type Found = "missing" | "signed-out" | "no-answer" | "ready";
+
+/** What setup_status answers, with Claude Code and Codex each as `claude` and `codex` say. */
+export function setupStatus(company: Company | null, claude: Found = "ready", codex: Found = "ready"): SetupStatus {
   return {
-    claude: claude ? { found: true, path: `${HOME}/.local/bin/claude`, version: "2.3.8" } : { found: false, path: null, version: null },
-    account: claude ? (signedIn ? { loggedIn: true, email: "maren@fernbrook.app", orgName: "Fernbrook", plan: "Max" } : { loggedIn: false, email: null, orgName: null, plan: null }) : null,
+    claude: claude === "missing" ? { found: false, path: null, version: null } : { found: true, path: `${HOME}/.local/bin/claude`, version: "2.3.8" },
+    account: claude === "ready" ? { loggedIn: true, email: "maren@fernbrook.app", orgName: "Fernbrook", plan: "Max" }
+      : claude === "signed-out" ? { loggedIn: false, email: null, orgName: null, plan: null } : null,
     company,
     background: !!company,
     build: { version: BUILD.version, commit: BUILD.commit, channel: BUILD.channel },
-    codex: CODEX,
+    codex: codexStatus(codex),
     sandbox: false,
   };
 }
 
-/** Codex found and signed in with a ChatGPT account. */
-const CODEX: CodexStatus = {
-  found: true, path: `${HOME}/.local/bin/codex`, version: "0.177.0",
-  account: { signedIn: true, email: "maren@fernbrook.app", plan: "pro", provider: null },
-};
+/** Codex as `as` says; ready, it is signed in with a ChatGPT account. */
+export function codexStatus(as: Found): CodexStatus {
+  if (as === "missing") return { found: false, path: null, version: null, account: null };
+  return {
+    found: true, path: `${HOME}/.local/bin/codex`, version: "0.177.0",
+    account: as === "ready" ? { signedIn: true, email: "maren@fernbrook.app", plan: "pro", provider: null }
+      : as === "signed-out" ? { signedIn: false, email: null, plan: null, provider: null } : null,
+  };
+}
 
 const SETTINGS: AppSettings = {
   harness: "claude", codexPath: null,
@@ -152,11 +160,11 @@ function backupStatus(): BackupStatus {
 
 export const emptyCompanyPage = (name: string) => `# ${name}\n\n## What we sell\n\n## What we use\n\n## How things work here\n\n## Voice and style\n`;
 
-/** No company yet: onboarding. `claude` and `signedIn` choose how far setup has got. */
-export function firstRunOffice(claude = true, signedIn = true): World {
+/** No company yet: onboarding. `claude` and `codex` say how the setup check finds each tool. */
+export function firstRunOffice(claude?: Found, codex?: Found): World {
   const w = emptyOffice();
   w.company = null;
-  w.setup = setupStatus(null, claude, signedIn);
+  w.setup = setupStatus(null, claude, codex);
   w.companyPage = "";
   return w;
 }

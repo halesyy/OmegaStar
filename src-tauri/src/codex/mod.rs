@@ -253,12 +253,12 @@ fn provider_of(config: &Value) -> Option<String> {
 }
 
 /// Who Codex runs as, from `account/read` and `config/read`: a ChatGPT sign-in, an API key, or a custom provider,
-/// which needs no sign-in. `None` when neither answered. Pure.
+/// which needs no sign-in. `None` when neither says. Pure.
 fn parse_account(account: Option<&Value>, config: Option<&Value>) -> Option<CodexAccount> {
-    if account.is_none() && config.is_none() {
+    let provider = config.and_then(provider_of);
+    if account.is_none() && provider.is_none() {
         return None;
     }
-    let provider = config.and_then(provider_of);
     let a = account.map(|a| &a["account"]).filter(|a| a.is_object());
     let text = |k: &str| a.and_then(|a| a[k].as_str()).filter(|s| !s.is_empty()).map(String::from);
     Some(CodexAccount { signed_in: provider.is_some() || a.is_some(), email: text("email"), plan: text("planType"), provider })

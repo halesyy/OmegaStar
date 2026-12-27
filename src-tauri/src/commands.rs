@@ -26,8 +26,8 @@ pub async fn setup_status(app: AppHandle, office: O<'_>) -> Result<SetupStatus> 
 }
 
 #[tauri::command]
-pub async fn complete_setup(office: O<'_>, company_name: String, ceo_name: String, title: Option<String>) -> Result<Company> {
-    office.complete_setup(company_name, ceo_name, title).await
+pub async fn complete_setup(office: O<'_>, company_name: String, ceo_name: String, title: Option<String>, harness: Harness) -> Result<Company> {
+    office.complete_setup(company_name, ceo_name, title, harness).await
 }
 
 #[tauri::command]

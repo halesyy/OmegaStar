@@ -17,8 +17,9 @@ import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/thre
 import { toast } from "../lib/toasts";
 import { workTitle } from "../lib/workTitle";
 import {
-  ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
-  onDay, own, ownsChangeOffice, ownsSection, quietOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool, type World,
+  ahead, cannedAnswer, codexStatus, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice,
+  liveMoreOffice, mk, NOW, onDay, own, ownsChangeOffice, ownsSection, quietOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool,
+  type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
@@ -29,7 +30,8 @@ import tone from "./clips/tone.m4a?url";
 
 /** What `?preview=` can be. */
 const STATES = [
-  "full", "empty", "first-run", "first-run-no-claude", "first-run-signed-out", "loading", "loading-boot", "error", "error-boot",
+  "full", "empty", "empty-codex", "first-run", "first-run-signed-out", "first-run-no-answer", "first-run-codex", "first-run-codex-signed-out",
+  "first-run-codex-no-answer", "first-run-neither", "loading", "loading-boot", "error", "error-boot",
   "update-failed", "usage-limit", "rate-limit", "api-key", "mixed-api-key", "proxy-no-key",
   "first-run-recheck", "first-run-opening", "first-run-error", "slow-saves", "failed-saves", "quiet", "large-org", "inbox-more",
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
@@ -62,9 +64,19 @@ const DEFAULT_PROMPT = "Work toward your objective. Start from your role skill, 
 function worldFor(state: State): World {
   switch (state) {
     case "empty": return emptyOffice();
+    case "empty-codex": {
+      const w = emptyOffice();
+      w.settings.harness = "codex";
+      w.setup = setupStatus(w.company, "missing");
+      return w;
+    }
     case "first-run": case "first-run-opening": case "first-run-error": return firstRunOffice();
-    case "first-run-no-claude": case "first-run-recheck": return firstRunOffice(false, false);
-    case "first-run-signed-out": return firstRunOffice(true, false);
+    case "first-run-signed-out": return firstRunOffice("signed-out", "missing");
+    case "first-run-no-answer": return firstRunOffice("no-answer", "missing");
+    case "first-run-codex": return firstRunOffice("missing");
+    case "first-run-codex-signed-out": return firstRunOffice("missing", "signed-out");
+    case "first-run-codex-no-answer": return firstRunOffice("missing", "no-answer");
+    case "first-run-neither": case "first-run-recheck": return firstRunOffice("missing", "missing");
     case "quiet": return quietOffice();
     case "large-org": return largeOffice();
     case "inbox-more": return inboxMoreOffice();
@@ -93,14 +105,14 @@ function worldFor(state: State): World {
         w.usage = { ...w.usage, fiveHour: null, sevenDay: null, subscription: false, accounts: [] };
       }
       if (state === "star-ask" || state === "phone-ask") w.update = null;
-      if (state === "claude-missing") w.setup = setupStatus(w.company, false);
+      if (state === "claude-missing") w.setup = setupStatus(w.company, "missing");
       if (state === "codex-office") w.settings.harness = "codex";
       if (state === "codex-provider") {
         w.settings.harness = "codex";
         w.setup.codex = { ...w.setup.codex, account: { signedIn: true, email: null, plan: null, provider: "Northwind Gateway" } };
         w.usage = { ...w.usage, codex: { accounts: [], fiveHour: null, sevenDay: null, note: "A custom model provider reports no limits." } };
       }
-      if (state === "codex-missing") w.setup.codex = { found: false, path: null, version: null, account: null };
+      if (state === "codex-missing") w.setup.codex = codexStatus("missing");
       if (state === "proxy-no-key") {
         w.settings.proxy = { url: "http://127.0.0.1:8317", apiKey: "preview-key", managementKey: "" };
         w.usage = { ...w.usage, fiveHour: null, sevenDay: null, observedAt: null, accounts: [], proxyIssue: "Add the CLI proxy's management key in Settings to see its accounts' usage limits." };
@@ -621,14 +633,15 @@ export function previewTransport(): Transport {
     setup_status: () => {
       // first-run-recheck: the checks while the page opens find no Claude Code; any check from half a second on (a
       // re-check you ask for) finds it, signed in. Timed, not counted: React's dev mode runs the first check twice.
-      if (state === "first-run-recheck" && performance.now() - loadedAt > 500) w.setup = { ...firstRunOffice().setup, background: w.setup.background };
+      if (state === "first-run-recheck" && performance.now() - loadedAt > 500) w.setup = { ...firstRunOffice("ready", "missing").setup, background: w.setup.background };
       return { ...w.setup, company: w.company };
     },
-    complete_setup: ({ companyName, ceoName, title }) => {
+    complete_setup: ({ companyName, ceoName, title, harness }) => {
       if (state === "first-run-opening") return never();
       if (state === "first-run-error") throw CREATE_ERROR;
       w.company = { name: companyName, ceoName, title: title ?? "CEO", email: null, reportsTo: null };
       w.setup.company = w.company;
+      w.settings.harness = harness;
       w.companyPage = w.companyPage || emptyCompanyPage(companyName);
       return w.company;
     },
