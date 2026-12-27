@@ -9,6 +9,7 @@ pub mod store;
 mod tests;
 pub mod wire;
 
+use crate::claude::one_line;
 use crate::error::{AppError, Result};
 use crate::log::log;
 use crate::model::{RunEvent, Ts};
@@ -676,13 +677,14 @@ impl Actor {
     }
 
     /// Pairs the phone that sent `pair` in the pairing room: a new long-term room and key, saved, replacing any phone
-    /// paired before. The pairing room is left once this is answered.
+    /// paired before, and tells your desktop, so a phone that is not yours never pairs unseen. The pairing room is left
+    /// once this is answered.
     fn paired(&mut self, target: &Target, args: PairArgs) -> api::Answer {
         if self.pair.as_ref().is_none_or(|p| chrono::Utc::now() >= p.code.expires_at) {
             self.pair = None;
             return Err(api::Failure::remote(api::RemoteCode::NotAllowed, "The pairing code has expired."));
         }
-        let name: String = args.device_name.trim().chars().take(MAX_DEVICE_NAME).collect();
+        let name: String = one_line(&args.device_name).chars().take(MAX_DEVICE_NAME).collect();
         if name.is_empty() {
             return Err(api::Failure::remote(api::RemoteCode::BadRequest, "The phone sent no name."));
         }
@@ -691,7 +693,7 @@ impl Actor {
             relay: target.relay.clone(),
             room_id: wire::random_id(),
             key: wire::random_id(),
-            device_name: name,
+            device_name: name.clone(),
             paired_at: chrono::Utc::now(),
             push: None,
             push_on: true,
@@ -705,6 +707,7 @@ impl Actor {
         self.replaced = false;
         self.ops = Ops::default();
         self.publish();
+        self.office.sink().notify("A phone was paired with OmegaStar", &format!("“{name}” can now read your office and answer for you. Not your phone? Unpair it in Settings, under Phone."));
         Ok(ret)
     }
 

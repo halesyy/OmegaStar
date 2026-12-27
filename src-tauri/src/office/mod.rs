@@ -613,7 +613,7 @@ impl Office {
         lock(&self.0.db)
     }
 
-    fn sink(&self) -> &dyn EventSink {
+    pub(crate) fn sink(&self) -> &dyn EventSink {
         &*self.0.sink
     }
 
