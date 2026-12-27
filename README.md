@@ -11,199 +11,98 @@
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Mac</a> &middot;
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Windows</a> &middot;
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Linux</a>
-  <br><sub>Free and open source. Needs <a href="https://code.claude.com/docs">Claude Code</a> on a paid Claude plan or an API account.</sub>
+  <br><sub>Free and open source, in alpha. Needs <a href="https://code.claude.com/docs">Claude Code</a> on a paid Claude plan or an API account.</sub>
 </p>
 
-<p align="center"><img src=".github/assets/hero.png" alt="The OmegaStar org chart with five AI employees working, and a phone showing a question one of them has asked" width="100%"></p>
-
-<p align="center">
-  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square"></a>
-  <img alt="Platforms: macOS, Windows and Linux" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square">
-  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-orange?style=flat-square">
-</p>
-
-**Keep the agent you trust. OmegaStar adds the company around it.**
-
-By default, each AI employee runs Claude Code in the background (`claude -p`) under your login. After setup you can also select Codex for the office or for individual employees. Give them a job in conversation. They can turn repeatable work into skills, maintain routines and coordinate with people on your org chart.
+<p align="center"><img src=".github/assets/hero.jpg" alt="The OmegaStar org chart: the owner at the top, and AI employees below with what each one is doing or when they work next" width="100%"></p>
 
 ## See it work
 
-Your employees do the work and bring you the decisions. Here are eight of them, answered in the Inbox in 48 seconds, with sound. The office is made up, and the spoken answers are typed with Vibe Typer, a separate app.
+Eight decisions, answered in the Inbox in 48 seconds, with sound. The office is made up, and the spoken answers are typed with Vibe Typer, a separate app.
 
 https://github.com/user-attachments/assets/5472d0ea-ca56-450e-84a0-e0706cde5459
 
 ## How it works
 
-| Step | You | Your employee |
-|---|---|---|
-| **1. Hire** | Pick a role and describe what a good result looks like. | Reads their responsibilities before each task. You can change them on their page, under **Job**, or in conversation. |
-| **2. Work together** | Ask for the first result and give feedback. | Saves reusable steps and updates the original procedure when you correct it. Recent skills appear on their profile. |
-| **3. Delegate** | Say what should happen regularly and when to ask you first. | Checks for an existing schedule, arranges the work and reviews what to keep, change or stop. |
+1. **Hire.** Pick a role and describe what a good result looks like. Each employee runs Claude Code in the background (`claude -p`) under your login. After setup you can choose Codex instead, once its CLI is installed and signed in.
+2. **Teach.** Give them a task and correct the result in conversation. They write what you taught them into their own skills, in the open [Agent Skills](https://agentskills.io) format, and you can undo their edits.
+3. **Hand over.** Say what should happen regularly and when to ask you first. They keep their own schedules, pass work to each other and know which real people to ask.
+4. **Answer.** Decisions, questions and new hires come to your Inbox. Your answer goes back to the employee and they carry on.
 
-<p align="center"><img src=".github/assets/hire.png" alt="The OmegaStar Inbox with a new hire waiting for a yes: Noor Haddad, Content Writer, with what the role would own" width="100%"></p>
+<p align="center"><img src=".github/assets/teach.jpg" alt="The owner says refunds under $50 are fine from now on, and the employee writes the rule into its refunds skill" width="100%"></p>
 
-<p align="center"><img src=".github/assets/teach.png" alt="A conversation where the owner says refunds under $50 are fine from now on, and the employee writes the rule into its refunds skill" width="100%"></p>
-
-<p align="center"><img src=".github/assets/inbox.png" alt="The OmegaStar Inbox: a support lead asks what to tell a customer, and the owner types the answer" width="100%"></p>
-
-<details>
-<summary><b>More on how it works</b></summary>
-
-- **People.** Record each person's role, strengths and channels (Teams, Slack, email, Jira and more), each with a "When to use" line. Employees reach out with their CLI tools, and OmegaStar tracks each request: a reply resumes the work, and without one the employee nudges once, then carries on.
-- **Managers and colleagues.** Managers delegate to their direct reports and hear back in batches, employees ask each other for help or pass on news without starting work, and any of them can propose a hire for you to approve.
-- **Several things at once.** Every conversation with an employee is its own thread and runs alongside the rest of their work, so you can have several going at once. When a colleague answers something they asked along the way, the answer comes back into that conversation. Mark it done when it's finished and it moves to the Archive. To steer work in progress, write in its conversation: the employee sees it as they work.
-- **Routines and the Inbox.** Employees maintain their own schedules. Ask in conversation to start, change or stop recurring work. Open **Routines** on their page for timing, results and past runs. Schedules run from the tray and can keep to business hours. Decisions, hire proposals, questions and blocked actions reach your Inbox. Finished conversations go to the Archive. See usage by employee and routine in **Usage**.
-- **Skills that grow.** Each employee's role skill routes to small, one-job skills they write as you teach. What you teach is distilled into principles, with your own words kept beside them. When a page grows too long, a tidy rewrites it and tries it against the old one, and the first rewrite from each employee waits for your yes. Skills say how things are now: tidies run on their own, big restructures wait for your approval, a rule you taught is put back if a tidy drops it unless your newer word replaced it, and every skill edit can be undone. A lesson that's true for everyone goes to the company page with one tap from you, so every employee learns it, and a line that updates one already there takes its place.
-- **You stay in charge.** New employees are Supervised. On Claude Code, a tool you haven't allowed waits in the Inbox until you choose **Allow once** or **Always allow**. Employees you switch to Codex don't ask, so keep work you want to approve first on Claude Code. Use **Pause schedules** in Settings to stop scheduled work across the office.
-- **Runs under your login.** Employees use Claude Code or Codex on your computer. You can change the default in Settings.
-
-</details>
+New employees are Supervised. On Claude Code, a tool you haven't allowed, other than browser control, waits in the Inbox until you choose **Allow once** or **Always allow**. Employees you switch to Codex don't ask, so keep work you want to approve first on Claude Code.
 
 ## Quickstart
 
-Setup requires Claude Code installed and signed in on a paid Claude plan or an API account (`claude auth status` shows `loggedIn: true`). To use Codex after setup, install and sign in to its CLI as well.
-
-1. **Download and install** the app for your computer from the [latest release](https://github.com/itsfutsy/OmegaStar/releases/latest):
+1. **Install and sign in to Claude Code** on a paid Claude plan or an API account (`claude auth status` shows `loggedIn: true`).
+2. **Download and install** the app from the [latest release](https://github.com/itsfutsy/OmegaStar/releases/latest):
    - **macOS:** the `_aarch64.dmg` for Apple Silicon Macs (M1 and later), or the `_x64.dmg` for Intel Macs.
    - **Windows:** the `-setup.exe`. It isn't signed yet, so Edge may say it "isn't commonly downloaded". Point at that download, click the **...** that appears, choose **Keep**, then click the arrow next to **Delete** and choose **Keep anyway**. If "Windows protected your PC" appears instead, click **More info**, then **Run anyway**.
    - **Linux:** the `.AppImage` (tested on Ubuntu 24.04).
-2. **Open your office.** Setup checks Claude Code and asks for your company, name and title. Turn on "Start OmegaStar at login". Closing the window leaves it in the tray, where schedules keep running.
-3. **Hire your first employee** from a template, such as Chief of Staff. A new conversation opens with an example task ready to edit and send.
+3. **Open your office.** Give your company, name and title, and turn on "Start OmegaStar at login". Closing the window leaves it in the tray, where schedules keep running.
+4. **Hire your first employee** from a template, such as Chief of Staff. A conversation opens with an example task ready to edit and send.
 
-**Tip:** start with one employee and one job, and expect a short training period while you allow the commands and tools they need.
-
-<details>
-<summary>Build it yourself</summary>
-
-You need Rust (stable), Node.js 24+ for development and tests, the Xcode Command Line Tools on macOS, and on Windows the MSVC C++ Build Tools with a Windows SDK.
-
-```
-git clone https://github.com/itsfutsy/OmegaStar.git
-cd OmegaStar
-npm ci
-npm run tauri dev
-```
-
-`npm run tauri build` makes installers for the platform you're on. On Windows, use PowerShell or cmd rather than Git Bash, or the build fails.
-
-</details>
+Start with one employee and one job, and expect a short training period while you allow the commands and tools they need.
 
 ## On your phone
 
-<p align="center"><img src=".github/assets/phone.png" alt="Three phone screens: the Inbox list, a decision to approve, and a conversation with an employee" width="100%"></p>
+<p align="center"><img src=".github/assets/phone.jpg" alt="Two phone screens: the Inbox list, and a decision waiting for a yes" width="100%"></p>
 
-Your employees keep working on your computer, and when one needs you it's right there on your phone. Answer its question or give it the go-ahead to use a tool and it picks the work back up. You can approve a new hire, retry a run that failed, or just message any of them like you would someone on your team.
+When an employee needs you, it's right there on your phone. Answer its question or let it use a tool and it picks the work back up. You can also approve a new hire, retry a failed run or message any of them.
 
-Pairing is one scan of the QR code in Settings, with no account or sign-in. Everything between your phone and your computer is encrypted end to end, so our relay can't read it. The one exception is a notification's short title, which our relay and Apple or Google can see on its way to your phone. Your computer needs to be awake with OmegaStar open, and one phone pairs with one computer.
+Pairing is one scan of the QR code in Settings, with no account or sign-in. Everything between your phone and your computer is encrypted end to end, except a notification's short title, which our relay and Apple or Google can see on its way to your phone. Your computer needs to be awake with OmegaStar open, and one phone pairs with one computer.
 
 The phone app needs a subscription, and that's basically how you support the project.
 
 <a href="https://apps.apple.com/app/id6840424445"><img alt="Download on the App Store" src="https://toolbox.marketingtools.apple.com/api/badges/download-on-the-app-store/black/en-us?size=250x83" height="40" align="middle"></a>
 <a href="https://play.google.com/store/apps/details?id=com.abramindustries.omegastar.phone"><img alt="Get it on Google Play" src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="60" align="middle"></a>
 
-## Why OmegaStar
-
-You tried the agent frameworks. You went back to Claude Code. OmegaStar starts where you ended up.
-
-### Think in people, not prompts
-
-Making an agent autonomous is hard mostly because it's hard to decide what it should do. Thinking of agents as people makes that easy. You hire a specialist for a job, say what they own and give them the tools they need, and tell them who they report to.
-
-The real people you work with go on the same org chart, each with a description, their strengths and how to reach them. Employees know when to bring in a human and how, just like a colleague would. If you'd hire someone for a job in your team, project or business, you can hire an employee for it.
-
-### Teach them like a colleague
-
-Give an employee a task and correct the result in conversation. For example, ask for a Friday sales report, then reply “Exclude test orders every time.” The employee can update the filtering step in the existing skill and use it again next Friday. Procedures use the small, composable style popularised by [Matt Pocock’s skills](https://github.com/mattpocock/skills) and the open [Agent Skills](https://agentskills.io) format.
-
-<details>
-<summary><b>Why it runs on the coding agent you already have</b></summary>
-
-### Don't rebuild the agent
-
-Personal agent frameworks try to reinvent the wheel. Each one builds its own agent loop, tool calling, browser and integrations, so setup is full of friction, results fall short, and you end up in integration hell. Many people drift back to doing their automations and daily work in a coding agent like Claude Code or Codex. [One Hacker News thread](https://news.ycombinator.com/item?id=47783940) is full of them, summed up as: "I could achieve everything it did with a long running Claude Code instance and a good mobile frontend."
-
-There's a good reason. The top coding harnesses are simply the best at what agents actually do all day: calling tools, running commands and using a browser. OmegaStar employees use your installed CLI and its tools.
-
-### Your computer is already set up
-
-Employees use your local CLI tools and work in their own folders. Tell them where a project lives once and they can verify its location and remember it in the relevant skill. Provider and operating system permissions still apply.
-
-</details>
-
-## Is it for you?
-
-**A good fit** if you use Claude Code most days, have recurring work for a team, a project or a business, and would rather keep your setup than rebuild it.
-
-**Not a fit** if you want a general chat bot, an agent that works while your computer is off or asleep, sandboxed agents, or a tool your whole team signs into (it's one person on one computer).
-
 ## FAQ
 
 <details>
-<summary><b>How is this different from OpenClaw or Hermes Agent?</b></summary>
+<summary><b>How is this different from OpenClaw, Hermes Agent or Paperclip?</b></summary>
 
-They are personal agents with their own runtime, tools and chat-app gateways, built for many models, which you set up and maintain. OmegaStar uses your installed Claude Code or Codex CLI. Hermes Agent also learns skills; here, what you teach lands in named skills you can diff and undo. You can message them from your phone too. OmegaStar's phone app pairs with one scan, needs no account, and everything between phone and computer is encrypted end to end.
-
-</details>
-
-<details>
-<summary><b>How is this different from Paperclip?</b></summary>
-
-Paperclip is a server and dashboard for running autonomous agent organisations across many agent harnesses. OmegaStar is a desktop app for a company with people in it: your colleagues sit on the same org chart without an account, and employees reach them on the channels they already use. Employees learn by being talked to and bring you only what needs you. There's nothing to host. Employees use your local CLI.
-
-</details>
-
-<details>
-<summary><b>Can't I do this with Claude Code, cron and a CLAUDE.md?</b></summary>
-
-You can, and plenty of people do. OmegaStar is that setup without the glue scripts: roles and an org chart that includes real people, schedules, one Inbox, one-click approvals, and skills that are versioned and kept tidy. It also handles the fiddly parts, like resuming the right session when a person finally replies, nudging once then moving on, and holding upkeep back when usage is high.
-
-Claude Code's own sub-agents, agent teams and scheduled tasks are building blocks. OmegaStar gives them a standing team: employees keep their role, skills, schedules and manager across restarts, and still use sub-agents inside a run.
+OpenClaw and Hermes Agent are personal agents with their own runtime, tools and chat-app gateways, which you set up and maintain. Paperclip is a server and dashboard for running autonomous agent organisations across many agent harnesses, Claude Code and Codex included. OmegaStar is a desktop app that uses the Claude Code or Codex CLI you already have, with nothing to host. The real people you work with sit on the same org chart, without an account. Hermes Agent also learns skills; here, what you teach lands in named skills you can diff and undo.
 
 </details>
 
 <details>
 <summary><b>Is it safe to give employees my computer?</b></summary>
 
-Employees run under your login, and on Claude Code there is no sandbox. Supervised employees on Claude Code can edit files in their own folder and use the tools you've allowed, and ask before anything else. On Codex they never stop to ask: their commands can change files only in their own folder, temporary folders and any folder you granted in an earlier version, with open internet access. Commands you've already allowed in Codex itself run without that limit. Keep anything you want to approve first on Claude Code. Existing folder grants still apply, and so do allow rules on Claude Code. Review or remove them on the employee’s page, under **Settings**. Autonomous employees can run commands across your computer without asking, including commands that delete data.
+Employees run under your login, and on Claude Code there is no sandbox. Supervised employees on Claude Code can edit files in their own folder and any folder you granted in an earlier version, use the tools you've allowed in OmegaStar or in Claude Code itself, and use your signed-in Chrome while browser control is on. They ask before anything else. On Codex they never stop to ask: their commands can change files only in those same folders and temporary folders, with open internet access. Commands you've already allowed in Codex itself, and MCP servers you've set up there, run without that limit. Autonomous employees can run commands across your computer without asking, including commands that delete data.
 
-Browser control and automatic tidying start on. On Claude Code, browser control uses your signed-in Chrome and needs the Claude in Chrome extension. On Codex it needs the ChatGPT app and can drive your Mac's other apps too. Change either one on the employee’s page, under **Settings**. Claude Code’s [native desktop computer use](https://code.claude.com/docs/en/computer-use) requires an interactive session and approval. OmegaStar’s background runs cannot enable that feature.
+Browser control and automatic tidying start on. On Claude Code, browser control needs the Claude in Chrome extension. On Codex it needs the ChatGPT app and can drive your Mac's other apps too. Change either one on the employee's page, under **Settings**.
 
 </details>
 
 <details>
 <summary><b>What does it cost, and is it allowed on my plan?</b></summary>
 
-OmegaStar is free and open source. Your chosen provider’s plan and usage terms still apply. See [Using it responsibly](#using-it-responsibly) for Claude Code. If you select Codex, check the terms for the account signed in to that CLI.
+The desktop app is free and open source. The phone app needs a subscription. Your chosen provider's plan and usage terms still apply. See [Using it responsibly](#using-it-responsibly) for Claude Code. If you select Codex, check the terms for the account signed in to that CLI.
 
-By default, the office and each employee can run up to three work tasks at once. Direct messages and work delegated by a waiting manager skip the cap. Card answers and approvals wait like other work. The sidebar shows usage limits, and background upkeep waits when usage is high.
-
-</details>
-
-<details>
-<summary><b>Will an employee spam my colleagues or pretend to be me?</b></summary>
-
-Employees are told to ask only when stuck and send one clear request, and each request gets one nudge at most. Those are instructions to the model; OmegaStar itself sends nothing. The hard stop is Supervised on Claude Code: a messaging tool you haven't allowed stays blocked until you approve it.
+The sidebar shows your usage limits, and background upkeep waits when usage is high.
 
 </details>
 
 <details>
-<summary><b>Does it integrate with Slack, Jira, email or Teams?</b></summary>
+<summary><b>Does it work with Slack, Jira, email or Teams?</b></summary>
 
-Employees can use your CLI tools, user-level MCP servers and claude.ai connectors within their permissions. Project-specific MCP servers stay with their project. When an employee asks on Teams through a local Microsoft 365 MCP server (`@softeria/ms-365-mcp-server`), OmegaStar reads the reply itself. Elsewhere a short reply check looks for it, or you answer for the person.
-
-</details>
-
-<details>
-<summary><b>Can I bring my own skills? Will it touch my setup?</b></summary>
-
-Yes. Open **Skills** on the employee’s page and choose **Import skills** to copy procedures for them to organise. New employees start with Claude Code’s bundled skills and their own role guide. Personal skills and plugins stay separate by default. OmegaStar changes your skills folder only when you click **Make a company skill** or ask it to move imported originals to the Trash. Employees live in OmegaStar's own folder, and there's no account, cloud service or telemetry. The one exception is opt-in: pair a phone in Settings and the two talk through OmegaStar's relay, sealed end to end so it can't read your Inbox.
+Yes. Employees can use your CLI tools, user-level MCP servers and claude.ai connectors within their permissions. They are told to ask people only when stuck, and to nudge once at most. Those are instructions to the model. The hard stop is Supervised on Claude Code with browser control off: a messaging tool you haven't allowed stays blocked until you approve it.
 
 </details>
 
 <details>
-<summary><b>Isn't the one-person company line just hype?</b></summary>
+<summary><b>Will it touch my setup or send my data anywhere?</b></summary>
 
-Fair. Nobody builds a company alone, which is why real people sit on the org chart. The headline is the ambition; everything under it is what the app does today.
+Employees live in OmegaStar's own folder, and OmegaStar has no account, cloud service or telemetry. The one exception is opt-in: pair a phone and it talks to your computer through OmegaStar's relay, sealed end to end, so the relay can read only notification titles. What employees read and write goes to your chosen provider, as in any Claude Code or Codex session. Your personal skills and plugins stay separate by default. To copy some in, open **Skills** on an employee's page and choose **Import skills**. OmegaStar changes your own skills folder only when you click **Make a company skill** or ask it to move imported originals to the Trash.
+
+</details>
+
+<details>
+<summary><b>Who is it not for?</b></summary>
+
+Anyone who wants a general chat bot, an agent that works while your computer is off or asleep, sandboxed agents, or a tool a whole team signs into. It's one person on one computer.
 
 </details>
 
@@ -222,10 +121,22 @@ OmegaStar is an independent project, not affiliated with or endorsed by Anthropi
 OmegaStar is a native desktop app: a Rust backend (Tauri 2) with a React frontend rendered in the operating system's webview.
 
 <details>
-<summary><b>Commands and where files live</b></summary>
+<summary><b>Build it yourself</b></summary>
+
+You need Rust (stable), Node.js 24+ for development and tests, the Xcode Command Line Tools on macOS, and on Windows the MSVC C++ Build Tools with a Windows SDK.
 
 ```
+git clone https://github.com/itsfutsy/OmegaStar.git
+cd OmegaStar
 npm ci
+npm run tauri dev
+```
+
+`npm run tauri build` makes installers for the platform you're on. On Windows, use PowerShell or cmd rather than Git Bash, or the build fails. `npm run dev` opens the browser preview with an invented office.
+
+Tests:
+
+```
 npm test
 npm run lint
 npm run build
@@ -236,31 +147,18 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo build --locked
 ```
 
-`npm run dev` opens the browser preview with an invented office.
-
 Your office lives in the app data directory: `~/Library/Application Support/OmegaStar` on macOS, `%APPDATA%\OmegaStar` on Windows and `~/.local/share/OmegaStar` on Linux. A dev or dogfood build uses `OmegaStar-dev` or `OmegaStar-dogfood` beside it, so it never touches your real office. Set `OMEGASTAR_DATA_DIR` to use another folder. Errors are logged to `omega.log` there.
-
-Each employee has a folder there with a generated `CLAUDE.md` handbook, their own skills and a scratch workspace. A per-run `settings.json` hides personal skills and plugins unless you granted access in an earlier version, and office tools (delegation, requests, schedules) use an MCP endpoint the app serves on 127.0.0.1.
 
 </details>
 
-## Support OmegaStar
+## Support and license
 
-OmegaStar is free and open source. If it saves you time, you can [buy me a coffee](https://buymeacoffee.com/futsy). It helps keep the updates coming.
+If OmegaStar saves you time, you can [buy me a coffee](https://buymeacoffee.com/futsy). Starring the repository and telling a friend helps too.
 
-<a href="https://buymeacoffee.com/futsy"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support%20OmegaStar-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee"></a>
-
-Not in a position to give? Starring the repository and telling a friend helps too.
+Copyright (C) 2026 Abram Industries Pty Ltd. Licensed under the [GNU Affero General Public License v3.0](LICENSE). Commercial licences without the AGPL's terms are available from Abram Industries ([abramindustries.com](https://abramindustries.com)).
 
 <p align="center">
   <sub>Proudly sponsored by <a href="https://vibetyper.com/?utm_source=omegastar&utm_medium=readme&utm_campaign=sponsor"><img src="https://vibetyper.com/images/vibe-typer-logo.png" alt="" width="16" height="16" align="absmiddle"> <strong>Vibe Typer</strong></a></sub>
 </p>
-
-## License
-
-Copyright (C) 2026 Abram Industries Pty Ltd
-
-OmegaStar is licensed under the [GNU Affero General Public License v3.0](LICENSE). Commercial licences
-without the AGPL's terms are available from Abram Industries ([abramindustries.com](https://abramindustries.com)).
 
 [![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
