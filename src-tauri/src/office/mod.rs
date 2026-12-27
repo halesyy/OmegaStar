@@ -76,6 +76,10 @@ pub trait EventSink: Send + Sync + 'static {
     /// decision of that employee's, which the sink may show together with their others (`notices`); the sink also
     /// holds notifications back in quiet hours, or drops them when you turned them off.
     fn notify(&self, _title: &str, _body: &str) {}
+    /// A desktop notification about who can reach your office, which your notification settings never hold back.
+    fn warn(&self, title: &str, body: &str) {
+        self.notify(title, body);
+    }
     /// Opens a full path or an https link on your screen (`open`), or says why it could not.
     fn open(&self, _target: &str) -> std::result::Result<(), String> {
         Err("there is no screen to open it on".into())

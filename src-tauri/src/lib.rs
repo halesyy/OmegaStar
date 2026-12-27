@@ -146,6 +146,9 @@ impl EventSink for TauriSink {
             self.show(&title, &body);
         }
     }
+    fn warn(&self, title: &str, body: &str) {
+        self.show(title, body);
+    }
     fn open(&self, target: &str) -> std::result::Result<(), String> {
         let done = if target.starts_with("https://") {
             self.app.opener().open_url(target, None::<&str>)

@@ -707,7 +707,7 @@ impl Actor {
         self.replaced = false;
         self.ops = Ops::default();
         self.publish();
-        self.office.sink().notify("A phone was paired with OmegaStar", &format!("“{name}” can now read your office and answer for you. Not your phone? Unpair it in Settings, under Phone."));
+        self.office.sink().warn("A phone was paired with OmegaStar", &format!("“{name}” can now read your office and answer for you. Not your phone? Unpair it in Settings, under Phone."));
         Ok(ret)
     }
 
