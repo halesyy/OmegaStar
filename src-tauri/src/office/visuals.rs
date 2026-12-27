@@ -32,17 +32,28 @@ const url = a && String(a.href.baseVal ?? a.href); \
 if (url && /^https?:/.test(url) && !url.startsWith(location.origin + \"/\") && !e.defaultPrevented) { e.preventDefault(); \
 parent.postMessage({ omegaOpen: url }, \"*\"); } });";
 
-/// A path from a report as a full path, with a leading `~/` expanded. One that is not there but has a `%` in it
-/// is tried percent-decoded too, since a link or a file URL writes a space as `%20`.
+/// Whether `path` leads to another computer. On Windows, only looking at `\\host\share` signs in to that host as you.
+fn on_a_share(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(path.components().next(), Some(Component::Prefix(p)) if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+}
+
+/// A path from a report as a full path on this computer, with a leading `~/` expanded. One that is not there but has
+/// a `%` in it is tried percent-decoded too, since a link or a file URL writes a space as `%20`.
 pub fn report_path(path: &str) -> Result<PathBuf> {
+    // A card's own file, in a folder you gave on a share, as `in_folders` resolved it. Words in a message never open
+    // one (`ROOT` in localPath.ts).
+    if path.starts_with(r"\\?\UNC\") {
+        return Ok(PathBuf::from(path));
+    }
     let full = |path: &str| {
         let full = match path.strip_prefix("~/") {
             Some(rest) => dirs::home_dir().map(|home| home.join(rest)),
             None => Some(PathBuf::from(path)),
         };
-        full.filter(|p| p.is_absolute())
+        full.filter(|p| p.is_absolute() && !on_a_share(p))
     };
-    let first = full(path).ok_or_else(|| AppError::invalid(format!("{path} is not a full path")))?;
+    let first = full(path).ok_or_else(|| AppError::invalid(format!("{path} is not a full path on this computer")))?;
     if first.exists() || !path.contains('%') {
         return Ok(first);
     }
@@ -187,10 +198,10 @@ fn inline_images(html: &str) -> String {
     out
 }
 
-/// `s` as a data URL, when it is the full path of a local image.
+/// `s` as a data URL, when it is the full path of an image on this computer.
 fn embedded(s: &str) -> Option<String> {
     let path = Path::new(s.trim());
-    (s.len() < 1024 && path.is_absolute() && image_mime(path).is_some()).then(|| image_data_url(path).ok()).flatten()
+    (s.len() < 1024 && path.is_absolute() && !on_a_share(path) && image_mime(path).is_some()).then(|| image_data_url(path).ok()).flatten()
 }
 
 #[cfg(test)]
@@ -200,7 +211,7 @@ mod tests {
 
     #[test]
     fn report_paths_must_be_full() {
-        assert_eq!(report_path("out/summary.pdf").unwrap_err().message, "out/summary.pdf is not a full path");
+        assert_eq!(report_path("out/summary.pdf").unwrap_err().message, "out/summary.pdf is not a full path on this computer");
         let full = std::env::temp_dir().join("summary.pdf");
         assert_eq!(report_path(&full.to_string_lossy()).unwrap(), full);
         if let Some(home) = dirs::home_dir() {
