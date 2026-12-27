@@ -755,6 +755,7 @@ impl Office {
         if let Some(a) = lock(&self.0.active).get_mut(reply_id) {
             if !a.needs_you.iter().any(|m| m == REVISED) {
                 a.needs_you.push(REVISED.into());
+                self.keep_cards(reply_id, a);
             }
         }
         Ok(json!({ "replaced": true, "note": "This plan replaces the one they saw, and still waits for their approval. Do not make these changes in this run." }))
@@ -1495,10 +1496,12 @@ mod tests {
         let office = held(&dir, &e, &[&open]).await;
         let reply = office.reply_to_run(&open.id, "Keep pricing whole, and merge the two FAQ skills instead.", false, vec![]).unwrap();
         start(&office, &reply);
+        fs::create_dir_all(office.run_dir(&reply.id)).unwrap();
         let revised = "Merge the two FAQ skills into one.";
         assert_eq!(office.propose_changes_tool(&reply.id, &format!("  {revised}\n")).unwrap()["replaced"], true);
         assert_eq!(office.run(&open.id).unwrap().proposed.as_deref(), Some(revised), "the plan you see changes at once");
         assert_eq!(office.approve_tidy(&open.id).unwrap_err().message, "wait for their answer: the plan may change");
+        assert_eq!(office.kept_cards(&reply.id), Some((vec![], vec![REVISED.to_string()])), "its flag is kept if OmegaStar stops now");
         finish(&office, &reply.id);
         assert_eq!(office.run(&reply.id).unwrap().needs_you, vec![REVISED.to_string()]);
         let approved = office.approve_tidy(&open.id).unwrap();

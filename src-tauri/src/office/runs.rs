@@ -436,9 +436,11 @@ impl Office {
                 a.beside = true;
                 beside = true;
             }
+            // An earlier attempt's kept cards are stored with the run by now, and may have been answered since.
+            let _ = fs::remove_file(self.run_dir(&r.id).join(CARDS));
             active.insert(
                 r.id.clone(),
-                Active { token, employee_id: r.employee_id.clone(), beside, cards: r.cards.clone(), score: r.score.clone(), ..Default::default() },
+                Active { token, employee_id: r.employee_id.clone(), beside, needs_you: r.needs_you.clone(), cards: r.cards.clone(), score: r.score.clone(), ..Default::default() },
             );
         }
         Ok(claimed)
@@ -689,12 +691,9 @@ impl Office {
                 log!("run {}: could not keep its thread in the Inbox for your question: {e}", run.id);
             }
         }
-        run.needs_you.extend(needs_you);
         // Before the limit requeue, so cards raised before the limit stopped the run survive it. The live run
-        // started with the run's own cards, so its list holds them all.
-        if !cards.is_empty() {
-            run.cards = cards;
-        }
+        // started with the run's own cards and flags, so its lists hold them all.
+        (run.cards, run.needs_you) = (cards, needs_you);
         if score.is_some() {
             run.score = score;
         }
@@ -3508,6 +3507,8 @@ mod tests {
         let edit = |args: Value| office.edit_reference_tool(&run.id, &ada, &args).unwrap();
         let news = |e: &Employee| office.db().unread_news(&e.id).unwrap().into_iter().map(|n| n.text).collect::<Vec<_>>();
         let day = signing_day(&office);
+        // What the run would keep if OmegaStar stopped now.
+        let kept = || office.kept_cards(&run.id).unwrap();
 
         let spaced = edit(json!({ "name": "forums.md", "old": "# Forums\n", "new": "# Forums\n\n" }));
         assert_eq!(spaced, json!({ "changed": true, "reference": "forums.md", "told": [] }), "a blank line is no news");
@@ -3523,6 +3524,7 @@ mod tests {
         assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(was.as_str()), Some(spaced_was.as_str())), (Some(spaced_was.as_str()), Some(first.as_str()))]);
         let cards = reference_cards(&office);
         assert_eq!(cards.len(), 1);
+        assert_eq!(kept(), (cards.clone(), vec![cards[0].message.clone()]));
         let today = now().with_timezone(&office.settings().unwrap().zone()).format("%Y-%m-%d").to_string();
         assert_eq!((cards[0].message.as_str(), cards[0].key.clone(), &cards[0].ask), ("Ada changed the shared reference forums.md", Some(format!("reference:forums.md:{today}")), &CardAsk::News));
         assert_eq!(cards[0].why.as_deref(), Some("Ada keeps it, so the change stands. These are Ada's changes to it today."));
@@ -3538,6 +3540,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), second);
         let cards = reference_cards(&office);
         assert_eq!(cards.len(), 1, "one card per reference per day");
+        assert_eq!(kept(), (cards.clone(), vec![cards[0].message.clone()]));
         let rows: Vec<(&str, &str)> = cards[0].brief.iter().map(|r| (r.label.as_str(), r.text.as_str())).collect();
         let both = format!("{added}\n- Zoë answers the café threads (Ada, {day})");
         assert_eq!(rows, [
@@ -4716,6 +4719,113 @@ mod tests {
         let office = open_office(&dir).await;
         let saved = office.run(&run.id).unwrap();
         assert_eq!((saved.state, saved.restarted, saved.summary), (RunState::Queued, true, None), "the restart stopped the timer, so the last letter is still to send");
+    }
+
+    #[tokio::test]
+    async fn a_run_omegastar_stops_under_keeps_each_card_as_it_stood() {
+        let dir = temp_path("restart-cards");
+        let ada = fixtures::employee();
+        let mut office = claiming_office(&dir, &[&ada]).await;
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+        let claim = |office: &Office| {
+            lock(&office.0.usage).held_until = None;
+            *lock(&office.0.account) = Some((now(), None));
+            assert_eq!(office.claim_runnable().unwrap().0.len(), 1);
+            fs::create_dir_all(office.run_dir(&run.id)).unwrap();
+        };
+        let asked = |office: &Office| {
+            let r = office.run(&run.id).unwrap();
+            assert_eq!((r.state, r.restarted), (RunState::Queued, true));
+            (r.cards, r.needs_you)
+        };
+        claim(&office);
+        let ask = |args: Value| office.notify_tool(&run.id, &ada, &args).unwrap();
+        let list = |id: &str, text: &str| json!({ "message": "Merge these?", "key": "merges", "itemVerb": "Merge", "items": [{ "id": id, "text": text }] });
+        ask(json!({ "message": "Fix the tax bug?", "key": "tax", "choices": [{ "label": "Fix it", "recommended": true }] }));
+        ask(list("pr:1", "New prices."));
+        ask(list("pr:2", "Café photos."));
+        ask(json!({ "message": "Which venue?", "key": "venue", "question": true }));
+        office.close_ask_tool(&ada, "venue", "Booked already.").unwrap();
+        let live = {
+            let active = lock(&office.0.active);
+            (active[&run.id].cards.clone(), active[&run.id].needs_you.clone())
+        };
+        assert_eq!(live.0.iter().map(|c| (c.message.as_str(), c.is_open())).collect::<Vec<_>>(), [("Fix the tax bug?", true), ("Merge these?", true), ("Which venue?", false)]);
+        assert!(matches!(&live.0[1].ask, CardAsk::Items { items, .. } if items.len() == 2), "both items: {:?}", live.0[1].ask);
+
+        office.shutdown();
+        office = open_office(&dir).await;
+        assert_eq!(asked(&office), live, "what it asked before OmegaStar stopped");
+
+        // A card settled while the run waits its turn stays settled when OmegaStar stops under its next attempt.
+        office.close_ask_tool(&ada, "tax", "Fixed by hand.").unwrap();
+        let settled = asked(&office);
+        assert!(!settled.0[0].is_open());
+        claim(&office);
+        office.shutdown();
+        office = open_office(&dir).await;
+        assert_eq!(asked(&office), settled);
+
+        // What the next attempt asks joins what the earlier ones did.
+        claim(&office);
+        office.notify_tool(&run.id, &ada, &json!({ "message": "Which colour?", "key": "colour", "question": true })).unwrap();
+        office.shutdown();
+        let (cards, needs_you) = asked(&open_office(&dir).await);
+        assert_eq!(cards[..settled.0.len()], settled.0);
+        assert_eq!(needs_you, [settled.1, vec!["Which colour?".into()]].concat());
+    }
+
+    #[tokio::test]
+    async fn a_run_settled_as_omegastar_opens_keeps_its_cards() {
+        let helper = helpers_line(json!([{ "task_id": "b1", "task_type": "local_agent", "description": "Read the quotes" }]));
+        // Its transcript, whether OmegaStar has now crashed under it too often to start it again, and how it ends.
+        for (name, transcript, given_up, state, loose_ends) in [
+            ("ended", vec![result_line("Asked.")], false, RunState::Succeeded, false),
+            ("cut-off", vec![helper, result_line("Asked.")], true, RunState::Succeeded, true),
+            ("lost", vec![], true, RunState::Lost, false),
+        ] {
+            let dir = temp_path(name);
+            let ada = fixtures::employee();
+            let office = claiming_office(&dir, &[&ada]).await;
+            let mut run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+            run.crashes = if given_up { crate::office::CRASH_RETRIES } else { 0 };
+            office.db().save_run(&run).unwrap();
+            assert_eq!(office.claim_runnable().unwrap().0.len(), 1);
+            fs::create_dir_all(office.run_dir(&run.id)).unwrap();
+            office.notify_tool(&run.id, &ada, &json!({ "message": "Which venue?", "key": "venue", "question": true })).unwrap();
+            fs::write(office.transcript_path(&run.id), transcript.join("\n")).unwrap();
+            office.shutdown();
+            if given_up {
+                fs::write(dir.join(crate::office::RUNNING_MARKER), "{}").unwrap();
+            }
+            let ran = open_office(&dir).await.run(&run.id).unwrap();
+            assert_eq!(ran.state, state, "{name}");
+            assert!(ran.cards[0].is_open(), "{name}");
+            let asked: Vec<_> = ran.cards.iter().map(|c| c.message.clone()).collect();
+            assert_eq!((asked[0].as_str(), asked.len()), ("Which venue?", 1 + usize::from(loose_ends)), "{name}");
+            assert_eq!(ran.needs_you, asked, "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_card_raised_again_by_the_next_attempt_takes_the_place_of_its_first_words() {
+        let dir = temp_path("raised-again");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        let mut run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+        let args = |message: &str| json!({ "message": message, "key": "totals", "choices": [{ "label": "Recheck", "recommended": true }] });
+        run.cards = vec![cards::card(&args("Check the totals?")).unwrap()];
+        run.needs_you = vec!["Check the totals?".into()];
+        office.db().save_run(&run).unwrap();
+        fake_claude(&office, &dir, "");
+        let (started, _) = office.claim_runnable().unwrap();
+        office.notify_tool(&run.id, &ada, &args("Recheck the totals?")).unwrap();
+        office.clone().execute(started[0].clone()).await;
+        let ran = office.run(&run.id).unwrap();
+        assert_eq!(ran.state, RunState::Succeeded);
+        assert_eq!(ran.cards.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(), ["Recheck the totals?"]);
+        assert_eq!(ran.needs_you, ["Recheck the totals?"], "its first words are not left as a flag");
     }
 
     #[tokio::test]

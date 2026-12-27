@@ -919,6 +919,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
                 let (mut cards, mut needs_you) = (std::mem::take(&mut a.cards), std::mem::take(&mut a.needs_you));
                 let done = put(&mut cards, &mut needs_you);
                 (a.cards, a.needs_you) = (cards, needs_you);
+                self.keep_cards(run_id, a);
                 return done.map(|_| first);
             }
         }
@@ -1006,10 +1007,14 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             })?;
             (runs, said)
         };
-        for (_, a) in lock(&self.0.active).iter_mut().filter(|(id, a)| a.employee_id == caller.id && keep != Some(id.as_str())) {
+        for (id, a) in lock(&self.0.active).iter_mut().filter(|(id, a)| a.employee_id == caller.id && keep != Some(id.as_str())) {
+            let before = closed;
             for c in a.cards.iter_mut().filter(|c| about(c)) {
                 close(c);
                 closed += 1;
+            }
+            if closed > before {
+                self.keep_cards(id, a);
             }
         }
         // A run left with nothing open hears the answers you gave its other cards, as a tap would have sent them.
@@ -2357,36 +2362,6 @@ mod tests {
         assert!(!plain["note"].as_str().unwrap().contains("both ways"));
         let bo = plain["proposal"]["id"].as_str().unwrap();
         assert_eq!(office.extend_proposal(bo, None).unwrap_err().message, "This proposal only offers a hire.");
-    }
-
-    #[tokio::test]
-    async fn a_card_read_back_after_a_restart_shows_its_file_only_if_notify_would_have() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let r = saved_run(&o.db, &ada, RunKind::Manual, "Draft the replies.", RunState::Running, 10, None);
-        let home = o.dir.join("employees").join(&ada.id);
-        fs::create_dir_all(home.join("workspace")).unwrap();
-        fs::write(home.join("workspace/reply.md"), "Hi").unwrap();
-        fs::write(o.dir.join("outside.md"), "Not theirs").unwrap();
-        let raw = |id: &str, input: Value| json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "mcp__omega__notify", "input": input }] } }).to_string();
-        let ask = |key: &str, file: &str| raw(key, json!({ "message": "Send it?", "key": key, "file": file, "choices": [{ "label": "Send", "recommended": true }] }));
-        let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 2, "duration_ms": 900, "result": "Drafted.", "permission_denials": [] });
-        fs::write(home.join("workspace/clip.mp4"), [0x00]).unwrap();
-        fs::write(o.dir.join("outside.mp4"), [0x00]).unwrap();
-        let compare = json!({ "message": "Which cut?", "key": "cut", "choices": [{ "label": "Use it", "recommended": true }],
-            "files": [{ "label": "Ours", "path": "workspace/clip.mp4" }, { "label": "Theirs", "path": "../../outside.mp4" }] });
-        let list = json!({ "message": "Post these?", "key": "clips", "items": [{ "id": "c1", "text": "Ours.", "file": "workspace/clip.mp4" }, { "id": "c2", "text": "Theirs.", "file": "../../outside.mp4" }] });
-        let transcript = [ask("ours", "workspace/reply.md"), ask("theirs", "../../outside.md"), raw("cut", compare), raw("clips", list), done.to_string()].join("\n");
-        fs::create_dir_all(o.dir.join("runs").join(&r.id)).unwrap();
-        fs::write(o.dir.join("runs").join(&r.id).join("transcript.jsonl"), transcript).unwrap();
-
-        let _office = open_office(&o.dir).await;
-        let cards = o.db.run(&r.id).unwrap().unwrap().run.cards;
-        let files: Vec<_> = cards.iter().map(|c| c.file.clone()).collect();
-        assert_eq!(files[..2], [Some(fs::canonicalize(home.join("workspace/reply.md")).unwrap().to_string_lossy().into_owned()), None]);
-        let clip = fs::canonicalize(home.join("workspace/clip.mp4")).unwrap().to_string_lossy().into_owned();
-        assert_eq!(cards[2].files, vec![LabelledFile { label: "Ours".into(), path: clip.clone() }], "only the files notify would have kept");
-        assert_eq!((cards[3].file_at("item/0"), cards[3].file_at("item/1")), (Some(clip.as_str()), None));
     }
 
     #[test]
