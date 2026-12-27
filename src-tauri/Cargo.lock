@@ -2898,6 +2898,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "iana-time-zone",
+ "icu_normalizer",
  "junction",
  "libc",
  "objc2",

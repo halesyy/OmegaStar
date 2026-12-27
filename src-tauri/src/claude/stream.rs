@@ -60,7 +60,7 @@ fn rule_holds(path: &Path) -> bool {
 fn windows_reads_as_another(name: &str) -> bool {
     let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).unwrap_or_default();
     let numbered = ["com", "lpt"].iter().any(|port| ending.strip_prefix(port).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9'])));
-    name.ends_with(|c: char| c == '.' || c.is_whitespace())
+    name.ends_with(|c: char| matches!(c, '.' | '\u{feff}') || c.is_whitespace())
         || name.as_bytes().windows(2).any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
         || numbered
         || ["con", "prn", "aux", "nul"].contains(&ending.as_str())
@@ -1101,6 +1101,7 @@ mod tests {
             ("Read", json!({ "file_path": "/garden/plan.md " })),
             ("Read", json!({ "file_path": "/garden/Rose Ltd./plan.md" })),
             ("Read", json!({ "file_path": "/garden/beds\u{a0}/plan.md" })),
+            ("Read", json!({ "file_path": "/garden/beds\u{feff}/plan.md" })),
             ("Edit", json!({ "file_path": "/garden/.../plan.md" })),
             ("Edit", json!({ "file_path": "/GARDEN~1/plan.md" })),
             ("Write", json!({ "file_path": "/garden/plan.con" })),
@@ -1129,6 +1130,7 @@ mod tests {
         assert_eq!(denials("Edit", json!({ "file_path": "/garden/plan.md" })), pairs(&[("Edit(//garden/plan.md)", "/garden/plan.md")]));
         assert_eq!(denials("NotebookEdit", json!({ "notebook_path": "/garden/beds.ipynb" })), pairs(&[("Edit(//garden/beds.ipynb)", "/garden/beds.ipynb")]));
         assert_eq!(denials("Read", json!({ "file_path": "/tmp/omega-no-such-file.md" })), pairs(&[("Read(//tmp/omega-no-such-file.md)", "/tmp/omega-no-such-file.md")]));
+        assert_eq!(denials("Read", json!({ "file_path": "/garden/rose\u{301}.md" })), pairs(&[("Read(//garden/ros\u{e9}.md)", "/garden/rose\u{301}.md")]));
     }
 
     #[cfg(windows)]

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::remote::store as pairing;
+use icu_normalizer::ComposingNormalizerBorrowed;
 use serde_json::Map;
 use std::path::{Component, Prefix};
 
@@ -60,7 +61,8 @@ const AUTO_MODE_ALLOW: &str = "OmegaStar Role Work: in an OmegaStar run (see Env
     approves an excluded step.";
 
 /// `path`, which is absolute, as a permission rule spells it: `//`, then the path from the root with a Windows drive as
-/// its small letter (`C:\Users` is `//c/Users`), and gitignore's pattern characters escaped so each means itself.
+/// its small letter (`C:\Users` is `//c/Users`), and gitignore's pattern characters escaped so each means itself. An
+/// accent is joined to its letter (NFC): a Mac often stores the two apart, and Claude Code joins them before it compares.
 pub(super) fn rule_path(path: &Path) -> String {
     let mut out = String::from("/");
     for part in path.components() {
@@ -69,7 +71,7 @@ pub(super) fn rule_path(path: &Path) -> String {
                 Prefix::Disk(d) | Prefix::VerbatimDisk(d) => char::from(d).to_ascii_lowercase().to_string(),
                 _ => continue,
             },
-            Component::Normal(name) => name.to_string_lossy().into_owned(),
+            Component::Normal(name) => ComposingNormalizerBorrowed::new_nfc().normalize(&name.to_string_lossy()).into_owned(),
             _ => continue,
         };
         out.push('/');
@@ -172,6 +174,7 @@ mod tests {
     #[test]
     fn a_rule_path_matches_only_the_file_it_names() {
         assert_eq!(rule_path(Path::new("/srv/office [old]/a*b?/remote.json")), r"//srv/office \[old\]/a\*b\?/remote.json");
+        assert_eq!(rule_path(Path::new("/srv/cafe\u{301}/remote.json")), "//srv/caf\u{e9}/remote.json");
         #[cfg(unix)]
         assert_eq!(rule_path(Path::new(r"/srv/back\slash/remote.json")), r"//srv/back\\slash/remote.json");
         #[cfg(windows)]
