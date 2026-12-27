@@ -31,7 +31,7 @@ mod work_lines;
 pub use handoffs::Handoff;
 pub use phone::Work as EmployeeWork;
 pub use visuals::{image_data_url, image_mime, report_path, PAGE_CSP};
-use visuals::read_file;
+use visuals::{on_a_share, read_file};
 
 use crate::backup;
 use crate::catalog;

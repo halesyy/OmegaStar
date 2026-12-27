@@ -141,6 +141,13 @@ pub fn temp_path(tag: &str) -> TempFolder {
     TempFolder(std::env::temp_dir().join(format!("omegastar-{tag}-{}", uuid::Uuid::new_v4())))
 }
 
+/// `dir`, a full path on a drive, as this computer's own share of that drive names it.
+#[cfg(windows)]
+pub fn as_share(dir: &std::path::Path) -> String {
+    let (drive, rest) = dir.to_str().unwrap().split_once(r":\").unwrap();
+    format!(r"\\localhost\{drive}$\{rest}")
+}
+
 /// A new, empty folder for one test, named after `tag`.
 pub fn temp_dir(tag: &str) -> TempFolder {
     let dir = temp_path(tag);

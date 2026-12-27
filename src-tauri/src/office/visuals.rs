@@ -33,7 +33,7 @@ if (url && /^https?:/.test(url) && !url.startsWith(location.origin + \"/\") && !
 parent.postMessage({ omegaOpen: url }, \"*\"); } });";
 
 /// Whether `path` leads to another computer. On Windows, only looking at `\\host\share` signs in to that host as you.
-fn on_a_share(path: &Path) -> bool {
+pub fn on_a_share(path: &Path) -> bool {
     use std::path::{Component, Prefix};
     matches!(path.components().next(), Some(Component::Prefix(p)) if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
 }
@@ -226,8 +226,7 @@ mod tests {
         let dir = temp_path("share");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("shot.png"), b"png").unwrap();
-        let (drive, rest) = dir.to_str().unwrap().split_once(r":\").unwrap();
-        let share = format!(r"\\localhost\{drive}$\{rest}\shot.png");
+        let share = crate::fixtures::as_share(&dir.join("shot.png"));
         let slashes = share.replace('\\', "/");
         let encoded = share.replace('\\', "%5C");
         let paths = [share.clone(), slashes.clone(), format!("~/{share}"), format!("~/{slashes}"), format!("~/{encoded}"), format!("~/%5C%5C%3F%5CUNC{}", &encoded[3..])];

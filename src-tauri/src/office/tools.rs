@@ -1332,13 +1332,10 @@ fn open_target(employee_dir: &Path, workspaces: &[String], raw: &str) -> Result<
     if raw.is_empty() {
         return Err(AppError::invalid("Pass the full path of what to open, or an https link."));
     }
-    let path = fs::canonicalize(employee_dir.join(raw))
-        .map_err(|_| AppError::invalid(format!("Nothing is at '{raw}'. Pass a full path, or an https link.")))?;
     let company = employee_dir.parent().unwrap_or(employee_dir);
-    let mut roots = std::iter::once(company.to_path_buf()).chain(workspace_dirs(workspaces, employee_dir)).filter_map(|r| fs::canonicalize(r).ok());
-    if !roots.any(|r| path.starts_with(r)) {
-        return Err(AppError::invalid("You can open what is in your folder, one of your workspaces or the company page's folder, or an https link."));
-    }
+    let outside = "You can open what is in your folder, one of your workspaces or the company page's folder, or an https link.";
+    let path = found_in(company, employee_dir, workspaces, raw, outside)?
+        .ok_or_else(|| AppError::invalid(format!("Nothing is at '{raw}'. Pass a full path, or an https link.")))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -1354,15 +1351,27 @@ pub(super) fn card_image_path(employee_dir: &Path, workspaces: &[String], raw: &
 /// A file a card shows, as a full path: `raw` is full, or from the employee's folder as their runs see it. Links are
 /// followed first, so one cannot lead out of their folder and workspaces.
 fn in_folders(employee_dir: &Path, workspaces: &[String], raw: &str) -> Result<PathBuf> {
-    let path = fs::canonicalize(employee_dir.join(raw))
-        .ok()
+    found_in(employee_dir, employee_dir, workspaces, raw, "file must be in your folder or one of your workspaces.")?
         .filter(|p| p.is_file())
-        .ok_or_else(|| AppError::invalid(format!("No file at '{raw}'. Pass the path of the file you wrote, e.g. 'workspace/drafts/reply.md'.")))?;
-    let mut roots = std::iter::once(employee_dir.to_path_buf()).chain(workspace_dirs(workspaces, employee_dir)).filter_map(|r| fs::canonicalize(r).ok());
-    if !roots.any(|r| path.starts_with(r)) {
-        return Err(AppError::invalid("file must be in your folder or one of your workspaces."));
+        .ok_or_else(|| AppError::invalid(format!("No file at '{raw}'. Pass the path of the file you wrote, e.g. 'workspace/drafts/reply.md'.")))
+}
+
+/// What is at `raw` (full, or from `employee_dir`) with links followed, or None when nothing is. Refuses, saying
+/// `outside`, what is in neither `home` nor a workspace, and one on another computer before anything looks at it
+/// (`on_a_share`).
+fn found_in(home: &Path, employee_dir: &Path, workspaces: &[String], raw: &str, outside: &str) -> Result<Option<PathBuf>> {
+    let folders = std::iter::once(home.to_path_buf()).chain(workspace_dirs(workspaces, employee_dir));
+    let folders: Vec<PathBuf> = folders.flat_map(|f| [fs::canonicalize(&f).ok(), Some(f)]).flatten().collect();
+    let inside = |p: &Path| folders.iter().any(|f| p.starts_with(f));
+    let path = employee_dir.join(raw);
+    if on_a_share(&path) && !inside(&path) {
+        return Err(AppError::invalid(outside));
     }
-    Ok(path)
+    match fs::canonicalize(path) {
+        Ok(path) if inside(&path) => Ok(Some(path)),
+        Ok(_) => Err(AppError::invalid(outside)),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The avatar hue the hire sheet derives from a name (`hueFromName` in lib/format.ts).
@@ -1483,6 +1492,28 @@ mod tests {
             fs::write(home.join("secret.db"), "x").unwrap();
             std::os::unix::fs::symlink(home.join("secret.db"), home.join("trailer.mp4")).unwrap();
             assert!(at("trailer.mp4").unwrap_err().message.contains("leads to a kind of file a card cannot show"));
+        }
+    }
+
+    /// The share is this computer's own, so looking there would find that the file is missing.
+    #[cfg(windows)]
+    #[test]
+    fn a_path_on_another_computer_is_refused_unseen_unless_a_workspace_is_there() {
+        let o = office();
+        let home = o.dir.join("employees").join("e1");
+        let repo = o.dir.join("repo");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("notes.txt"), "Notes").unwrap();
+        let share = crate::fixtures::as_share(&repo);
+        let gone = format!(r"{share}\gone.md");
+        for raw in [gone.clone(), gone.replace('\\', "/"), format!(r"\\?\UNC{}", &gone[1..])] {
+            assert!(card_file_path(&home, &[], &raw).unwrap_err().message.contains("file must be in your folder"), "{raw}");
+            assert!(open_target(&home, &[], &raw).unwrap_err().message.contains("You can open what is in your folder"), "{raw}");
+        }
+        let there = [share.clone()];
+        for raw in [format!(r"{share}\notes.txt"), fs::canonicalize(&share).unwrap().join("notes.txt").to_string_lossy().into_owned()] {
+            assert!(card_file_path(&home, &there, &raw).is_ok() && open_target(&home, &there, &raw).is_ok(), "{raw}");
         }
     }
 
