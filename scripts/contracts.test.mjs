@@ -27,3 +27,8 @@ test("desktop commands and their arguments match the typed preview contract", ()
     assert.deepEqual(inputs.sort(), keys.sort(), name);
   }
 });
+
+test("the words that link to Settings are in what the office says when Ubuntu stops a run", () => {
+  const link = source("src/lib/claudeCode.ts").match(/UBUNTU_LINK = "(.+)"/)[1];
+  assert.ok(source("src-tauri/src/codex/ubuntu.rs").includes(`format!("Ubuntu stopped {first_name} from starting. ${link}, then retry.")`));
+});

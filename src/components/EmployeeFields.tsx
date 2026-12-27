@@ -1,7 +1,8 @@
 import { useState } from "react";
+import { call } from "../api/client";
 import type { Clearance, Company, Effort, EmployeeDraft, Harness, ModelOption, OrgSnapshot, PersonManager, PersonView } from "../api/types";
 import { CLAUDE_ALIASES, HARNESSES, HARNESS_NAME, harnessFor } from "../lib/harness";
-import { useModels, useOfficeHarness } from "../lib/hooks";
+import { useModels, useOfficeHarness, useQuery } from "../lib/hooks";
 import { aboveYou, employeeManagerOptions, personManagerOptions } from "../lib/org";
 import { Icon } from "./Icon";
 import { Switch } from "./ui";
@@ -68,15 +69,21 @@ export function PersonManagerSelect({ value, onChange, snap, selfId }: {
 export const supervisedOnCodex = (granted: boolean) =>
   `Never asks permission. Their commands can only change files in their own folder${granted ? ", the folders below" : ""} and temporary folders.`;
 
-/** How freely a new employee works. `harness`: what they will run on, which decides what Supervised means. */
+/** How freely a new employee works. `harness`: what they will run on, which decides what Supervised means, and on Codex
+ *  whether Ubuntu lets them work yet. */
 export function ClearancePicker({ value, harness, onChange }: { value: Clearance; harness: Harness; onChange: (v: Clearance) => void }) {
+  const codex = harness === "codex";
+  const setup = useQuery(() => (codex ? call("setup_status") : Promise.resolve(null)), [codex]).data;
   return (
     <div className="clearance" role="radiogroup" aria-label="Clearance">
       <button type="button" role="radio" aria-checked={value === "supervised"} className="clearance-opt" onClick={() => onChange("supervised")}>
         <span className="clearance-icon"><Icon name="shield" size={15} /></span>
         <span className="stack">
           <span className="clearance-title">Supervised <span className="pill pill-outline" style={{ height: 18, fontSize: 11 }}>Recommended</span></span>
-          <span className="clearance-desc">{harness === "codex" ? supervisedOnCodex(false) : "Manages routines and skills independently. You review blocked actions in the Inbox."}</span>
+          <span className="clearance-desc">{codex ? supervisedOnCodex(false) : "Manages routines and skills independently. You review blocked actions in the Inbox."}</span>
+          {value === "supervised" && setup?.codex.ubuntuAllows === false ? (
+            <span className="clearance-warn"><Icon name="alert" size={12} /> Ubuntu stops them from working until you allow them in Settings.</span>
+          ) : null}
         </span>
       </button>
       <button type="button" role="radio" aria-checked={value === "autonomous"} className="clearance-opt" onClick={() => onChange("autonomous")}>

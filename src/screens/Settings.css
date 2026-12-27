@@ -98,6 +98,9 @@
 .set-warn { color: var(--warn); }
 .set-control { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-2); min-width: 0; min-height: 32px; margin-top: -7px; }
 .set-control .input, .set-control .select { height: 32px; }
+/* A command too long to show whole, cut short so the words beside it keep their room. */
+.set-command { width: 340px; }
+.set-command .copycmd { width: 100%; }
 .set-input { width: 260px; }
 .set-select { width: auto; min-width: 112px; font-size: var(--t-sm); }
 .set-times { display: inline-flex; align-items: center; gap: var(--sp-2); }

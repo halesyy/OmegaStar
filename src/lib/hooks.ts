@@ -407,6 +407,16 @@ export function useDraft<T extends object>(base: T) {
 
 // ---------------------------------------------------------------- small utilities
 
+/** Calls `again` each time you come back to the window, while `active`: what it waits on is done in a terminal or a
+ *  browser. */
+export function useOnReturn(active: boolean, again: () => void) {
+  useEffect(() => {
+    if (!active) return;
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [active, again]);
+}
+
 export function useNow(intervalMs = 1000, enabled = true): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

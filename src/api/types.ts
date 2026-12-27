@@ -462,7 +462,11 @@ export type SetupStatus = {
   sandbox: boolean;
 };
 /** Codex as setup_status found it. */
-export type CodexStatus = { found: boolean; path: string | null; version: string | null; account: CodexAccount | null };
+export type CodexStatus = {
+  found: boolean; path: string | null; version: string | null; account: CodexAccount | null;
+  /** Whether Ubuntu lets Supervised employees work. null where there is nothing to allow, or Codex didn't say. */
+  ubuntuAllows: boolean | null;
+};
 /** provider: the custom model provider Codex's config routes through, which needs no ChatGPT sign-in; signedIn then
  *  says the provider is configured. */
 export type CodexAccount = { signedIn: boolean; email: string | null; plan: string | null; provider: string | null };

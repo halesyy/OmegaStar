@@ -1,6 +1,7 @@
 import { Fragment, useMemo, type ReactNode } from "react";
 import { call, errorMessage } from "../../api/client";
 import type { EmployeeView, Run } from "../../api/types";
+import { UBUNTU_LINK } from "../../lib/claudeCode";
 import { firstName, threadTitle, timeOrDay, dateLong } from "../../lib/format";
 import { useHeld, useOrg, useProposals, useQuery } from "../../lib/hooks";
 import { toast } from "../../lib/toasts";
@@ -43,6 +44,12 @@ export function WhoLine({ e, run, label, last = true, from }: { e: EmployeeView;
   );
 }
 
+/** Why a run failed. When Ubuntu stopped it, the words that say what to do open Codex in Settings. */
+export function WhyFailed({ text }: { text: string }) {
+  const [before, after] = text.split(UBUNTU_LINK);
+  return after === undefined ? text : <>{before}<a href="#/settings/codex">{UBUNTU_LINK}</a>{after}</>;
+}
+
 /**
  * One exchange in a conversation: what you sent (with any files), then the employee's reply as it streams in. A message
  * you sent while it worked splits the reply where it landed. Each part reads as a colleague talking: one line under
@@ -82,7 +89,7 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
       case "requested": return <RequestedRow key={it.key} personId={it.personId} reqKind={it.reqKind} message={it.message} people={snap?.people ?? []} />;
       case "proposed": return <ProposedRow key={it.key} name={it.name} title={it.title} proposal={proposals?.find((p) => p.id === it.proposalId)} />;
       case "visual": return <Visual key={it.key} runId={turn.run.id} id={it.id} title={it.title} from={firstName(e.name)} />;
-      case "result": return !it.ok && it.text && showResult(it.text) ? <ErrorNote key={it.key} text={it.text} /> : null;
+      case "result": return !it.ok && it.text && showResult(it.text) ? <ErrorNote key={it.key} text={<WhyFailed text={it.text} />} /> : null;
       default: return null;
     }
   };
@@ -126,7 +133,7 @@ export function Turn({ turn, e, footer, earlier = false, latestMine = false }: {
                       {turn.live.trim() ? <Markdown text={turn.live.replace(/\s+$/, "")} className="md-live" /> : null}
                       {showReport ? <Markdown text={report} /> : null}
                       {queued ? <Waiting run={turn.run} e={e} /> : null}
-                      {error ? <p className="msg-failed"><Icon name="alert" size={14} /><span>{error}</span></p> : null}
+                      {error ? <p className="msg-failed"><Icon name="alert" size={14} /><span><WhyFailed text={error} /></span></p> : null}
                       {footer}
                       <WhatIChanged run={turn.run} />
                     </>

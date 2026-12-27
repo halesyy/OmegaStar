@@ -2,7 +2,7 @@ import type { CodexLimits, CodexStatus } from "../../api/types";
 import { capitalize, resetsLabel } from "../../lib/format";
 import { codexProvider, describeLimit, limits } from "../../lib/usage";
 import { useNow, useUsage } from "../../lib/hooks";
-import { SHELL, codexSignInCommand } from "../../lib/claudeCode";
+import { ALLOW_UBUNTU, SHELL, UBUNTU_STOPS, codexSignInCommand } from "../../lib/claudeCode";
 import { CopyCommand } from "../../components/CopyCommand";
 import { Icon } from "../../components/Icon";
 import { InstallRow } from "./ClaudeCode";
@@ -11,16 +11,17 @@ import { Row, dots, type Change, type Saves } from "./rows";
 /** The Codex rows' save keys: their titles are the Claude Code group's too. */
 const INSTALL = "Codex installation";
 
-/** The Codex group's line: its version (or that it is missing), then whose account or which provider runs use. */
+/** The Codex group's line: its version (or that it is missing), whose account or which provider runs use, then whether
+ *  Ubuntu still has to allow it. */
 export function codexSummary(codex: CodexStatus): string {
   const a = codex.account;
   const account = !a ? null : a.provider ? `through ${a.provider}` : a.signedIn ? (a.email ? `signed in as ${a.email}` : "signed in") : "not signed in";
-  return dots(codex.found ? codex.version : "Not found", account);
+  return dots(codex.found ? codex.version : "Not found", account, codex.ubuntuAllows === false && "needs Ubuntu's permission");
 }
 
-/** Whether Codex needs you before employees can run on it: not installed, or not signed in. */
+/** Whether Codex needs you before employees can run on it: not installed, not signed in, or not allowed by Ubuntu. */
 export function codexNeedsYou(codex: CodexStatus): boolean {
-  return !codex.found || codex.account?.signedIn === false;
+  return !codex.found || codex.account?.signedIn === false || codex.ubuntuAllows === false;
 }
 
 function limitsSaid(codex: CodexLimits | null | undefined, now: Date): string {
@@ -32,7 +33,8 @@ function limitsSaid(codex: CodexLimits | null | undefined, now: Date): string {
   return dots(...windows, codex.note) || "Codex reported no limits.";
 }
 
-/** The Codex group's rows: Installation, Account (or the model provider its config routes through) and Usage limits. */
+/** The Codex group's rows: Installation, Account (or the model provider its config routes through), Ubuntu's
+ *  permission where it asks for one, and Usage limits. */
 export function CodexRows({ codex, path, change, saves, onStatus }: {
   /** What setup_status last found. */
   codex: CodexStatus;
@@ -65,6 +67,13 @@ export function CodexRows({ codex, path, change, saves, onStatus }: {
           desc={a.signedIn ? dots(a.email, a.plan && capitalize(a.plan)) : `Not signed in. Run this in ${SHELL}, then come back.`}
         >
           {a.signedIn ? <span className="pill pill-ok"><Icon name="check" size={11} /> Signed in</span> : <CopyCommand command={codexSignInCommand(codex.path)} />}
+        </Row>
+      )}
+      {codex.ubuntuAllows === null ? null : (
+        <Row title="Ubuntu permission" desc={codex.ubuntuAllows ? "Supervised employees can work on this computer." : UBUNTU_STOPS}>
+          {codex.ubuntuAllows
+            ? <span className="pill pill-ok"><Icon name="check" size={11} /> Allowed</span>
+            : <span className="set-command"><CopyCommand command={ALLOW_UBUNTU} /></span>}
         </Row>
       )}
       {codex.found ? <Row title="Usage limits" name="Codex usage limits" desc={limitsSaid(usage?.codex, now)} /> : null}

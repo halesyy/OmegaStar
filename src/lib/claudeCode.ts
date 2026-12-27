@@ -33,3 +33,18 @@ export const signInCommand = (path: string | null): string => withPath(path, "cl
 
 /** Sign in with the Codex the app found. */
 export const codexSignInCommand = (path: string | null): string => withPath(path, "codex", "login");
+
+/** Has Ubuntu allow the sandbox Codex puts Supervised employees in, with Ubuntu's own rule for it. It installs
+ *  bubblewrap because the rule doesn't cover the copy inside Codex, and looks for the rule first because newer Ubuntu
+ *  already has it. */
+export const ALLOW_UBUNTU =
+  "sudo apt update && sudo apt install -y bubblewrap apparmor-profiles"
+  + " && test -e /etc/apparmor.d/bwrap-userns-restrict"
+  + " || sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict"
+  + " && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict";
+
+/** What setup and Settings say above that command. */
+export const UBUNTU_STOPS = `Ubuntu stops Supervised employees from working until you allow them. Run this in ${SHELL} once, then come back.`;
+
+/** The words that link to Settings when Ubuntu stopped a run. Mirrors Rust `ubuntu::stopped`. */
+export const UBUNTU_LINK = "Give Ubuntu permission in Settings";

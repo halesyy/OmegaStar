@@ -18,7 +18,7 @@ import { Visual } from "../Visual";
 import { ErrorNote, Popover, Skeleton } from "../ui";
 import { ChatSurface, type ChatSurfaceHandle } from "./ChatSurface";
 import { ReaderPane } from "./ReaderPane";
-import { Turn, Waiting, WhoLine } from "./ChatTurn";
+import { Turn, Waiting, WhoLine, WhyFailed } from "./ChatTurn";
 import { WhatIChanged } from "./WhatIChanged";
 import { WorkLine } from "./WorkLine";
 import type { LiveRun } from "../../lib/runs";
@@ -243,7 +243,7 @@ function ReportTurn({ turn, e, blocked, retry, streak = false, earlier = false }
             : root.state === "queued" ? <><p className="task-ask">{root.prompt}</p><Waiting run={root} e={e} /></>
             : root.state === "running" ? <p className="task-ask">{root.prompt}</p>
             : failed ? null : <p className="muted">No report.</p>}
-          {failed && !streak ? <p className="msg-failed"><Icon name="alert" size={14} /><span>{root.error ?? "This run didn't finish."}</span></p> : null}
+          {failed && !streak ? <p className="msg-failed"><Icon name="alert" size={14} /><span><WhyFailed text={root.error ?? "This run didn't finish."} /></span></p> : null}
           <Flags run={root} />
           <RunCards run={root} e={e} />
           {retry ? <div className="thread-retry"><RetryButton run={root} name={firstName(e.name)} /></div> : null}

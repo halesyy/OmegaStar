@@ -112,9 +112,9 @@ export function setupStatus(company: Company | null, claude: Found = "ready", co
 
 /** Codex as `as` says; ready, it is signed in with a ChatGPT account. */
 export function codexStatus(as: Found): CodexStatus {
-  if (as === "missing") return { found: false, path: null, version: null, account: null };
+  if (as === "missing") return { found: false, path: null, version: null, account: null, ubuntuAllows: null };
   return {
-    found: true, path: `${HOME}/.local/bin/codex`, version: "0.177.0",
+    found: true, path: `${HOME}/.local/bin/codex`, version: "0.177.0", ubuntuAllows: null,
     account: as === "ready" ? { signedIn: true, email: "maren@fernbrook.app", plan: "pro", provider: null }
       : as === "signed-out" ? { signedIn: false, email: null, plan: null, provider: null } : null,
   };
@@ -166,6 +166,17 @@ export function firstRunOffice(claude?: Found, codex?: Found): World {
   w.company = null;
   w.setup = setupStatus(null, claude, codex);
   w.companyPage = "";
+  return w;
+}
+
+/** `w` on an Ubuntu computer that lets Supervised employees work on Codex, or doesn't yet. */
+export function onUbuntu(w: World, ubuntuAllows: boolean): World {
+  const home = (path: string | null) => path && path.replace(HOME, "/home/maren");
+  w.setup.claude.path = home(w.setup.claude.path);
+  w.setup.codex = { ...w.setup.codex, path: home(w.setup.codex.path), ubuntuAllows };
+  w.settings.dataDir = "/home/maren/.local/share/OmegaStar";
+  w.settings.backup.dir = "/home/maren/Backups/OmegaStar";
+  w.backup.lastFile = home(w.backup.lastFile);
   return w;
 }
 
@@ -1088,6 +1099,18 @@ function addOpen(w: World, r: Run, events: RunEvent[] = [init(9), ...(r.summary 
   w.events[r.id] = events;
   w.open.unshift(r.id);
   w.inbox.unshift(r.id);
+}
+
+/** The busy office run on Codex on Ubuntu, with the run Ubuntu stopped before it let Supervised employees work. */
+export function ubuntuOffice(ubuntuAllows: boolean): World {
+  const w = onUbuntu(fullOffice(), ubuntuAllows);
+  w.settings.harness = "codex";
+  addOpen(w, mk("checkout-1", "rafi", { type: "task", label: "Checkout tests on the payments branch", from: null, context: "" },
+    "Run the checkout tests on the payments branch and tell me what fails.", {
+    state: "failed", end: ago(3), mins: 1, title: "Checkout tests on the payments branch",
+    error: "Ubuntu stopped Rafi from starting. Give Ubuntu permission in Settings, then retry.",
+  }));
+  return w;
 }
 
 /** The busy office after everything has finished and nothing needs a look: nobody working, waiting or failing. */

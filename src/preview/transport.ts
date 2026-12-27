@@ -18,8 +18,8 @@ import { toast } from "../lib/toasts";
 import { workTitle } from "../lib/workTitle";
 import {
   ahead, cannedAnswer, codexStatus, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice,
-  liveMoreOffice, mk, NOW, onDay, own, ownsChangeOffice, ownsSection, quietOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool,
-  type World,
+  liveMoreOffice, mk, NOW, onDay, onUbuntu, own, ownsChangeOffice, ownsSection, quietOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool,
+  ubuntuOffice, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
 import pairQr from "./pair-qr.svg";
@@ -37,6 +37,7 @@ const STATES = [
   "live-more", "thread-error", "notes-gone", "live-arrives", "live-ends", "phone-paired", "phone-error", "claude-missing", "star-ask", "phone-ask",
   "review-cards", "team-week", "team-week-two", "team-week-shared", "team-week-news", "team-week-long", "team-week-answered", "team-week-first",
   "owns-change", "claude-office", "codex-office", "codex-provider", "codex-missing",
+  "first-run-ubuntu", "empty-ubuntu", "ubuntu-blocked", "ubuntu-allowed",
 ] as const;
 type State = (typeof STATES)[number];
 
@@ -64,11 +65,11 @@ const DEFAULT_PROMPT = "Work toward your objective. Start from your role skill, 
 function worldFor(state: State): World {
   switch (state) {
     case "empty": return emptyOffice();
-    case "empty-codex": {
+    case "empty-codex": case "empty-ubuntu": {
       const w = emptyOffice();
       w.settings.harness = "codex";
       w.setup = setupStatus(w.company, "missing");
-      return w;
+      return state === "empty-ubuntu" ? onUbuntu(w, false) : w;
     }
     case "first-run": case "first-run-opening": case "first-run-error": return firstRunOffice();
     case "first-run-signed-out": return firstRunOffice("signed-out", "missing");
@@ -77,6 +78,9 @@ function worldFor(state: State): World {
     case "first-run-codex-signed-out": return firstRunOffice("missing", "signed-out");
     case "first-run-codex-no-answer": return firstRunOffice("missing", "no-answer");
     case "first-run-neither": case "first-run-recheck": return firstRunOffice("missing", "missing");
+    case "first-run-ubuntu": return onUbuntu(firstRunOffice("missing"), false);
+    case "ubuntu-blocked": return ubuntuOffice(false);
+    case "ubuntu-allowed": return ubuntuOffice(true);
     case "quiet": return quietOffice();
     case "large-org": return largeOffice();
     case "inbox-more": return inboxMoreOffice();
@@ -634,6 +638,8 @@ export function previewTransport(): Transport {
       // first-run-recheck: the checks while the page opens find no Claude Code; any check from half a second on (a
       // re-check you ask for) finds it, signed in. Timed, not counted: React's dev mode runs the first check twice.
       if (state === "first-run-recheck" && performance.now() - loadedAt > 500) w.setup = { ...firstRunOffice("ready", "missing").setup, background: w.setup.background };
+      // first-run-ubuntu: the same, for a check after you ran the command.
+      if (state === "first-run-ubuntu" && performance.now() - loadedAt > 500) onUbuntu(w, true);
       return { ...w.setup, company: w.company };
     },
     complete_setup: ({ companyName, ceoName, title, harness }) => {

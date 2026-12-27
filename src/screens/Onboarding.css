@@ -108,6 +108,9 @@
 .ob-line { font-size: var(--t-sm); color: var(--muted); line-height: 1.5; }
 /* The command's well and Check again share one height: the button stretches to the well beside it. */
 .ob-act { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+/* A long command is cut short, so Check again stays beside it. */
+.ob-act-line { flex-wrap: nowrap; }
+.ob-act-line .copycmd { min-width: 0; }
 .ob-check { height: auto; min-height: 32px; }
 /* Copy and Copied share one footprint, so the well never changes width and never shoves Check again; the label sits in
    its middle, with even insets at rest. */
