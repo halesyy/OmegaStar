@@ -861,7 +861,8 @@ fn ceo_of(db: &Store) -> Result<String> {
 
 /// The canonical, long form of a directory. Claude Code resolves the paths it is given, so an 8.3
 /// short name (common in Windows %TEMP%) in the working directory makes its own files look foreign.
-fn long_path(p: &Path) -> PathBuf {
+/// Codex runs no command at all when a folder it may write in is reached through a link.
+pub(crate) fn long_path(p: &Path) -> PathBuf {
     let Ok(c) = fs::canonicalize(p) else { return p.to_path_buf() };
     let s = c.to_string_lossy();
     match s.strip_prefix(r"\\?\") {

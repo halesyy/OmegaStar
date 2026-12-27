@@ -1,10 +1,10 @@
 //! Translate app-server notifications directly to OmegaStar events.
 use crate::harness::{Frame, Limit};
 use super::children::{Children, Usage};
+use super::PROFILE;
 use crate::claude::{clip, one_line};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 /// Codex's reasoning efforts, lowest first. OmegaStar's efforts carry the same names.
 const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -516,8 +516,8 @@ impl Translator {
 pub struct ThreadSettings<'a> {
     pub cwd: &'a str,
     pub model: Option<&'a str>,
-    pub sandbox: &'a str,
-    pub writable_roots: &'a [PathBuf],
+    /// The permission profile that holds the run. `None`: full access.
+    pub permissions: Option<&'a Value>,
     pub instructions: &'a str,
     pub mcp_url: &'a str,
     pub computer_use: Option<&'a Value>,
@@ -535,12 +535,15 @@ pub fn thread_params(s: &ThreadSettings, thread: Option<&str>) -> Value {
         servers["cua_repl"] = cu.clone();
     }
     let mut config = json!({ "mcp_servers": servers });
-    if s.sandbox == "workspace-write" {
-        config["sandbox_workspace_write"] = json!({ "writable_roots": s.writable_roots, "network_access": true });
+    if let Some(profile) = s.permissions {
+        config["default_permissions"] = json!(PROFILE);
+        config["permissions"] = json!({ PROFILE: profile });
     }
-    let mut p = json!({
-        "cwd": s.cwd, "approvalPolicy": "never", "sandbox": s.sandbox, "developerInstructions": s.instructions, "config": config,
-    });
+    let mut p = json!({ "cwd": s.cwd, "approvalPolicy": "never", "developerInstructions": s.instructions, "config": config });
+    // Codex drops the profile without a word when a sandbox mode comes with it, so only a full-access run names one.
+    if s.permissions.is_none() {
+        p["sandbox"] = json!("danger-full-access");
+    }
     if let Some(m) = s.model {
         p["model"] = json!(m);
     }
@@ -548,6 +551,12 @@ pub fn thread_params(s: &ThreadSettings, thread: Option<&str>) -> Value {
         p["threadId"] = json!(t);
     }
     p
+}
+
+/// Whether Codex holds the thread it answered with to the run's permission profile, if the run has one. A Codex from
+/// before profiles answers as if all were well and names none. Pure.
+pub fn holds(s: &ThreadSettings, answer: &Value) -> bool {
+    s.permissions.is_none() || answer["activePermissionProfile"]["id"] == PROFILE
 }
 
 /// `turn/start`'s params for one message. Pure.

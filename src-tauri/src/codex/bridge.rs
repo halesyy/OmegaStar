@@ -324,6 +324,9 @@ fn resumable(r: &Value, id: &str, cwd: &Path, expected: &str) -> bool {
         .any(|text| text.starts_with("<omega-star>") && text.lines().take_while(|l| *l != "</omega-star>").any(|l| l == marker))
 }
 
+/// Why a Supervised run doesn't start on a Codex that ignores its permission profile.
+const NOT_HELD: &str = "this version of Codex can't keep a Supervised employee to its folders. Update Codex, then try again";
+
 async fn open_thread(
     server: &mut Server,
     c: &BridgeConfig,
@@ -333,12 +336,15 @@ async fn open_thread(
     let model = |r: &Value| r["model"].as_str().map(String::from);
     if let (Some(expected), Some(thread)) = (&c.expected_run, thread_of(&c.threads, &c.session)) {
         match server.call("thread/resume", thread_params(settings, Some(&thread)), tr).await {
-            Ok(r) if resumable(&r, &thread, &c.cwd, expected) => return Ok((thread, model(&r), true)),
-            Ok(_) => eprintln!("codex bridge: incomplete or mismatched history, rebuilding from office records"),
+            Ok(r) if holds(settings, &r) && resumable(&r, &thread, &c.cwd, expected) => return Ok((thread, model(&r), true)),
+            Ok(_) => eprintln!("codex bridge: incomplete, mismatched or unheld history, rebuilding from office records"),
             Err(e) => eprintln!("codex bridge: could not resume ({e}), rebuilding from office records"),
         }
     }
     let r = server.call("thread/start", thread_params(settings, None), tr).await?;
+    if !holds(settings, &r) {
+        return Err(NOT_HELD.into());
+    }
     let id = r["thread"]["id"].as_str().filter(|id| !id.is_empty()).ok_or("Codex started no thread")?;
     Ok((id.into(), model(&r), false))
 }
@@ -389,8 +395,7 @@ async fn run(c: BridgeConfig) -> i32 {
         let settings = ThreadSettings {
             cwd: &cwd,
             model: c.model.as_deref(),
-            sandbox: &c.sandbox,
-            writable_roots: &c.writable_roots,
+            permissions: c.permissions.as_ref(),
             instructions: &text,
             mcp_url: &c.mcp_url,
             computer_use: c.computer_use.as_ref(),
