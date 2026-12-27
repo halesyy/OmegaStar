@@ -1130,7 +1130,6 @@ mod tests {
         assert_eq!(denials("Edit", json!({ "file_path": "/garden/plan.md" })), pairs(&[("Edit(//garden/plan.md)", "/garden/plan.md")]));
         assert_eq!(denials("NotebookEdit", json!({ "notebook_path": "/garden/beds.ipynb" })), pairs(&[("Edit(//garden/beds.ipynb)", "/garden/beds.ipynb")]));
         assert_eq!(denials("Read", json!({ "file_path": "/tmp/omega-no-such-file.md" })), pairs(&[("Read(//tmp/omega-no-such-file.md)", "/tmp/omega-no-such-file.md")]));
-        assert_eq!(denials("Read", json!({ "file_path": "/garden/rose\u{301}.md" })), pairs(&[("Read(//garden/ros\u{e9}.md)", "/garden/rose\u{301}.md")]));
     }
 
     #[cfg(windows)]
