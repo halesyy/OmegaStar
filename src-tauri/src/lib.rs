@@ -165,7 +165,6 @@ impl EventSink for TauriSink {
         }
         self.notices().set(s.notifications.clone());
         self.remote.changed(remote::What::Team);
-        quick_ask::apply(&self.app, s.quick_ask);
     }
 }
 
@@ -450,9 +449,6 @@ pub fn run() {
                     return Ok(());
                 }
             };
-            // Before `settings_changed`, which may make the quick ask window: on Windows that lets the main window's
-            // page start calling commands.
-            app.manage(office.clone());
             match office.settings() {
                 Ok(s) => sink.settings_changed(&s),
                 Err(e) => log!("could not read the notification settings: {e}"),
@@ -483,7 +479,12 @@ pub fn run() {
                 #[cfg(target_os = "macos")]
                 keep_alive_after_crash(app.handle());
             }
-            build_tray(app, office, &sink)?;
+            build_tray(app, office.clone(), &sink)?;
+            app.manage(office.clone());
+            // After `manage`: on Windows, making a window lets the main window's page start calling commands.
+            if let Err(e) = office.settings().and_then(|s| quick_ask::apply(app.handle(), s.quick_ask)) {
+                log!("could not turn quick ask on: {e}");
+            }
             if !background {
                 show_main(app.handle());
             }

@@ -4,6 +4,7 @@ use crate::backup;
 use crate::cards;
 use crate::model::*;
 use crate::office::{self, EmployeeWork, Office};
+use crate::quick_ask;
 use crate::remote::{self, Remote};
 use crate::update;
 use crate::vibe_typer;
@@ -494,7 +495,11 @@ pub async fn settings(office: O<'_>) -> Result<AppSettings> {
 }
 
 #[tauri::command]
-pub async fn save_settings(office: O<'_>, settings: AppSettings, keep_paused: Option<bool>) -> Result<AppSettings> {
+pub async fn save_settings(app: AppHandle, office: O<'_>, settings: AppSettings, keep_paused: Option<bool>) -> Result<AppSettings> {
+    // Only when it changes, so a shortcut another app holds never stops another setting from saving.
+    if settings.quick_ask != office.settings()?.quick_ask {
+        quick_ask::apply(&app, settings.quick_ask)?;
+    }
     office.save_settings_edit(settings, keep_paused.unwrap_or(false))
 }
 

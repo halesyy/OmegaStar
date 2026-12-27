@@ -2,6 +2,7 @@
 // sends it to them as a new conversation, and Esc closes the box with what you typed kept for next time.
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { call, errorMessage } from "../api/client";
 import type { Employee } from "../api/types";
 import { Avatar } from "../components/ui";
@@ -43,7 +44,8 @@ export function QuickAsk() {
   };
   const pick = (who: Employee) => {
     const start = text.lastIndexOf("@", caret - 1);
-    edit(text.slice(0, start) + text.slice(caret), start);
+    flushSync(() => edit(text.slice(0, start) + text.slice(caret), start));
+    field.current?.setSelectionRange(start, start);
     setTo(who);
   };
   const send = async () => {
@@ -71,11 +73,11 @@ export function QuickAsk() {
     e.preventDefault();
   };
 
-  // No autocorrect: on a Mac its bubble holds the whole app until the next key, so a box closed under it froze OmegaStar.
+  // No spell checking: on a Mac its bubble holds the whole app until the next key, so a box closed under it froze OmegaStar.
   return (
     <div className="qa">
       <textarea
-        ref={field} autoFocus autoCorrect="off" value={text} placeholder="What do you need?" aria-label="Quick ask"
+        ref={field} autoFocus spellCheck={false} value={text} placeholder="What do you need?" aria-label="Quick ask"
         role="combobox" aria-expanded={listed.length > 0} aria-controls="qa-people" aria-activedescendant={listed.length ? `qa-${sel}` : undefined}
         onChange={(e) => edit(e.target.value, e.target.selectionStart)} onKeyDown={onKeyDown}
       />

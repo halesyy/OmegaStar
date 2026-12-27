@@ -2,7 +2,7 @@
 //! own page in a second window (`?window=quick-ask`). Settings > General turns it on. Mac and Windows only: on Linux,
 //! Wayland never passes the shortcut on, and X11 leaves the keyboard with the app underneath.
 
-use crate::log::log;
+use crate::error::{AppError, Result};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{Error, GlobalShortcutExt, ShortcutState};
 
@@ -12,28 +12,32 @@ const SHORTCUT: &str = if cfg!(target_os = "macos") { "Cmd+Shift+I" } else { "Al
 /// The box's window.
 pub const WINDOW: &str = "quick-ask";
 
-/// Matches the shortcut and the box to the setting. A shortcut another app already holds is logged, and tried again
-/// at the next saved setting or launch.
-pub fn apply(app: &AppHandle, on: bool) {
+/// Matches the shortcut and the box to the setting, or says why it can't.
+pub fn apply(app: &AppHandle, on: bool) -> Result<()> {
     if cfg!(target_os = "linux") || on == app.global_shortcut().is_registered(SHORTCUT) {
-        return;
+        return Ok(());
     }
-    if let Err(e) = if on { turn_on(app) } else { app.global_shortcut().unregister(SHORTCUT) } {
-        log!("could not turn quick ask {}: {e}", if on { "on" } else { "off" });
-    }
+    let done = if on { turn_on(app) } else { app.global_shortcut().unregister(SHORTCUT) };
+    done.map_err(|e| match e {
+        Error::GlobalHotkey(_) if on => AppError::conflict(format!("another app already uses {SHORTCUT}")),
+        e => AppError::internal(format!("quick ask: {e}")),
+    })
 }
 
 /// The box is made here, hidden, and not at the first press: on Windows, making a window inside an event handler can
 /// hang the app. It then stays until the app quits: closing a window that was turned into a panel crashes a Mac app.
-fn turn_on(app: &AppHandle) -> Result<(), Error> {
+fn turn_on(app: &AppHandle) -> std::result::Result<(), Error> {
+    if app.get_webview_window(WINDOW).is_none() {
+        make_box(app)?;
+    }
     app.global_shortcut().on_shortcut(SHORTCUT, |app, _, event| {
         if event.state() == ShortcutState::Pressed {
             toggle(app);
         }
-    })?;
-    if app.get_webview_window(WINDOW).is_some() {
-        return Ok(());
-    }
+    })
+}
+
+fn make_box(app: &AppHandle) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html?window=quick-ask".into()))
         .title("Quick ask")
         .inner_size(560.0, 260.0)
