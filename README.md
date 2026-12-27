@@ -18,9 +18,9 @@
 
 ## See it work
 
-Eight decisions, answered in the Inbox in 48 seconds, with sound. The office is made up, and the spoken answers are typed with Vibe Typer, a separate app.
+A florist hires Juno, an AI sales employee, and teaches it how to quote. The next morning Juno drafts a $720 wedding quote, asks before sending it, and gets the OK from the florist's phone. 71 seconds, with music. The shop is made up, and the app screens are animated, not recorded.
 
-https://github.com/user-attachments/assets/5472d0ea-ca56-450e-84a0-e0706cde5459
+https://github.com/user-attachments/assets/bccb2b97-d2fd-49b0-bd33-dd7582ddc4a6
 
 ## How it works
 
