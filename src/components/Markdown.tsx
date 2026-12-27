@@ -79,11 +79,12 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 function renderMarkdown(src: string, breaks: boolean): string {
   const html = md.parse(src, { breaks }) as string;
   // Written text never builds a player: a card's own files are the only media the app plays (`CardMedia`). Nor does it
-  // bring classes, inline styles, style sheets, dialogs or pop-ups, which could hide or cover what is around it.
+  // bring classes, inline styles, style sheets, dialogs or pop-ups, which could hide or cover what is around it, or a
+  // form, whose fields stand in for the form's own functions: one named "hasAttribute" would break the check above.
   const doc = DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true },
-    FORBID_TAGS: ["video", "audio", "style", "dialog"],
-    FORBID_ATTR: ["style", "class", "popover"],
+    FORBID_TAGS: ["video", "audio", "style", "dialog", "form"],
+    FORBID_ATTR: ["style", "class", "popover", "role"],
     RETURN_DOM_FRAGMENT: true,
   });
   if (!doc) return "";

@@ -1364,7 +1364,9 @@ fn found_in(home: &Path, employee_dir: &Path, workspaces: &[String], raw: &str, 
     let folders: Vec<PathBuf> = folders.flat_map(|f| [fs::canonicalize(&f).ok(), Some(f)]).flatten().collect();
     let inside = |p: &Path| folders.iter().any(|f| p.starts_with(f));
     let path = employee_dir.join(raw);
-    if on_a_share(&path) && !inside(&path) {
+    // A share's names read the same in either letter case, and Windows gives back `\\host` as `\\?\UNC\host`.
+    let named = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase().replacen(r"\\?\unc\", r"\\", 1));
+    if on_a_share(&path) && !folders.iter().any(|f| named(&path).starts_with(named(f))) {
         return Err(AppError::invalid(outside));
     }
     match fs::canonicalize(path) {
@@ -1512,7 +1514,8 @@ mod tests {
             assert!(open_target(&home, &[], &raw).unwrap_err().message.contains("You can open what is in your folder"), "{raw}");
         }
         let there = [share.clone()];
-        for raw in [format!(r"{share}\notes.txt"), fs::canonicalize(&share).unwrap().join("notes.txt").to_string_lossy().into_owned()] {
+        let long = fs::canonicalize(&share).unwrap().join("notes.txt").to_string_lossy().into_owned();
+        for raw in [format!(r"{share}\notes.txt"), format!(r"{share}\notes.txt").to_uppercase(), long] {
             assert!(card_file_path(&home, &there, &raw).is_ok() && open_target(&home, &there, &raw).is_ok(), "{raw}");
         }
     }
