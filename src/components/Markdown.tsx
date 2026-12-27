@@ -67,10 +67,11 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     node.setAttribute("target", "_blank");
     node.setAttribute("rel", "noreferrer noopener");
   }
-  // HTML written into the message can name these too, so every path is checked here, last.
-  for (const name of ["data-open-path", "data-image-path"]) {
-    const path = node.getAttribute(name);
-    if (path !== null && !isLocal(path)) node.removeAttribute(name);
+  // HTML written into the message can name the app's own attributes too, so only these three stay, and every path is
+  // checked here, last.
+  for (const { name, value } of [...node.attributes]) {
+    const path = name === "data-open-path" || name === "data-image-path";
+    if (name.startsWith("data-") && name !== "data-alt" && !(path && isLocal(value))) node.removeAttribute(name);
   }
   if (node.hasAttribute("data-open-path")) node.classList.add("md-path");
 });
@@ -78,7 +79,7 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 function renderMarkdown(src: string, breaks: boolean): string {
   const html = md.parse(src, { breaks }) as string;
   // Written text never builds a player: a card's own files are the only media the app plays (`CardMedia`). Nor does it
-  // bring its own look or borrow the app's, which could hide or cover what is around the message.
+  // bring classes, inline styles, style sheets, dialogs or pop-ups, which could hide or cover what is around it.
   const doc = DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ["video", "audio", "style", "dialog"],
