@@ -520,6 +520,7 @@ fn the_account_is_a_sign_in_or_a_custom_provider() {
     let out = parse_account(Some(&json!({ "account": null })), Some(&json!({ "config": { "model_provider": "openai" } }))).unwrap();
     assert!(!out.signed_in);
     assert_eq!(parse_account(None, None), None);
+    assert_eq!(parse_account(None, Some(&json!({ "config": {} }))), None, "only the account answer says someone is signed out");
 }
 
 #[test]
