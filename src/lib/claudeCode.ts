@@ -1,4 +1,4 @@
-import { LINUX } from "./format";
+import { LINUX } from "./format.ts";
 
 const WINDOWS = /^Win/.test(navigator.platform);
 
@@ -35,12 +35,12 @@ export const signInCommand = (path: string | null): string => withPath(path, "cl
 export const codexSignInCommand = (path: string | null): string => withPath(path, "codex", "login");
 
 /** Has Ubuntu allow the sandbox Codex puts Supervised employees in, with Ubuntu's own rule for it. It installs
- *  bubblewrap because the rule doesn't cover the copy inside Codex, and looks for the rule first because newer Ubuntu
- *  already has it. */
+ *  bubblewrap because the rule doesn't cover the copy inside Codex, and copies the rule only when there is none: newer
+ *  Ubuntu already has it, and someone may have changed theirs. */
 export const ALLOW_UBUNTU =
-  "sudo apt update && sudo apt install -y bubblewrap apparmor-profiles"
-  + " && test -e /etc/apparmor.d/bwrap-userns-restrict"
-  + " || sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict"
+  "sudo apt update; sudo apt install -y bubblewrap apparmor-profiles"
+  + " && { test -e /etc/apparmor.d/bwrap-userns-restrict"
+  + " || sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict; }"
   + " && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict";
 
 /** What setup and Settings say above that command. */
