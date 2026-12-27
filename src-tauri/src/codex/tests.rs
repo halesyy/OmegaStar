@@ -428,7 +428,7 @@ fn config_of(inv: &Invocation) -> BridgeConfig {
 
 #[test]
 fn a_codex_run_is_omegastar_as_the_bridge() {
-    let e = Employee { model: Some("opus".into()), effort: Some(Effort::High), ..fixtures::employee() };
+    let e = Employee { name: "Ada Lowe".into(), model: Some("opus".into()), effort: Some(Effort::High), ..fixtures::employee() };
     let s = codex_snapshot(e);
     let run = Run::new("e1", fixtures::task("Tidy up"), "Go.".into(), chrono::Utc::now());
     let inv = prepare(&s, &run);
@@ -446,6 +446,7 @@ fn a_codex_run_is_omegastar_as_the_bridge() {
     assert_eq!(c.instruction_files, vec![s.run_dir.join("CLAUDE.md"), PathBuf::from("/office/employees/CLAUDE.md")]);
     assert_eq!(c.computer_use, None, "browser control is off");
     assert_eq!(c.session, "s1");
+    assert_eq!(c.first_name, "Ada");
 }
 
 #[test]
@@ -493,6 +494,33 @@ fn an_old_codex_is_asked_to_be_updated() {
     for other in ["not signed in", "failed to load configuration: /home/pat/.codex/config.toml:3:2: data did not match any variant of untagged enum FilesystemPermissionToml"] {
         assert_eq!(bridge::start_error(other.into()), other);
     }
+}
+
+/// Each way Ubuntu refuses Codex's sandbox, as the sandbox says it.
+const REFUSALS: [&str; 2] =
+    ["bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n", "bwrap: setting up uid map: Permission denied\n"];
+
+#[test]
+fn ubuntus_permission_is_read_from_a_command_in_the_sandbox() {
+    let ran = |code: i32, stderr: &str| Ok(json!({ "exitCode": code, "stdout": "", "stderr": stderr }));
+    assert_eq!(ubuntu::allows(Some(&ran(0, ""))), Some(true));
+    for refusal in REFUSALS {
+        assert_eq!(ubuntu::allows(Some(&ran(1, refusal))), Some(false), "{refusal}");
+    }
+    assert_eq!(ubuntu::allows(Some(&ran(101, "No such file or directory (os error 2)"))), None, "the command is missing, not refused");
+    assert_eq!(ubuntu::allows(Some(&Err("unknown method".into()))), None);
+    assert_eq!(ubuntu::allows(None), None);
+}
+
+#[test]
+fn a_run_ubuntu_stopped_says_so_in_plain_words() {
+    for refusal in REFUSALS {
+        let e = format!("error creating thread: failed to load AGENTS.md instructions for environment `local`: fs sandbox helper failed with status exit status: 1: {refusal}");
+        assert!(ubuntu::refused(&e), "{e}");
+    }
+    assert!(!ubuntu::refused("error creating thread: not signed in"));
+    assert!(!ubuntu::refused("could not read config.toml: Permission denied"));
+    assert_eq!(ubuntu::stopped("Rafi"), "Ubuntu stopped Rafi from starting. Give Ubuntu permission in Settings, then retry.");
 }
 
 #[test]

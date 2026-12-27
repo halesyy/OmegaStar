@@ -419,6 +419,11 @@ async fn run(c: BridgeConfig) -> i32 {
     };
     let (thread, effort, resumed, role, setup) = match started.await {
         Ok(s) => s,
+        Err(e) if ubuntu::restricts() && ubuntu::refused(&e) => {
+            eprintln!("codex bridge: Ubuntu refused the sandbox: {e}");
+            emit(&tr.failure(&ubuntu::stopped(&c.first_name)));
+            return 1;
+        }
         Err(e) => return fail(&tr, format!("Codex could not start the run: {e}")),
     };
     tr.set_setup(setup);

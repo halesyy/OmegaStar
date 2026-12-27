@@ -11,7 +11,7 @@ pub struct ClaudeStatus {
     pub version: Option<String>,
 }
 
-/// Whether Codex is installed, its version and the account or model provider it runs on.
+/// Whether Codex is installed, its version, the account or model provider it runs on, and Ubuntu's permission.
 #[derive(Debug, Clone, Serialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexStatus {
@@ -20,6 +20,8 @@ pub struct CodexStatus {
     pub version: Option<String>,
     /// `None` when Codex was not found or did not answer.
     pub account: Option<CodexAccount>,
+    /// Whether Ubuntu lets Supervised employees work. `None` where there is nothing to allow, or Codex didn't say.
+    pub ubuntu_allows: Option<bool>,
 }
 
 /// Who Codex runs as: a ChatGPT sign-in, an API key, or a custom model provider from its config.
