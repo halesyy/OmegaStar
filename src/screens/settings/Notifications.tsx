@@ -32,7 +32,7 @@ const withCurrent = (options: number[], current: number) => (options.includes(cu
 const NOTIFY_MODES: { value: NotifyMode; label: string; desc: string }[] = [
   { value: "all", label: "All", desc: "Each one as it comes." },
   { value: "batched", label: "Batched", desc: "Decisions an employee sends within 90 seconds of the first arrive as one notification." },
-  { value: "off", label: "Off", desc: "None. The Inbox and the dock badge still show what waits on you." },
+  { value: "off", label: "Off", desc: "None, except when a phone is paired. The Inbox and the dock badge still show what waits on you." },
 ];
 
 /** Quiet hours when you first turn them on: overnight, 10 pm to 8 am. */
