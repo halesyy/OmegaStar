@@ -11,7 +11,7 @@
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Mac</a> &middot;
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Windows</a> &middot;
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Linux</a>
-  <br><sub>Free, open source and in beta. You'll need <a href="https://code.claude.com/docs">Claude Code</a> or Codex. For now, setup checks that Claude Code is installed and signed in with a paid Claude plan or an API account, even if you'll use Codex.</sub>
+  <br><sub>Free, open source and in beta. You'll need <a href="https://code.claude.com/docs">Claude Code</a> or Codex. For now, you have to install Claude Code and sign in to get through setup, even if you'll use Codex. You'll need a paid Claude plan or an API account to sign in.</sub>
 </p>
 
 <p align="center"><img src=".github/assets/hero.jpg" alt="The OmegaStar org chart: the owner at the top, and AI employees below with what each one is doing or when they work next" width="100%"></p>
@@ -30,13 +30,13 @@ Normally, getting an agent to do work you can trust takes a fair bit of engineer
 
 I built OmegaStar so the employee does that engineering themselves.
 
-**They write their own skills as they work.** When they come across steps they'll need again, they write a new skill without you asking. When you correct them, they find the skill that covers that work and change the relevant principle or step before they finish replying.
+**They write their own skills as they work.** A skill is a folder of plain instructions for one kind of work, like handling refunds. When they come across steps they'll need again, they add them to a skill they already have or write a new one, without you asking. When you correct them, they find the skill that covers that work and change the relevant principle or step before they finish replying.
 
-About once a week they tidy up their skills, cutting stale instructions and merging repeats. They ask you before splitting, merging or retiring a whole skill. You can see every change and undo it.
+About once a week they tidy up their skills, cutting stale instructions and merging repeats. During that tidy, they ask you before splitting, merging or retiring a whole skill. You can see every change and undo it.
 
 <p align="center"><img src=".github/assets/teach.jpg" alt="The owner says refunds under $50 are fine from now on, and the employee writes the rule into its refunds skill" width="100%"></p>
 
-Skills are small and composable. An employee's role skill points to a skill for each kind of task, and those skills can point to each other. Inside each skill's folder is a short `SKILL.md` plus supporting files they open only as needed, so each run loads just what the job needs. Because they're plain files in the open [Agent Skills](https://agentskills.io) format, you can take them to other coding agents.
+Skills are small and composable, so one lesson improves every job that uses that skill without you having to write a giant prompt. An employee's role skill points to a skill for each kind of task, and those skills can point to each other. Each skill's folder has a short `SKILL.md` and supporting files they open only when the job needs that detail. Because they're plain files in the open [Agent Skills](https://agentskills.io) format, you can take them to other coding agents.
 
 **They set their own schedules.** For recurring work, they pick the frequency and point the schedule at the right skill. They adjust or remove it as the work changes. You never write cron. They can also schedule a one-off check to see whether a change worked.
 
@@ -44,9 +44,9 @@ Every employee starts with a weekly review to help them get better at the job. T
 
 Employees hand work to each other. Questions and decisions come to one Inbox. You can put real people you work with on the org chart too, so employees know who to ask about what, without those people having to install anything.
 
-**Under the hood,** I use Claude Code itself as the harness. OmegaStar runs `claude -p` in the background under your login, with your models, command line tools and user-level MCP servers. With the Chrome extension they can use your signed-in Chrome too. That lets them work with the tools and logins you already have. After setup you can switch to Codex if its CLI is installed and signed in.
+**Under the hood,** every employee is Claude Code itself, running in the background under your login with `claude -p`. That gives them your models, command line tools and user-level MCP servers. With the Chrome extension they can use your signed-in Chrome too. That lets them work with the tools and logins you already have. After setup you can switch to Codex if its CLI is installed and signed in.
 
-**Permissions.** Everyone starts on Supervised. On Claude Code, when a command or tool needs permission, you choose Allow once or Always allow in your Inbox.
+**Permissions.** You can give an employee one of two permission levels, Supervised or Autonomous. Everyone starts on Supervised. On Claude Code, when a command or tool needs permission, you choose Allow once or Always allow in your Inbox.
 
 Browser control is on by default. Even on Supervised, they can use Chrome without asking. That's your Chrome, signed in as you, with your bank and email in it too. You can turn it off under Settings on each employee's page.
 
