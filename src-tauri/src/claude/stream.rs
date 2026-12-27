@@ -40,18 +40,30 @@ fn file_rule(tool: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// A full path on this computer's own disks that a rule can hold. Claude Code finds no file by a `?` or a backslash in its
-/// name, takes a space at the end as not there, and reads a line break as the start of a second pattern.
+/// name, reads a line break as the start of a second pattern, and lets no path rule reach a name Windows reads as another.
 fn rule_holds(path: &Path) -> bool {
-    let text = path.to_string_lossy();
     path.is_absolute()
-        && !text.contains(char::is_control)
-        && !text.ends_with(' ')
+        && !path.to_string_lossy().contains(char::is_control)
         && path.components().all(|part| match part {
             Component::Prefix(p) => matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
             Component::ParentDir => false,
-            Component::Normal(name) => !name.to_string_lossy().contains(['?', '\\']),
+            Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                !name.contains(['?', '\\']) && !windows_reads_as_another(&name)
+            }
             _ => true,
         })
+}
+
+/// A name that ends in a full stop or a space (`Rose Ltd.`), looks shortened (`GARDEN~1`) or ends as a device does
+/// (`plan.con`). Claude Code is wary of these on every system.
+fn windows_reads_as_another(name: &str) -> bool {
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).unwrap_or_default();
+    let numbered = ["com", "lpt"].iter().any(|port| ending.strip_prefix(port).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9'])));
+    name.ends_with(|c: char| c == '.' || c.is_whitespace())
+        || name.as_bytes().windows(2).any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
+        || numbered
+        || ["con", "prn", "aux", "nul"].contains(&ending.as_str())
 }
 
 /// The paths a call to the file at `path` must be allowed: as given and, past a link, where it leads, since Claude Code
@@ -64,8 +76,11 @@ fn paths_to_allow(path: &str) -> Vec<PathBuf> {
     let real = given
         .ancestors()
         .find_map(|up| Some(std::fs::canonicalize(up).ok()?.join(given.strip_prefix(up).ok()?).components().collect::<PathBuf>()))
-        .filter(|real| rule_holds(real) && ![rule_path(&given), format!("//private{}", &rule_path(&given)[1..])].contains(&rule_path(real)));
-    std::iter::once(given).chain(real).collect()
+        .filter(|real| ![rule_path(&given), format!("//private{}", &rule_path(&given)[1..])].contains(&rule_path(real)));
+    match real {
+        Some(real) if !rule_holds(&real) => vec![],
+        real => std::iter::once(given).chain(real).collect(),
+    }
 }
 
 /// The commands a Bash line runs, split where Claude Code checks each one on its own: at `&&`, `||`, `;`, `|` and line
@@ -1084,12 +1099,26 @@ mod tests {
             ("Edit", json!({ "file_path": "/garden/plan.md\nshed" })),
             ("Write", json!({ "file_path": "/garden/what now?.md" })),
             ("Read", json!({ "file_path": "/garden/plan.md " })),
+            ("Read", json!({ "file_path": "/garden/Rose Ltd./plan.md" })),
+            ("Read", json!({ "file_path": "/garden/beds\u{a0}/plan.md" })),
+            ("Edit", json!({ "file_path": "/garden/.../plan.md" })),
+            ("Edit", json!({ "file_path": "/GARDEN~1/plan.md" })),
+            ("Write", json!({ "file_path": "/garden/plan.con" })),
+            ("Write", json!({ "file_path": "/garden/plan.LPT9" })),
             ("Read", json!({})),
             ("Skill", json!({ "skill": "sow) Bash(rm" })),
             ("WebFetch", json!({ "url": "http://[::1]/a" })),
             ("WebFetch", json!({ "url": "beds" })),
         ] {
             assert_eq!(denials(tool, input.clone())[0].0, tool, "{input}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_only_looks_odd_is_still_allowed_by_its_path() {
+        for path in ["/garden/Rose Co. Ltd/plan.md", "/garden/a...b/x..y", "/garden/...more/.plan", "/garden/~me/plan~", "/garden/con/com1.md", "/garden/plan.com", "/garden/plan.com10", "/garden/plan.icon", "/garden/10:30 plan.md"] {
+            assert_eq!(denials("Read", json!({ "file_path": path })), pairs(&[(&format!("Read(/{path})"), path)]));
         }
     }
 
@@ -1119,6 +1148,9 @@ mod tests {
         let rules: Vec<String> = denials("Write", json!({ "file_path": base.join("link/new/plan.md") })).into_iter().map(|(rule, _)| rule).collect();
         assert_eq!(rules, ["link", "beds"].map(|folder| format!("Edit(/{}/{folder}/new/plan.md)", base.display())));
         assert_eq!(denials("Write", json!({ "file_path": base.join(r"beds\plan.md") }))[0].0, "Write", "a backslash is part of a name here");
+        std::fs::create_dir(base.join("Rose Ltd.")).unwrap();
+        std::os::unix::fs::symlink(base.join("Rose Ltd."), base.join("rose")).unwrap();
+        assert_eq!(denials("Read", json!({ "file_path": base.join("rose/plan.md") }))[0].0, "Read", "no rule can hold where the link leads");
     }
 
     #[cfg(unix)]
