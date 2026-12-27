@@ -1,7 +1,7 @@
 //! Parsing Claude Code's stream-json output into run events.
 
 use super::*;
-use crate::harness::{tool_brief, Update as Parsed};
+use crate::harness::{display_path, tool_brief, Update as Parsed};
 #[cfg(test)]
 use crate::harness::{merge_outcome, recover_attempt, replay, transcript_outcome, omega_line, last_total, office_calls, run_cost, steered, unheard};
 use std::borrow::Cow;
@@ -39,13 +39,17 @@ fn file_rule(tool: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// A full path on this computer's own disks that a rule can spell. A line break would start a second pattern.
+/// A full path on this computer's own disks that a rule can hold. Claude Code finds no file by a `?` or a backslash in its
+/// name, takes a space at the end as not there, and reads a line break as the start of a second pattern.
 fn rule_holds(path: &Path) -> bool {
+    let text = path.to_string_lossy();
     path.is_absolute()
-        && !path.to_string_lossy().contains(char::is_control)
+        && !text.contains(char::is_control)
+        && !text.ends_with(' ')
         && path.components().all(|part| match part {
             Component::Prefix(p) => matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
             Component::ParentDir => false,
+            Component::Normal(name) => !name.to_string_lossy().contains(['?', '\\']),
             _ => true,
         })
 }
@@ -135,13 +139,18 @@ fn programs_of(command: &str) -> Option<Vec<(&str, &str)>> {
 
 /// What a denied call asks to allow, as narrowly as a rule can hold it. Claude Code checks each command of a Bash line on
 /// its own, so a line that runs several programs (`cd app && npm test`) is one denial per program, each with its own
-/// rule. A file is one denial per path to it (`paths_to_allow`). Anything else is one.
+/// rule. A file is one denial per path to it (`paths_to_allow`), named in full, and a folder is every file in it, which
+/// is what Claude Code takes a folder's rule for. Anything else is one.
 fn denials_of(tool: String, input: &Value, home: &Path) -> Vec<Denial> {
     let denial = |brief: String, suggested_rule: String| Denial { tool: tool.clone(), brief, suggested_rule };
     if let Some((rule, key)) = file_rule(&tool) {
         let paths = input[key].as_str().map(paths_to_allow).unwrap_or_default();
         if !paths.is_empty() {
-            return paths.iter().map(|path| denial(tool_brief(&json!({ key: path }), home), format!("{rule}({})", rule_path(path)))).collect();
+            let named = |path: &PathBuf| {
+                let every = if path.is_dir() { "/**" } else { "" };
+                denial(display_path(&path.to_string_lossy(), home), format!("{rule}({}{every})", rule_path(path)))
+            };
+            return paths.iter().map(named).collect();
         }
     }
     let programs = match input["command"].as_str() {
@@ -1073,6 +1082,8 @@ mod tests {
             ("Write", json!({ "file_path": "beds/plan.md" })),
             ("Write", json!({ "file_path": "/garden/beds/../plan.md" })),
             ("Edit", json!({ "file_path": "/garden/plan.md\nshed" })),
+            ("Write", json!({ "file_path": "/garden/what now?.md" })),
+            ("Read", json!({ "file_path": "/garden/plan.md " })),
             ("Read", json!({})),
             ("Skill", json!({ "skill": "sow) Bash(rm" })),
             ("WebFetch", json!({ "url": "http://[::1]/a" })),
@@ -1107,6 +1118,19 @@ mod tests {
         std::os::unix::fs::symlink(base.join("beds"), base.join("link")).unwrap();
         let rules: Vec<String> = denials("Write", json!({ "file_path": base.join("link/new/plan.md") })).into_iter().map(|(rule, _)| rule).collect();
         assert_eq!(rules, ["link", "beds"].map(|folder| format!("Edit(/{}/{folder}/new/plan.md)", base.display())));
+        assert_eq!(denials("Write", json!({ "file_path": base.join(r"beds\plan.md") }))[0].0, "Write", "a backslash is part of a name here");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_denied_folder_asks_for_every_file_in_it_by_its_whole_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = std::fs::canonicalize(dir.path()).unwrap().join("beds-".repeat(40));
+        std::fs::create_dir(&folder).unwrap();
+        let folder = folder.display().to_string();
+        assert_eq!(denials("Read", json!({ "file_path": folder })), pairs(&[(&format!("Read(/{folder}/**)"), &folder)]));
+        let file = format!("{folder}/plan.md");
+        assert_eq!(denials("Read", json!({ "file_path": file })), pairs(&[(&format!("Read(/{file})"), &file)]));
     }
 
     /// How many times Chrome is told down over `lines`, each read `secs` seconds into the run.

@@ -3,8 +3,9 @@ import test from "node:test";
 import { ruleWords } from "../src/lib/rules.ts";
 
 test("a rule for one file, skill or site says it covers no other", () => {
-  assert.equal(ruleWords("Edit(//Users/me/plan (2).md)"), "Changing this file, and no other");
+  assert.equal(ruleWords("Edit(//Users/me/plan (2).md)"), "Reading, changing or deleting this file, and no other");
   assert.equal(ruleWords("Read(//c/notes/plan.md)"), "Reading this file, and no other");
+  assert.equal(ruleWords("Read(//c/notes/**)"), "Reading every file in this folder");
   assert.equal(ruleWords("Skill(plant-beds)"), "Using this skill, and no other");
   assert.equal(ruleWords("WebFetch(domain:example.com)"), "Opening any page on example.com");
 });
