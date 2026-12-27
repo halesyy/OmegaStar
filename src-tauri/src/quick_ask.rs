@@ -1,162 +1,104 @@
 //! Quick ask: a shortcut that opens a small box over any app, to message someone on the team. The box is the app's
-//! own page in a second window (`?window=quick-ask`), and sends as a conversation does. Settings > General turns it on.
+//! own page in a second window (`?window=quick-ask`). Settings > General turns it on. Mac and Windows only: on Linux,
+//! Wayland never passes the shortcut on, and X11 leaves the keyboard with the app underneath.
 
 use crate::log::log;
-use std::sync::atomic::{AtomicI32, Ordering};
-use tauri::plugin::TauriPlugin;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::{Error, GlobalShortcutExt, ShortcutState};
 
-/// ⌘⇧I on a Mac. Elsewhere Alt+Shift+I, because Ctrl+Shift+I opens the developer tools in every browser and in apps
-/// built on one, and Ctrl+Alt is AltGr on many keyboards, which types letters. Settings shows it (`QUICK_ASK_KEYS`).
-#[cfg(target_os = "macos")]
-const SHORTCUT: &str = "Cmd+Shift+I";
-#[cfg(not(target_os = "macos"))]
-const SHORTCUT: &str = "Alt+Shift+I";
+/// Not Ctrl+Shift+I on Windows: that opens the developer tools in every browser. Settings names these keys too.
+const SHORTCUT: &str = if cfg!(target_os = "macos") { "Cmd+Shift+I" } else { "Alt+Shift+I" };
 
 /// The box's window.
 pub const WINDOW: &str = "quick-ask";
 
-fn shortcut() -> Shortcut {
-    SHORTCUT.parse().expect("SHORTCUT is a valid shortcut")
+/// Matches the shortcut and the box to the setting. A shortcut another app already holds is logged, and tried again
+/// at the next saved setting or launch.
+pub fn apply(app: &AppHandle, on: bool) {
+    if cfg!(target_os = "linux") || on == app.global_shortcut().is_registered(SHORTCUT) {
+        return;
+    }
+    if let Err(e) = if on { turn_on(app) } else { app.global_shortcut().unregister(SHORTCUT) } {
+        log!("could not turn quick ask {}: {e}", if on { "on" } else { "off" });
+    }
 }
 
-/// Listens for the shortcut once `apply` registers it.
-pub fn plugin() -> TauriPlugin<Wry> {
-    tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(|app, _, event| {
-            if event.state() == ShortcutState::Pressed {
-                toggle(app);
+/// The box is made here, hidden, and not at the first press: on Windows, making a window inside an event handler can
+/// hang the app. It then stays until the app quits: closing a window that was turned into a panel crashes a Mac app.
+fn turn_on(app: &AppHandle) -> Result<(), Error> {
+    app.global_shortcut().on_shortcut(SHORTCUT, |app, _, event| {
+        if event.state() == ShortcutState::Pressed {
+            toggle(app);
+        }
+    })?;
+    if app.get_webview_window(WINDOW).is_some() {
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html?window=quick-ask".into()))
+        .title("Quick ask")
+        .inner_size(560.0, 260.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible_on_all_workspaces(true)
+        .visible(false)
+        .build()?;
+    #[cfg(target_os = "macos")]
+    mac::make_panel(app)?;
+    Ok(())
+}
+
+fn toggle(app: &AppHandle) {
+    let Some(w) = app.get_webview_window(WINDOW) else { return };
+    if w.is_visible().unwrap_or(false) {
+        let _ = w.hide();
+        return;
+    }
+    let _ = w.center();
+    let _ = w.show();
+    // A Mac's panel has the keyboard once it shows, and this would bring OmegaStar's other windows forward too.
+    #[cfg(not(target_os = "macos"))]
+    let _ = w.set_focus();
+}
+
+/// On a Mac only a panel opens over an app in full screen, and takes the keyboard while that app stays in front. Tauri
+/// can't make one, so the box's window is turned into one.
+#[cfg(target_os = "macos")]
+mod mac {
+    use objc2::runtime::AnyObject;
+    use objc2::{define_class, msg_send, sel, ClassType};
+    use objc2_app_kit::{NSPanel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
+    use tauri::{AppHandle, Manager};
+
+    define_class!(
+        #[unsafe(super(NSPanel))]
+        #[name = "OmegaStarQuickAsk"]
+        struct Panel;
+
+        impl Panel {
+            /// Without a title bar, a panel takes no typing unless it says so.
+            #[unsafe(method(canBecomeKeyWindow))]
+            fn can_become_key(&self) -> bool {
+                true
+            }
+        }
+    );
+
+    pub fn make_panel(app: &AppHandle) -> tauri::Result<()> {
+        let Some(w) = app.get_webview_window(super::WINDOW) else { return Ok(()) };
+        w.with_webview(|w| {
+            // SAFETY: Tauri's live window, on the main thread, where it runs this.
+            let w = unsafe { &*w.ns_window().cast::<NSWindow>() };
+            // SAFETY: a panel is a window with no fields of its own, and `Panel` adds none.
+            unsafe { AnyObject::set_class(w, Panel::class()) };
+            w.setStyleMask(w.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+            w.setCollectionBehavior(w.collectionBehavior() | NSWindowCollectionBehavior::FullScreenAuxiliary);
+            // The style alone still lets a click in the box bring OmegaStar forward, and no public call stops that.
+            if w.class().responds_to(sel!(_setPreventsActivation:)) {
+                // SAFETY: the window has the method, and it takes one BOOL.
+                let () = unsafe { msg_send![w, _setPreventsActivation: true] };
             }
         })
-        .build()
-}
-
-/// Holds the shortcut while quick ask is on, and gives it back to other apps while it is off. Another app holding
-/// it already is logged, not an error: the setting stays as you set it.
-pub fn apply(app: &AppHandle, on: bool) {
-    let keys = app.global_shortcut();
-    let held = keys.is_registered(shortcut());
-    let done = match (on, held) {
-        (true, false) => keys.register(shortcut()),
-        (false, true) => keys.unregister(shortcut()),
-        _ => Ok(()),
-    };
-    if let Err(e) = done {
-        log!("could not {} the quick ask shortcut {SHORTCUT}: {e}", if on { "take" } else { "free" });
-    }
-    if !on {
-        put_away(app, Left::ClickedAway);
-    }
-}
-
-/// Opens the box in front of whatever you are using, or hides it when it is already in front. It is made the first
-/// time and kept after, hidden, so a draft you left survives.
-fn toggle(app: &AppHandle) {
-    let w = match app.get_webview_window(WINDOW) {
-        Some(w) => w,
-        None => {
-            let made = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html?window=quick-ask".into()))
-                .title("Quick ask")
-                .inner_size(560.0, 120.0)
-                .resizable(false)
-                .decorations(false)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .visible_on_all_workspaces(true)
-                .center()
-                .visible(false)
-                .build();
-            match made {
-                Ok(w) => w,
-                Err(e) => return log!("could not open the quick ask box: {e}"),
-            }
-        }
-    };
-    if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
-        put_away(app, Left::Done);
-    } else {
-        OPENED_OVER.store(front::other_app().unwrap_or(0), Ordering::Relaxed);
-        let _ = w.center();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
-}
-
-/// The app the box was last opened over, as its process id; 0 when that was OmegaStar itself.
-static OPENED_OVER: AtomicI32 = AtomicI32::new(0);
-
-/// How the box came to be put away.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Left {
-    /// You finished with it: Esc, the shortcut again, or the message went.
-    Done,
-    /// You clicked something else or turned quick ask off, so the keyboard is already where you want it.
-    ClickedAway,
-}
-
-/// The app that gets the keyboard back as the box goes, if any: the one it was opened over, once you are done with
-/// it. Hiding the box alone leaves OmegaStar in front on a Mac. Not after a click away, which chose for itself.
-fn goes_back_to(left: Left, opened_over: i32) -> Option<i32> {
-    (left == Left::Done && opened_over != 0).then_some(opened_over)
-}
-
-/// Every way the box goes: hides it and, when it was opened over another app, puts that app back in front.
-pub fn put_away(app: &AppHandle, left: Left) {
-    let Some(w) = app.get_webview_window(WINDOW).filter(|w| w.is_visible().unwrap_or(false)) else { return };
-    let _ = w.hide();
-    if let Some(pid) = goes_back_to(left, OPENED_OVER.load(Ordering::Relaxed)) {
-        front::activate(pid);
-    }
-}
-
-/// Which app is in front, and putting one there. Only a Mac needs it: Windows and Linux give the keyboard back to
-/// the window underneath by themselves when the box hides.
-#[cfg(target_os = "macos")]
-mod front {
-    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
-
-    /// The app in front, as its process id, unless it is OmegaStar.
-    pub fn other_app() -> Option<i32> {
-        let pid = NSWorkspace::sharedWorkspace().frontmostApplication()?.processIdentifier();
-        (pid.cast_unsigned() != std::process::id()).then_some(pid)
-    }
-
-    pub fn activate(pid: i32) {
-        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-            app.activateWithOptions(NSApplicationActivationOptions::empty());
-        }
-    }
-}
-#[cfg(not(target_os = "macos"))]
-mod front {
-    pub fn other_app() -> Option<i32> {
-        None
-    }
-    pub fn activate(_pid: i32) {}
-}
-
-/// The box asks to go: Esc, or its message was sent.
-#[tauri::command]
-pub fn hide_quick_ask(app: AppHandle) {
-    put_away(&app, Left::Done);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_shortcut_parses() {
-        let s = shortcut();
-        assert_eq!(s.key, tauri_plugin_global_shortcut::Code::KeyI);
-        assert!(s.mods.contains(tauri_plugin_global_shortcut::Modifiers::SHIFT));
-    }
-
-    #[test]
-    fn only_a_box_you_finished_with_puts_the_app_it_was_opened_over_back_in_front() {
-        assert_eq!(goes_back_to(Left::Done, 412), Some(412));
-        assert_eq!(goes_back_to(Left::Done, 0), None, "opened over OmegaStar: it stays in front");
-        assert_eq!(goes_back_to(Left::ClickedAway, 412), None, "a click chose where the keyboard goes");
     }
 }

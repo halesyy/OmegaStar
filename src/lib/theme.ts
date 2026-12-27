@@ -12,6 +12,10 @@ function read(): ThemePref {
 }
 const theme = createStore<ThemePref>(read());
 
+window.addEventListener("storage", (e) => {
+  if (e.key === KEY) { theme.set(read()); applyTheme(); }
+});
+
 export function applyTheme(pref: ThemePref = theme.get()) {
   const root = document.documentElement;
   if (pref === "system") root.removeAttribute("data-theme");

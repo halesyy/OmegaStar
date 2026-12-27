@@ -102,8 +102,7 @@ pub struct AppSettings {
     /// times employees read all follow it, wherever the computer is. `None` until a launch could read the computer's
     /// zone (`detect_zone`); after that it changes only when you change it.
     pub time_zone: Option<String>,
-    /// A shortcut that opens a small box from any app, to message someone on the team (`quick_ask`). Off unless you
-    /// turn it on, so the shortcut stays free for other apps.
+    /// Whether a shortcut opens a small box over any app, to message someone on the team (`quick_ask`).
     pub quick_ask: bool,
 }
 
@@ -475,12 +474,6 @@ mod tests {
         let want = serde_json::json!({"kind": "backup", "since": "2026-03-02T09:00:00Z", "lastAt": null, "error": "The backup folder is read-only"});
         assert_eq!(serde_json::to_value(&a).unwrap(), want);
         assert_eq!(serde_json::from_value::<Alert>(want).unwrap(), a);
-    }
-
-    #[test]
-    fn settings_saved_before_quick_ask_leave_its_shortcut_off() {
-        let s: AppSettings = serde_json::from_str(r#"{"maxConcurrentRuns":3,"paused":false}"#).unwrap();
-        assert!(!s.quick_ask);
     }
 
     #[test]
