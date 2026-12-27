@@ -729,10 +729,10 @@ impl Office {
         proxy::codex_pool_reset(&usage.codex?.accounts, now())
     }
 
-    /// Asks Codex for its limits, when the office default or any employee runs on it.
+    /// Asks Codex for its limits, when anyone could run on it.
     async fn probe_codex_usage(&self, settings: &AppSettings) -> Option<codex::Limits> {
-        let in_use = settings.harness == Harness::Codex || self.db().employees().is_ok_and(|es| es.iter().any(|e| e.harness == Some(Harness::Codex)));
-        let program = codex::locate(settings.codex_path.as_deref()).filter(|_| in_use)?;
+        let used = in_use(&self.db(), settings, Harness::Codex).unwrap_or(false);
+        let program = codex::locate(settings.codex_path.as_deref()).filter(|_| used)?;
         Some(codex::limits(&program, &settings.proxy.url).await)
     }
 
@@ -753,15 +753,20 @@ impl Office {
         let settings = self.settings().unwrap_or_default();
         let account = signed_in(&settings).await;
         *lock(&self.0.account) = Some((now(), account.clone()));
-        let recorded = match self.db().company() {
-            Ok(c) => c.and_then(|c| c.email),
+        let read = {
+            let db = self.db();
+            db.company().and_then(|c| Ok((c.and_then(|c| c.email), in_use(&db, &settings, Harness::Claude)?)))
+        };
+        let (recorded, used) = match read {
+            Ok(r) => r,
             Err(e) => {
                 log!("reading the account set up for the office failed: {e}");
                 return;
             }
         };
-        // Behind the CLI proxy, runs work whichever account Claude Code is signed in to, or none.
-        let issue = if settings.proxy.url.is_empty() { account_issue(recorded.as_deref(), account.as_ref()) } else { None };
+        // Behind the CLI proxy, runs work whichever account Claude Code is signed in to, or none. With nobody on Claude
+        // Code, its account holds nothing up.
+        let issue = if used && settings.proxy.url.is_empty() { account_issue(recorded.as_deref(), account.as_ref()) } else { None };
         let changed = {
             let mut u = lock(&self.0.usage);
             (u.account_issue != issue).then(|| {
@@ -874,6 +879,11 @@ fn merge_usage(old: &UsageLimits, sample: claude::UsageSample, from_probe: bool,
 /// The runs whose transcripts the sweep deletes: those that finished before `cutoff`. Pure.
 fn expired(runs: &[Run], cutoff: Ts) -> Vec<&str> {
     runs.iter().filter(|r| r.state.is_finished() && r.ended_at.is_some_and(|t| t < cutoff)).map(|r| r.id.as_str()).collect()
+}
+
+/// Whether anyone could run on `harness`: it is the office default, or an employee's own pick.
+fn in_use(db: &Store, settings: &AppSettings, harness: Harness) -> Result<bool> {
+    Ok(settings.harness == harness || db.employees()?.iter().any(|e| e.harness == Some(harness)))
 }
 
 /// The account Claude Code is signed in to; `None` when it is not found or could not tell.
@@ -1329,5 +1339,29 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert_eq!(other.message, "Claude Code is signed in as bob@example.com instead of ada@example.com, so routines are paused until you switch back.");
         assert_eq!(other.signed_in_as.as_deref(), Some("bob@example.com"));
         assert_eq!(account_issue(Some("Ada@Example.com"), Some(&ada)), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_signed_out_claude_code_pauses_only_an_office_that_uses_it() {
+        let dir = temp_dir("account-in-use");
+        let told = Arc::new(Told::default());
+        let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
+        let claude = dir.join("claude");
+        crate::fixtures::program(&claude, "#!/bin/sh\necho '{\"loggedIn\":false}'\n");
+        let settings = AppSettings { harness: Harness::Codex, claude_path: Some(claude.to_string_lossy().into_owned()), ..AppSettings::default() };
+        office.db().set_settings(&settings).unwrap();
+        office.db().set_company(&Company { email: Some("pat@example.com".into()), ..crate::fixtures::acme() }).unwrap();
+        office.db().save_employee(&crate::fixtures::employee()).unwrap();
+        office.refresh_account().await;
+        assert!(office.account_cached().is_some_and(|(_, a)| a.is_some_and(|a| !a.logged_in)), "Claude Code answered that it is signed out");
+        assert_eq!(office.usage_limits().account_issue, None, "everyone runs on Codex");
+        assert!(told.0.lock().unwrap().is_empty());
+
+        let bo = Employee { harness: Some(Harness::Claude), ..crate::fixtures::employee_named("Bo") };
+        office.db().save_employee(&bo).unwrap();
+        office.refresh_account().await;
+        assert!(office.usage_limits().account_issue.is_some(), "Bo runs on Claude Code");
+        assert_eq!(told.0.lock().unwrap().len(), 1);
     }
 }

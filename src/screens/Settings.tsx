@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { call, errorMessage } from "../api/client";
-import { useQuery } from "../lib/hooks";
+import type { Harness } from "../api/types";
+import { useOrg, useQuery } from "../lib/hooks";
 import { capitalize } from "../lib/format";
 import { HARNESSES, HARNESS_NAME } from "../lib/harness";
 import { setTheme, useTheme, type ThemePref } from "../lib/theme";
@@ -41,6 +42,7 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
   const backup = useQuery(() => call("backup_status"), [], ["backup:updated"]);
   const update = useUpdateCheck();
   const theme = useTheme();
+  const { snap } = useOrg();
   const saves = useRowSaves();
   const { view: s, change } = useSettingsSaves(settings, saves);
   const [open, setOpen] = useState<string | null>(group);
@@ -79,14 +81,16 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
   } else {
     const paired = isPaired(remote.data);
     const proxyOn = !!s.proxy.url;
+    // A tool nobody could run on needs nothing from you.
+    const inUse = (h: Harness) => s.harness === h || !!snap?.employees.some((e) => e.harness === h);
     const groups: GroupEntry[] = [
       ...(paired && remote.data ? [{ id: "phone" as const, title: "Phone", summary: phoneSummary(remote.data), rows: <PhoneRows status={remote} saves={saves} /> }] : []),
       {
-        id: "claude", title: "Claude Code", summary: claudeSummary(st, proxyOn), warn: claudeNeedsYou(st, proxyOn),
+        id: "claude", title: "Claude Code", summary: claudeSummary(st, proxyOn), warn: inUse("claude") && claudeNeedsYou(st, proxyOn),
         rows: <ClaudeCodeRows st={st} path={settings.data.claudePath ?? ""} proxy={settings.data.proxy} proxyOn={proxyOn} change={change} saves={saves} onStatus={status.reload} />,
       },
       {
-        id: "codex", title: "Codex", summary: codexSummary(st.codex), warn: s.harness === "codex" && codexNeedsYou(st.codex),
+        id: "codex", title: "Codex", summary: codexSummary(st.codex), warn: inUse("codex") && codexNeedsYou(st.codex),
         rows: <CodexRows codex={st.codex} path={settings.data.codexPath ?? ""} change={change} saves={saves} onStatus={status.reload} />,
       },
       {
