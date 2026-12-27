@@ -22,7 +22,7 @@ const imageCode = (path: string, alt = "") =>
 // A local path an agent mentioned. It opens through Rust on click, so it has no href:
 // DOMPurify drops file: and C:\ hrefs and a bare /Users/... href would resolve inside the webview.
 const OPEN_PATH = new RegExp(String.raw`^${ROOT}\S+$`);
-const pathAttrs = (path: string) => `class="md-path" data-open-path="${esc(path)}" title="Open"`;
+const pathAttrs = (path: string) => `data-open-path="${esc(path)}" title="Open"`;
 
 const md = new Marked({ gfm: true, breaks: false, async: false });
 md.use({
@@ -72,12 +72,19 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     const path = node.getAttribute(name);
     if (path !== null && !isLocal(path)) node.removeAttribute(name);
   }
+  if (node.hasAttribute("data-open-path")) node.classList.add("md-path");
 });
 
 function renderMarkdown(src: string, breaks: boolean): string {
   const html = md.parse(src, { breaks }) as string;
-  // Written text never builds a player: a card's own files are the only media the app plays (`CardMedia`).
-  const doc = DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ["video", "audio"], RETURN_DOM_FRAGMENT: true });
+  // Written text never builds a player: a card's own files are the only media the app plays (`CardMedia`). Nor does it
+  // bring its own look or borrow the app's, which could hide or cover what is around the message.
+  const doc = DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ["video", "audio", "style", "dialog"],
+    FORBID_ATTR: ["style", "class", "popover"],
+    RETURN_DOM_FRAGMENT: true,
+  });
   if (!doc) return "";
   galleries(doc);
   letters(doc);
