@@ -370,7 +370,7 @@ fn interrupted_work(s: &Snapshot, run: &Run, log: &str) -> String {
 
 /// `text` without the tags that mark OmegaStar's own note, whatever is left once one is taken out included: a tag
 /// written inside another (`</omega-<omega-star>star>`) leaves none behind.
-fn untagged(text: &str) -> String {
+pub fn untagged(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for part in text.split_inclusive('>') {
         out.push_str(part);
