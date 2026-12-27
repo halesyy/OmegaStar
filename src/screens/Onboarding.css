@@ -84,6 +84,8 @@
    fields; a state word pinned right */
 .ob-cc { border-radius: var(--r-card); background: var(--raised); }
 .ob-row { display: flex; flex-direction: column; padding: 14px 18px; }
+.ob-runs { flex-direction: row; align-items: center; gap: 24px; }
+.ob-runs .seg { flex: none; background: var(--canvas); }
 .ob-row-next { border-top: 1px solid var(--line); }
 .ob-row-head { display: flex; align-items: center; gap: 12px; min-height: 22px; }
 .ob-row-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }

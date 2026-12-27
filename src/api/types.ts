@@ -560,7 +560,7 @@ export type ApiError = { code: string; message: string };
 /** Every command: its argument object and its result. */
 export type Commands = {
   setup_status: { args: Record<string, never>; ret: SetupStatus };
-  complete_setup: { args: { companyName: string; ceoName: string; title: string | null }; ret: Company };
+  complete_setup: { args: { companyName: string; ceoName: string; title: string | null; harness: Harness }; ret: Company };
   update_company: { args: { name: string; ceoName: string; title: string; reportsTo: string | null; image: string | null }; ret: Company };
   set_background: { args: { enabled: boolean }; ret: SetupStatus };
   /** The harness's own model list for the signed-in account. */

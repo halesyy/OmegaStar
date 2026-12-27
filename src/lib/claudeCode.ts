@@ -11,6 +11,13 @@ export const INSTALL_CLAUDE = WINDOWS
     ? "wget -qO- https://claude.ai/install.sh | bash"
     : "curl -fsSL https://claude.ai/install.sh | bash";
 
+/** Codex's own installer. Linux fetches it with wget, as Claude Code's does. */
+export const INSTALL_CODEX = WINDOWS
+  ? "irm https://chatgpt.com/codex/install.ps1 | iex"
+  : LINUX
+    ? "wget -qO- https://chatgpt.com/codex/install.sh | sh"
+    : "curl -fsSL https://chatgpt.com/codex/install.sh | sh";
+
 /** `args` run with the program the app found, by its full path (`bare` when none): a new terminal may not have its
  *  folder on PATH yet. */
 function withPath(path: string | null, bare: string, args: string): string {

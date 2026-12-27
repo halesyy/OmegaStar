@@ -75,22 +75,32 @@ impl Office {
         }
     }
 
-    pub async fn complete_setup(&self, company_name: String, ceo_name: String, title: Option<String>) -> Result<Company> {
+    /// Sets the company up, with `harness` as what its employees run on.
+    pub async fn complete_setup(&self, company_name: String, ceo_name: String, title: Option<String>, harness: Harness) -> Result<Company> {
         if company_name.trim().is_empty() || ceo_name.trim().is_empty() {
             return Err(AppError::invalid("company name and your name are required"));
         }
         let email = signed_in(&self.settings()?).await.and_then(|a| a.email);
-        let c = Self::edit_org(&self.db(), |org| {
-            org.company = Company {
-                name: company_name.trim().into(),
-                ceo_name: ceo_name.trim().into(),
-                title: Company::title_or_default(title.as_deref()),
-                email,
-                reports_to: org.company.reports_to.take(),
-                image: org.company.image.take(),
-            };
-            Ok(org.company.clone())
-        })?;
+        let (s, c) = {
+            let db = self.db();
+            db.tx(|| {
+                let s = AppSettings { harness, ..db.settings()?.unwrap_or_default() };
+                db.set_settings(&s)?;
+                let c = Self::edit_org(&db, |org| {
+                    org.company = Company {
+                        name: company_name.trim().into(),
+                        ceo_name: ceo_name.trim().into(),
+                        title: Company::title_or_default(title.as_deref()),
+                        email,
+                        reports_to: org.company.reports_to.take(),
+                        image: org.company.image.take(),
+                    };
+                    Ok(org.company.clone())
+                })?;
+                Ok((s, c))
+            })?
+        };
+        self.sink().settings_changed(&s);
         self.sink().org_changed();
         Ok(c)
     }
@@ -1339,6 +1349,32 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert_eq!(other.message, "Claude Code is signed in as bob@example.com instead of ada@example.com, so routines are paused until you switch back.");
         assert_eq!(other.signed_in_as.as_deref(), Some("bob@example.com"));
         assert_eq!(account_issue(Some("Ada@Example.com"), Some(&ada)), None);
+    }
+
+    #[tokio::test]
+    async fn setup_saves_what_employees_run_on_and_a_new_hire_follows_it() {
+        let dir = temp_dir("setup-codex");
+        let office = open_office(&dir).await;
+        let before = AppSettings { max_concurrent_runs: 5, claude_path: Some("/nowhere/claude".into()), ..office.settings().unwrap() };
+        office.save_settings(before.clone()).unwrap();
+        office.complete_setup("Acme".into(), "Pat".into(), None, Harness::Codex).await.unwrap();
+        let after = office.settings().unwrap();
+        assert_eq!(after, AppSettings { harness: Harness::Codex, ..before });
+        assert_eq!(office.db().company().unwrap().unwrap().name, "Acme");
+        let ada = office.hire(crate::fixtures::employee().draft()).unwrap();
+        assert_eq!((ada.harness, harness_for(&ada, &after)), (None, Harness::Codex));
+    }
+
+    #[tokio::test]
+    async fn setup_without_a_name_saves_nothing() {
+        let dir = temp_dir("setup-blank");
+        let office = open_office(&dir).await;
+        let before = office.db().settings().unwrap();
+        for (company, you) in [(" ", "Pat"), ("Acme", "")] {
+            office.complete_setup(company.into(), you.into(), None, Harness::Codex).await.unwrap_err();
+        }
+        let db = office.db();
+        assert_eq!((db.settings().unwrap(), db.company().unwrap()), (before, None));
     }
 
     #[cfg(unix)]
