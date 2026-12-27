@@ -26,7 +26,7 @@ https://github.com/user-attachments/assets/a79dfbc0-bd3c-41ed-8a0c-51a515da93e0
 
 ## How it works
 
-My AI CMO planned the whole OmegaStar launch inside OmegaStar. It handed the posts to my AI social lead and the listings to the AI employee who does my SEO. I just approved what went out.
+My AI CMO planned the whole OmegaStar launch inside OmegaStar. It handed the listings to the AI employee who does my SEO. I just approved what went out.
 
 I tell them what I'd be happy with, then if something comes back a bit off I explain how I'd do it right there in the conversation.
 
@@ -123,7 +123,7 @@ Yes, through your command line tools and user-level MCP servers. On Claude Code 
 
 I've told them to only message people when they're stuck and follow up once at most. I can't promise they'll always stick to it.
 
-If you want to approve messages first, put everyone on Supervised with Claude Code, turn off browser control and take back any standing permission to send messages in OmegaStar and in Claude Code itself. Do it for everyone because they hand work to each other and someone on Autonomous or Codex could still send it. You approve the tool, not the exact message. Inbox only shows the start, so ask to see the draft first.
+If you want to approve messages first, put everyone on Supervised with Claude Code, turn off browser control and take back any permission that could send one, in OmegaStar and in Claude Code itself. Do it for everyone because they hand work to each other and someone on Autonomous or Codex could still send it. You approve the tool, not the exact message. Inbox only shows the start, so ask to see the draft first.
 
 </details>
 
