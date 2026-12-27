@@ -2,12 +2,11 @@ import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Marked, type Tokens } from "marked";
 import DOMPurify from "dompurify";
 import { decoded } from "../lib/format";
+import { isLocal, linkPath, ROOT } from "../lib/localPath";
 import { openInApp, ReaderContext, textFile } from "../lib/reader";
 import { Lightbox, loadImage, type Shot } from "./Lightbox";
 
 const EXT = "png|jpe?g|gif|webp";
-/** Where a full local path starts: `/`, `~/` or a drive (`C:\`). */
-const ROOT = String.raw`(?:/|~/|[A-Za-z]:[\\/])`;
 /** A local image path, spaces and all ("/Users/me/Library/Application Support/shot.png"). */
 const IMAGE_PATH = new RegExp(String.raw`^${ROOT}[^\n]*\.(?:${EXT})$`, "i");
 /** `![caption](/full/path.png)`, which marked leaves as text when the path has a space in it. */
@@ -24,11 +23,6 @@ const imageCode = (path: string, alt = "") =>
 // DOMPurify drops file: and C:\ hrefs and a bare /Users/... href would resolve inside the webview.
 const OPEN_PATH = new RegExp(String.raw`^${ROOT}\S+$`);
 const pathAttrs = (path: string) => `class="md-path" data-open-path="${esc(path)}" title="Open"`;
-const LOCAL = new RegExp(`^${ROOT}`);
-/** The local path a link points at, or null for a web link. A file URL of a drive path (`file:///C:/notes.md`) loses
- *  the slash before its drive, which Windows does not take as part of a path. */
-const linkPath = (href: string) =>
-  href.startsWith("file://") ? decoded(href.slice(7)).replace(/^\/(?=[A-Za-z]:[\\/])/, "") : LOCAL.test(href) ? decoded(href) : null;
 
 const md = new Marked({ gfm: true, breaks: false, async: false });
 md.use({
@@ -72,6 +66,11 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   if (node.tagName === "A") {
     node.setAttribute("target", "_blank");
     node.setAttribute("rel", "noreferrer noopener");
+  }
+  // HTML written into the message can name these too, so every path is checked here, last.
+  for (const name of ["data-open-path", "data-image-path"]) {
+    const path = node.getAttribute(name);
+    if (path !== null && !isLocal(path)) node.removeAttribute(name);
   }
 });
 
