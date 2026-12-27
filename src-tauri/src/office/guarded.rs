@@ -672,7 +672,8 @@ impl Office {
             *old = card.clone();
             true
         };
-        if lock(&self.0.active).values_mut().any(|a| swap(&mut a.cards, &mut a.needs_you)) {
+        if let Some((id, a)) = lock(&self.0.active).iter_mut().find_map(|(id, a)| swap(&mut a.cards, &mut a.needs_you).then_some((id, a))) {
+            self.keep_cards(id, a);
             return Ok(());
         }
         let runs = match &topic {
@@ -692,6 +693,7 @@ impl Office {
             Some(a) => {
                 a.needs_you.push(message.clone());
                 a.cards.push(card.clone());
+                self.keep_cards(run_id, a);
                 true
             }
             None => false,

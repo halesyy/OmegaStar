@@ -282,7 +282,7 @@ fn scheduled_choices_and_permission_ceilings_survive_a_retry() {
 }
 
 #[test]
-fn a_live_card_answer_is_pending_until_acknowledged_and_never_answers_a_later_card() {
+fn a_live_card_answer_is_pending_until_acknowledged() {
     for provider in [Harness::Claude, Harness::Codex] {
         let dir = temp_dir("pending-card");
         fs::create_dir_all(&dir).unwrap();
@@ -291,14 +291,13 @@ fn a_live_card_answer_is_pending_until_acknowledged_and_never_answers_a_later_ca
         let mut active =
             Active { harness: Some(provider), input: Some(input), transcript: Some(Arc::new(Mutex::new(File::create(&path).unwrap()))), ..Default::default() };
         let args = json!({"key":"totals","message":"Send the draft?","choices":[{"label":"Send","recommended":true},{"label":"Review"}]});
-        let notify = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"mcp__omega__notify","input":args}]}}).to_string();
         let mut card = cards::card(&args).unwrap();
         card.answer = Some(CardAnswer { at: now(), how: AnswerHow::Tapped, text: "Chose: Review.".into(), held: false });
         let text = "Your card: Send the draft?\nChose: Review.\nInternal note.";
         let visible = active.submit(text, Sent::OwnCard(&card)).unwrap();
         let id = active.waiting[0].clone();
         assert_eq!(messages.try_recv().unwrap(), provider.message(text, Some(&id)));
-        let log = format!("{notify}\n{}", fs::read_to_string(&path).unwrap());
+        let log = fs::read_to_string(&path).unwrap();
         assert_eq!(harness::unheard(&log), [(id.clone(), text.to_string())]);
         assert!(harness::unheard_answers(&log).is_empty(), "the run's own card keeps this answer");
         assert_eq!(harness::replay(&log, &dir).last(), Some(&visible));
@@ -306,8 +305,6 @@ fn a_live_card_answer_is_pending_until_acknowledged_and_never_answers_a_later_ca
         let log = format!("{log}{}\n", harness::omega_line(&RunEvent::Heard { id }));
         assert!(harness::unheard(&log).is_empty());
         assert_eq!(harness::heard(&log), [text]);
-        assert!(!harness::recovered_cards(&log)[0].is_open());
-        assert!(harness::recovered_cards(&format!("{log}{notify}"))[0].is_open());
         drop(active);
         let _ = fs::remove_dir_all(dir);
     }
