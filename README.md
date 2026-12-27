@@ -31,7 +31,7 @@ https://github.com/user-attachments/assets/5472d0ea-ca56-450e-84a0-e0706cde5459
 
 <p align="center"><img src=".github/assets/teach.jpg" alt="The owner says refunds under $50 are fine from now on, and the employee writes the rule into its refunds skill" width="100%"></p>
 
-New employees are Supervised. On Claude Code, a command or outside tool you haven't allowed, other than browser control, waits in the Inbox until you choose **Allow once** or **Always allow**. Employees you switch to Codex don't ask, so keep work you want to approve first on Claude Code.
+New employees are Supervised. On Claude Code, a command or outside tool that needs your permission, other than browser control, waits in the Inbox until you choose **Allow once** or **Always allow**. Employees you switch to Codex don't ask, so keep work you want to approve first on Claude Code.
 
 ## Quickstart
 
@@ -70,7 +70,7 @@ OpenClaw and Hermes Agent are personal agents with their own runtime, tools and 
 <details>
 <summary><b>Is it safe to give employees my computer?</b></summary>
 
-Employees run under your login, and on Claude Code there is no sandbox. Supervised employees on Claude Code can read, change and delete files in their own folder and any folder you granted in an earlier version, manage their own schedules and skills, hand work to colleagues, use the tools you've allowed in OmegaStar or in Claude Code itself, and use your signed-in Chrome while browser control is on. Any other command or tool that needs permission waits for you in the Inbox. On Codex they never stop to ask: their commands can change files only in those same folders and temporary folders, with open internet access. Commands you've already allowed in Codex itself, and MCP servers you've set up there, run without that limit. Autonomous employees can run commands across your computer without asking, including commands that delete data.
+Employees run under your login, and on Claude Code there is no sandbox. Supervised employees on Claude Code can read, change and delete files in their own folder and any folder you granted in an earlier version, manage their own schedules and skills, hand work to colleagues, use the tools you've allowed in OmegaStar or in Claude Code itself, and use your signed-in Chrome while browser control is on. Any other command or tool that needs permission waits for you in the Inbox. On Codex they never stop to ask: their commands can read any file you can and use the internet, but change files only in those same folders and temporary folders. Commands you've already allowed in Codex itself, and MCP servers you've set up there, run without that limit. Autonomous employees can run commands across your computer without asking, including commands that delete data.
 
 Browser control and automatic tidying start on. On Claude Code, browser control needs the Claude in Chrome extension and a paid Claude plan, not an API account. On Codex it needs the ChatGPT app and can drive your Mac's other apps too. Change either one, or remove folders and allowed tools, on the employee's page, under **Settings**.
 
