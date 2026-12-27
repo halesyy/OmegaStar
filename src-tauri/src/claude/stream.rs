@@ -1000,6 +1000,61 @@ mod tests {
         assert_eq!(blocks.iter().map(|d| d.suggested_rule.as_str()).collect::<Vec<_>>(), ["Bash(npm:*)"]);
     }
 
+    /// The rule and brief of each denial in a run whose one call of `tool` with `input` was denied.
+    fn denials(tool: &str, input: Value) -> Vec<(String, String)> {
+        denials_of(tool.into(), &input, home()).into_iter().map(|d| (d.suggested_rule, d.brief)).collect()
+    }
+
+    #[test]
+    fn a_denied_skill_or_site_is_allowed_by_name() {
+        assert_eq!(denials("Skill", json!({ "skill": "plant-beds", "args": "north" })), pairs(&[("Skill(plant-beds)", "plant-beds")]));
+        let page = "https://sow.example.com@Beds.example.org:8443/a?b=c";
+        assert_eq!(denials("WebFetch", json!({ "url": page, "prompt": "p" })), pairs(&[("WebFetch(domain:beds.example.org)", page)]));
+        assert_eq!(denials("WebSearch", json!({ "query": "seeds" })), pairs(&[("WebSearch", "seeds")]));
+    }
+
+    #[test]
+    fn a_name_no_rule_can_hold_asks_for_the_whole_tool() {
+        for (tool, input) in [
+            ("Write", json!({ "file_path": "beds/plan.md" })),
+            ("Write", json!({ "file_path": "/garden/beds/../plan.md" })),
+            ("Edit", json!({ "file_path": "/garden/plan.md\nshed" })),
+            ("Read", json!({})),
+            ("Skill", json!({ "skill": "sow) Bash(rm" })),
+            ("WebFetch", json!({ "url": "http://[::1]/a" })),
+            ("WebFetch", json!({ "url": "beds" })),
+        ] {
+            assert_eq!(denials(tool, input.clone())[0].0, tool, "{input}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_denied_file_is_allowed_by_its_path() {
+        assert_eq!(denials("Write", json!({ "file_path": "/garden/plan [1].md", "content": "x" })), pairs(&[(r"Edit(//garden/plan \[1\].md)", "/garden/plan [1].md")]));
+        assert_eq!(denials("Edit", json!({ "file_path": "/garden/plan.md" })), pairs(&[("Edit(//garden/plan.md)", "/garden/plan.md")]));
+        assert_eq!(denials("NotebookEdit", json!({ "notebook_path": "/garden/beds.ipynb" })), pairs(&[("Edit(//garden/beds.ipynb)", "/garden/beds.ipynb")]));
+        assert_eq!(denials("Read", json!({ "file_path": "/tmp/omega-no-such-file.md" })), pairs(&[("Read(//tmp/omega-no-such-file.md)", "/tmp/omega-no-such-file.md")]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_denied_file_is_allowed_by_its_path() {
+        assert_eq!(denials("Write", json!({ "file_path": r"Q:\garden\plan.md" })), pairs(&[("Edit(//q/garden/plan.md)", "Q:/garden/plan.md")]));
+        assert_eq!(denials("Write", json!({ "file_path": r"\\shed\garden\plan.md" }))[0].0, "Write");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_denied_file_behind_a_link_asks_for_both_of_its_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(base.join("beds")).unwrap();
+        std::os::unix::fs::symlink(base.join("beds"), base.join("link")).unwrap();
+        let rules: Vec<String> = denials("Write", json!({ "file_path": base.join("link/new/plan.md") })).into_iter().map(|(rule, _)| rule).collect();
+        assert_eq!(rules, ["link", "beds"].map(|folder| format!("Edit(/{}/{folder}/new/plan.md)", base.display())));
+    }
+
     /// How many times Chrome is told down over `lines`, each read `secs` seconds into the run.
     fn chrome_downs(lines: &[(i64, String)]) -> usize {
         let start = chrono::Utc::now();
