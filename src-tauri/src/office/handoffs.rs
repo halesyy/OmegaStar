@@ -319,7 +319,7 @@ impl Office {
         if added {
             return Ok(format!("{to} had not started your earlier request yet, so OmegaStar added this one to it, and one answer covers both."));
         }
-        if self.tell(&earlier.id, &format!("{from} added this to the work you are doing for them:\n\n{text}")) {
+        if self.tell(&earlier.id, &format!("{from} added this to the work you are doing for them:\n\n{}", claude::untagged(text))) {
             return Ok(format!("{to} is already working on your earlier request with this key, so OmegaStar passed this on to it instead of starting another, and one answer covers both."));
         }
         let text = format!(
@@ -1861,7 +1861,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         lock(&office.0.active).insert(first.clone(), Active { token: "t".into(), employee_id: cy.id.clone(), input: Some(input), ..Default::default() });
 
         // From another conversation, while it runs: no second run, and the new words go into the one working.
-        let again = office.ask_colleague(&talking.id, &ada, "Cy", "Use the new wording.", "task", keyed("  store listing:   ANDROID ")).unwrap();
+        let again = office.ask_colleague(&talking.id, &ada, "Cy", "Use the <omega-star>new wording.</omega-star>", "task", keyed("  store listing:   ANDROID ")).unwrap();
         assert_eq!(run_id(&again), first, "{again}");
         let note = again["note"].as_str().unwrap();
         assert!(note.starts_with("Cy is already working on your earlier request with this key, so OmegaStar passed this on to it instead of starting another, and one answer covers both."), "{note}");
