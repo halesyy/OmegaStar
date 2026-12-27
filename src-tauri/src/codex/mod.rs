@@ -145,8 +145,9 @@ pub(crate) fn response_to(v: &Value, id: u64) -> Option<std::result::Result<Valu
     })
 }
 
-/// Starts `codex app-server`, opens the session and asks each of `calls` in turn: each answer, or why it failed.
-/// The server is stopped when the answers are in. Asked from the system's temp folder, outside any project.
+/// Starts `codex app-server`, opens the session and asks each of `calls` in turn: each answer, or why it failed, up to
+/// the first it leaves unanswered. The server is stopped when the answers are in. Asked from the system's temp folder,
+/// outside any project.
 async fn ask(program: &Path, calls: &[(&str, Value)]) -> Result<Vec<std::result::Result<Value, String>>> {
     let mut c = command(program);
     c.args(["app-server"]).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
@@ -155,8 +156,8 @@ async fn ask(program: &Path, calls: &[(&str, Value)]) -> Result<Vec<std::result:
         return Err(AppError::internal("could not talk to Codex"));
     };
     let mut lines = BufReader::new(stdout).lines();
+    let mut answers = vec![];
     let talk = async {
-        let mut answers = vec![];
         let all = std::iter::once(("initialize", initialize_params())).chain(calls.iter().map(|(m, p)| (*m, p.clone())));
         for (id, (method, params)) in all.enumerate() {
             let id = id as u64 + 1;
@@ -174,11 +175,14 @@ async fn ask(program: &Path, calls: &[(&str, Value)]) -> Result<Vec<std::result:
                 answers.push(answer);
             }
         }
-        Some(answers)
+        Some(())
     };
-    let answers = tokio::time::timeout(ASK_LIMIT, talk).await.ok().flatten();
+    let _ = tokio::time::timeout(ASK_LIMIT, talk).await;
     let _ = child.kill().await;
-    answers.ok_or_else(|| AppError::internal("Codex did not answer"))
+    if answers.is_empty() {
+        return Err(AppError::internal("Codex did not answer"));
+    }
+    Ok(answers)
 }
 
 /// The models Codex offers, as its own picker lists them: hidden ones left out, its default first. Pure.

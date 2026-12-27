@@ -512,6 +512,16 @@ fn ubuntus_permission_is_read_from_a_command_in_the_sandbox() {
     assert_eq!(ubuntu::allows(None), None);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_quitting_on_a_question_keeps_the_answers_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let codex = dir.path().join("codex");
+    fixtures::program(&codex, "#!/bin/sh\nread -r a\necho '{\"id\":1,\"result\":{}}'\nread -r a\nread -r a\necho '{\"id\":2,\"result\":\"signed in\"}'\nread -r a\n");
+    let answers = ask(&codex, &[("account/read", json!({})), ubuntu::probe()]).await.unwrap();
+    assert_eq!(answers, [Ok(json!("signed in"))]);
+}
+
 #[test]
 fn a_run_ubuntu_stopped_says_so_in_plain_words() {
     for refusal in REFUSALS {
