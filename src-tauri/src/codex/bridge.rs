@@ -327,6 +327,12 @@ fn resumable(r: &Value, id: &str, cwd: &Path, expected: &str) -> bool {
 /// Why a Supervised run doesn't start on a Codex that ignores its permission profile.
 const NOT_HELD: &str = "this version of Codex can't keep a Supervised employee to its folders. Update Codex, then try again";
 
+/// Why no thread started, for the person. Codex before 0.133 can't read the profile, and says so in its code's own
+/// words. Pure.
+pub(super) fn start_error(e: String) -> String {
+    if e.contains("FilesystemPermissionToml") { NOT_HELD.into() } else { e }
+}
+
 async fn open_thread(
     server: &mut Server,
     c: &BridgeConfig,
@@ -341,7 +347,7 @@ async fn open_thread(
             Err(e) => eprintln!("codex bridge: could not resume ({e}), rebuilding from office records"),
         }
     }
-    let r = server.call("thread/start", thread_params(settings, None), tr).await?;
+    let r = server.call("thread/start", thread_params(settings, None), tr).await.map_err(start_error)?;
     if !holds(settings, &r) {
         return Err(NOT_HELD.into());
     }

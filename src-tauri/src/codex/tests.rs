@@ -458,7 +458,39 @@ fn a_supervised_run_keeps_off_its_own_settings_and_the_phone_pairing() {
         files[path(&s.data_dir, "remote.json")] = json!("deny");
         files[path(&s.data_dir, "remote.json.partial")] = json!("deny");
     }
-    assert_eq!(c.permissions, Some(json!({ "extends": ":workspace", "filesystem": files, "network": { "enabled": true } })));
+    assert_eq!(c.permissions, Some(json!({ "extends": ":workspace", "workspace_roots": {}, "filesystem": files, "network": { "enabled": true } })));
+}
+
+#[test]
+fn a_workspace_named_like_a_pattern_is_granted_as_a_root() {
+    let odd = ["/work/Site [2026]", "/work/what?", "/work/*new"].map(PathBuf::from);
+    let p = supervised_profile(Path::new(HOME), &[&odd[..], &["/work/site".into()]].concat(), Path::new("/office"));
+    assert_eq!(p["workspace_roots"], json!({ "/work/Site [2026]": true, "/work/what?": true, "/work/*new": true }));
+    let files = p["filesystem"].as_object().unwrap();
+    assert_eq!(files.iter().filter(|(_, access)| *access == "write").map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/work/site"]);
+}
+
+#[test]
+fn a_missing_tools_file_is_written_first_where_codex_would_leave_a_folder() {
+    let dir = fixtures::temp_dir("codex-tools-file");
+    let mut s = codex_snapshot(fixtures::employee());
+    s.employee_dir = dir.clone();
+    let run = Run::new("e1", fixtures::task("Tidy up"), "Go.".into(), chrono::Utc::now());
+    let written = |s: &Snapshot| prepare(s, &run).files.into_iter().find(|(p, _)| p.ends_with(".mcp.json")).map(|(_, text)| text);
+    assert_eq!(written(&s), cfg!(windows).then(|| r#"{"mcpServers":{}}"#.to_string()));
+    std::fs::write(dir.join(".mcp.json"), "{}").unwrap();
+    assert_eq!(written(&s), None, "their own is left alone");
+    std::fs::remove_file(dir.join(".mcp.json")).unwrap();
+    s.employee.clearance = Clearance::Autonomous;
+    assert_eq!(written(&s), None, "nothing is kept from an Autonomous employee");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_old_codex_is_asked_to_be_updated() {
+    let old = "failed to load configuration: data did not match any variant of untagged enum FilesystemPermissionToml\nin `permissions`\n";
+    assert!(bridge::start_error(old.into()).contains("Update Codex"));
+    assert_eq!(bridge::start_error("not signed in".into()), "not signed in");
 }
 
 #[cfg(unix)]
