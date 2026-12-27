@@ -36,6 +36,14 @@ pub(crate) fn locate_cli(name: &str, override_path: Option<&str>) -> Option<Path
                         .join(format!("{name}.cmd")),
                 );
             }
+            // Codex's own installer puts it here, and an app already open keeps the PATH from before the install.
+            if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|_| name == "codex") {
+                paths.push(
+                    PathBuf::from(local)
+                        .join(r"Programs\OpenAI\Codex\bin")
+                        .join(&executable),
+                );
+            }
         } else {
             paths.push(PathBuf::from("/opt/homebrew/bin").join(name));
             paths.push(PathBuf::from("/usr/local/bin").join(name));
