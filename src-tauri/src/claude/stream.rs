@@ -6,16 +6,62 @@ use crate::harness::{tool_brief, Update as Parsed};
 use crate::harness::{merge_outcome, recover_attempt, replay, transcript_outcome, omega_line, last_total, office_calls, run_cost, steered, unheard};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::{Component, Prefix};
 
 fn percent_of(utilization: f64) -> f64 {
     ((utilization * 1000.0).round() / 10.0).clamp(0.0, 100.0)
 }
 
+/// The rule that allows a denied call that names no file: every command of its program, or the one skill or site. A name
+/// no rule can hold leaves the whole tool.
 fn suggested_rule(tool: &str, input: &Value) -> String {
-    match (tool, input.get("command").and_then(|c| c.as_str()).and_then(|c| c.split_whitespace().next())) {
-        ("Bash", Some(word)) => format!("Bash({word}:*)"),
-        _ => tool.to_string(),
+    let holds = |name: &str, extra: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
+    let name = match tool {
+        "Bash" => input["command"].as_str().and_then(|c| c.split_whitespace().next()).map(|program| format!("{program}:*")),
+        "Skill" => input["skill"].as_str().filter(|skill| holds(skill, "-_:./")).map(str::to_string),
+        "WebFetch" => input["url"]
+            .as_str()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .and_then(|url| url.host_str().filter(|host| holds(host, "-.")).map(|host| format!("domain:{host}"))),
+        _ => None,
+    };
+    name.map_or_else(|| tool.to_string(), |name| format!("{tool}({name})"))
+}
+
+/// The rule that lets a file tool reach a path, and the input that gives it. Claude Code holds a path only in `Edit`,
+/// for every tool that writes, and in `Read`: it ignores one in `Write`.
+fn file_rule(tool: &str) -> Option<(&'static str, &'static str)> {
+    match tool {
+        "Write" | "Edit" => Some(("Edit", "file_path")),
+        "NotebookEdit" => Some(("Edit", "notebook_path")),
+        "Read" => Some(("Read", "file_path")),
+        _ => None,
     }
+}
+
+/// A full path on this computer's own disks that a rule can spell. A line break would start a second pattern.
+fn rule_holds(path: &Path) -> bool {
+    path.is_absolute()
+        && !path.to_string_lossy().contains(char::is_control)
+        && path.components().all(|part| match part {
+            Component::Prefix(p) => matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+            Component::ParentDir => false,
+            _ => true,
+        })
+}
+
+/// The paths a call to the file at `path` must be allowed: as given and, past a link, where it leads, since Claude Code
+/// checks both. It treats the Mac's own links (`/tmp` to `/private/tmp`) as one place. Empty when no rule can hold one.
+fn paths_to_allow(path: &str) -> Vec<PathBuf> {
+    let given = PathBuf::from(path);
+    if !rule_holds(&given) {
+        return vec![];
+    }
+    let real = given
+        .ancestors()
+        .find_map(|up| Some(std::fs::canonicalize(up).ok()?.join(given.strip_prefix(up).ok()?).components().collect::<PathBuf>()))
+        .filter(|real| rule_holds(real) && ![rule_path(&given), format!("//private{}", &rule_path(&given)[1..])].contains(&rule_path(real)));
+    std::iter::once(given).chain(real).collect()
 }
 
 /// The commands a Bash line runs, split where Claude Code checks each one on its own: at `&&`, `||`, `;`, `|` and line
@@ -87,17 +133,25 @@ fn programs_of(command: &str) -> Option<Vec<(&str, &str)>> {
     Some(programs)
 }
 
-/// What a denied call asks to allow. Claude Code checks each command of a Bash line on its own, so a line that runs
-/// several programs (`cd app && npm test`) is one denial per program, each with its own rule. Anything else is one.
+/// What a denied call asks to allow, as narrowly as a rule can hold it. Claude Code checks each command of a Bash line on
+/// its own, so a line that runs several programs (`cd app && npm test`) is one denial per program, each with its own
+/// rule. A file is one denial per path to it (`paths_to_allow`). Anything else is one.
 fn denials_of(tool: String, input: &Value, home: &Path) -> Vec<Denial> {
+    let denial = |brief: String, suggested_rule: String| Denial { tool: tool.clone(), brief, suggested_rule };
+    if let Some((rule, key)) = file_rule(&tool) {
+        let paths = input[key].as_str().map(paths_to_allow).unwrap_or_default();
+        if !paths.is_empty() {
+            return paths.iter().map(|path| denial(tool_brief(&json!({ key: path }), home), format!("{rule}({})", rule_path(path)))).collect();
+        }
+    }
     let programs = match input["command"].as_str() {
         Some(command) if tool == "Bash" => programs_of(command).unwrap_or_default(),
         _ => vec![],
     };
     if programs.len() < 2 {
-        return vec![Denial { brief: tool_brief(input, home), suggested_rule: suggested_rule(&tool, input), tool }];
+        return vec![denial(tool_brief(input, home), suggested_rule(&tool, input))];
     }
-    programs.into_iter().map(|(program, part)| Denial { tool: tool.clone(), brief: clip(&one_line(part), 160), suggested_rule: format!("Bash({program}:*)") }).collect()
+    programs.into_iter().map(|(program, part)| denial(clip(&one_line(part), 160), format!("Bash({program}:*)"))).collect()
 }
 
 /// The rule that allows every tool of an MCP server: `mcp__claude-in-chrome__*` for

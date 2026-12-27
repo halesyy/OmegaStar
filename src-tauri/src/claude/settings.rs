@@ -61,7 +61,7 @@ const AUTO_MODE_ALLOW: &str = "OmegaStar Role Work: in an OmegaStar run (see Env
 
 /// `path`, which is absolute, as a permission rule spells it: `//`, then the path from the root with a Windows drive as
 /// its small letter (`C:\Users` is `//c/Users`), and gitignore's pattern characters escaped so each means itself.
-fn rule_path(path: &Path) -> String {
+pub(super) fn rule_path(path: &Path) -> String {
     let mut out = String::from("/");
     for part in path.components() {
         let name = match part {
