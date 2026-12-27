@@ -655,7 +655,8 @@ impl Office {
 
     /// The cards and flags `keep_cards` kept of a run's latest attempt; `None` when it changed none.
     fn kept_cards(&self, run_id: &str) -> Option<(Vec<Card>, Vec<String>)> {
-        serde_json::from_str(&fs::read_to_string(self.run_dir(run_id).join(CARDS)).ok()?).ok()
+        let text = fs::read_to_string(self.run_dir(run_id).join(CARDS)).ok()?;
+        serde_json::from_str(&text).inspect_err(|e| log!("run {run_id}: could not read back the cards it had raised: {e}")).ok()
     }
 
     fn transcript_path(&self, id: &str) -> PathBuf {

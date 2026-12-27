@@ -4765,24 +4765,46 @@ mod tests {
         office.shutdown();
         office = open_office(&dir).await;
         assert_eq!(asked(&office), settled);
+
+        // What the next attempt asks joins what the earlier ones did.
+        claim(&office);
+        office.notify_tool(&run.id, &ada, &json!({ "message": "Which colour?", "key": "colour", "question": true })).unwrap();
+        office.shutdown();
+        let (cards, needs_you) = asked(&open_office(&dir).await);
+        assert_eq!(cards[..settled.0.len()], settled.0);
+        assert_eq!(needs_you, [settled.1, vec!["Which colour?".into()]].concat());
     }
 
     #[tokio::test]
-    async fn a_run_that_had_ended_when_omegastar_stopped_keeps_its_cards() {
-        let dir = temp_path("ended-cards");
-        let ada = fixtures::employee();
-        let office = claiming_office(&dir, &[&ada]).await;
-        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
-        assert_eq!(office.claim_runnable().unwrap().0.len(), 1);
-        fs::create_dir_all(office.run_dir(&run.id)).unwrap();
-        office.notify_tool(&run.id, &ada, &json!({ "message": "Which venue?", "key": "venue", "question": true })).unwrap();
-        let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 2, "duration_ms": 900, "result": "Asked.", "permission_denials": [] });
-        fs::write(office.transcript_path(&run.id), done.to_string()).unwrap();
-        office.shutdown();
-        let ran = open_office(&dir).await.run(&run.id).unwrap();
-        assert_eq!((ran.state, ran.summary.as_deref()), (RunState::Succeeded, Some("Asked.")));
-        assert_eq!(ran.needs_you, ["Which venue?"]);
-        assert!(ran.cards.len() == 1 && ran.cards[0].is_open());
+    async fn a_run_settled_as_omegastar_opens_keeps_its_cards() {
+        let helper = helpers_line(json!([{ "task_id": "b1", "task_type": "local_agent", "description": "Read the quotes" }]));
+        // Its transcript, whether OmegaStar has now crashed under it too often to start it again, and how it ends.
+        for (name, transcript, given_up, state, loose_ends) in [
+            ("ended", vec![result_line("Asked.")], false, RunState::Succeeded, false),
+            ("cut-off", vec![helper, result_line("Asked.")], true, RunState::Succeeded, true),
+            ("lost", vec![], true, RunState::Lost, false),
+        ] {
+            let dir = temp_path(name);
+            let ada = fixtures::employee();
+            let office = claiming_office(&dir, &[&ada]).await;
+            let mut run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+            run.crashes = if given_up { crate::office::CRASH_RETRIES } else { 0 };
+            office.db().save_run(&run).unwrap();
+            assert_eq!(office.claim_runnable().unwrap().0.len(), 1);
+            fs::create_dir_all(office.run_dir(&run.id)).unwrap();
+            office.notify_tool(&run.id, &ada, &json!({ "message": "Which venue?", "key": "venue", "question": true })).unwrap();
+            fs::write(office.transcript_path(&run.id), transcript.join("\n")).unwrap();
+            office.shutdown();
+            if given_up {
+                fs::write(dir.join(crate::office::RUNNING_MARKER), "{}").unwrap();
+            }
+            let ran = open_office(&dir).await.run(&run.id).unwrap();
+            assert_eq!(ran.state, state, "{name}");
+            assert!(ran.cards[0].is_open(), "{name}");
+            let asked: Vec<_> = ran.cards.iter().map(|c| c.message.clone()).collect();
+            assert_eq!((asked[0].as_str(), asked.len()), ("Which venue?", 1 + usize::from(loose_ends)), "{name}");
+            assert_eq!(ran.needs_you, asked, "{name}");
+        }
     }
 
     #[cfg(unix)]
