@@ -20,6 +20,7 @@ mod own_page;
 mod own_skills;
 mod power;
 mod proxy;
+mod quick_ask;
 mod reader;
 mod remote;
 mod rewrite;
@@ -392,6 +393,9 @@ pub fn run() {
             }
         }
     });
+    // Quick ask's. Even unused, it would wake a Linux app 20 times a second.
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
     builder
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A login-item relaunch while already running must not pop the window.
@@ -476,16 +480,26 @@ pub fn run() {
                 keep_alive_after_crash(app.handle());
             }
             build_tray(app, office.clone(), &sink)?;
-            app.manage(office);
+            app.manage(office.clone());
+            // After `manage`: on Windows, making a window lets the main window's page start calling commands.
+            if let Err(e) = office.settings().and_then(|s| quick_ask::apply(app.handle(), s.quick_ask)) {
+                log!("could not turn quick ask on: {e}");
+            }
             if !background {
                 show_main(app.handle());
             }
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                WindowEvent::Focused(false) if window.label() == quick_ask::WINDOW => {
+                    let _ = window.hide();
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![

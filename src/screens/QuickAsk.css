@@ -1,0 +1,11 @@
+/* The quick ask box: the command menu's list and foot under one field, filling its own small window. */
+.qa { display: flex; flex-direction: column; height: 100vh; background: var(--surface); border: 1px solid var(--line-strong); }
+.qa textarea { flex: 1; padding: 14px 16px; border: 0; background: transparent; font-size: var(--t-md); line-height: 1.5; color: var(--ink); outline: none; resize: none; }
+.qa textarea:focus-visible { box-shadow: none; }
+.qa textarea::placeholder { color: var(--muted); }
+.qa:has(.palette-list) textarea { flex: none; height: 52px; }
+.qa .palette-list { flex: 1; max-height: none; }
+.qa .palette-foot { flex: none; }
+.qa .palette-foot > :first-child { flex: 1; min-width: 0; }
+.qa .palette-foot b { color: var(--ink); font-weight: 600; }
+.qa .qa-error { display: block; overflow: hidden; color: var(--err-text); text-overflow: ellipsis; white-space: nowrap; }

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { call, errorMessage } from "../api/client";
 import { useQuery } from "../lib/hooks";
-import { capitalize } from "../lib/format";
+import { capitalize, LINUX, MOD } from "../lib/format";
 import { HARNESSES, HARNESS_NAME } from "../lib/harness";
 import { setTheme, useTheme, type ThemePref } from "../lib/theme";
 import { useUpdateCheck } from "../lib/update";
@@ -107,6 +107,11 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
             <Row title="Pause all schedules" desc={<Swap on={String(s.paused)}>{s.paused ? "Nobody runs on a schedule until you resume. Manual runs and conversations still work." : "Stop every schedule at once, for a holiday or a noisy week."}</Swap>}>
               <Switch checked={s.paused} onChange={(v) => change("Pause all schedules", (x) => ({ ...x, paused: v }))} label="Pause schedules" />
             </Row>
+            {!LINUX && (
+              <Row title="Quick ask from anywhere" desc={<Swap on={String(s.quickAsk)}>{s.quickAsk ? <>Press <span className="kbd">{MOD === "⌘" ? "⌘⇧I" : "Alt+Shift+I"}</span> in any app for a small box. Name someone, say what you need, and it starts a conversation with them.</> : "A shortcut that opens a small box over any app, to message someone on your team."}</Swap>}>
+                <Switch checked={s.quickAsk} onChange={(v) => change("Quick ask from anywhere", (x) => ({ ...x, quickAsk: v }))} label="Quick ask from anywhere" />
+              </Row>
+            )}
             <Row title="Time zone" desc="Schedules, checks and business hours follow it.">
               <select className="select set-select" aria-label="Time zone" value={s.timeZone ?? "UTC"} onChange={(e) => change("Time zone", (x) => ({ ...x, timeZone: e.target.value }))}>
                 {timeZones(s.timeZone ?? "UTC").map((z) => <option key={z} value={z}>{z.replace(/_/g, " ")}</option>)}

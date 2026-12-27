@@ -102,6 +102,8 @@ pub struct AppSettings {
     /// times employees read all follow it, wherever the computer is. `None` until a launch could read the computer's
     /// zone (`detect_zone`); after that it changes only when you change it.
     pub time_zone: Option<String>,
+    /// Whether a shortcut opens a small box over any app, to message someone on the team (`quick_ask`).
+    pub quick_ask: bool,
 }
 
 impl AppSettings {
@@ -133,6 +135,7 @@ impl Default for AppSettings {
             transcript_days: None,
             notifications: NotificationSettings::default(),
             time_zone: None,
+            quick_ask: false,
         }
     }
 }
