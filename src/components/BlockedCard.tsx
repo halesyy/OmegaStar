@@ -4,7 +4,7 @@ import type { EmployeeView, Run } from "../api/types";
 import { firstName } from "../lib/format";
 import { refreshOrg } from "../lib/hooks";
 import { toast } from "../lib/toasts";
-import { mcpServerName, mcpServerRule, toolName } from "../lib/rules";
+import { mcpServerName, mcpServerRule, ruleWords, toolName } from "../lib/rules";
 import { stepWords } from "./Transcript";
 import { Icon } from "./Icon";
 import { ErrorNote } from "./ui";
@@ -12,10 +12,11 @@ import "./BlockedCard.css";
 
 type Scope = "tool" | "server";
 
-/** Whether the employee can already do this without asking: the rule itself, a server wildcard, or the browser switch. */
-function covers(e: EmployeeView, rule: string): boolean {
+/** Whether the employee can already do this without asking: the rule itself, the whole tool, a server wildcard, or the
+ *  browser switch. */
+function covers(e: EmployeeView, rule: string, tool: string): boolean {
   if (e.browser && rule.startsWith("mcp__claude-in-chrome__")) return true;
-  return e.allowRules.some((r) => r === rule || (r.endsWith("__*") && rule.startsWith(r.slice(0, -1))));
+  return e.allowRules.some((r) => r === rule || r === tool || (r.endsWith("__*") && rule.startsWith(r.slice(0, -1))));
 }
 
 /** What a run was blocked on, and the way forward: allow it once or for good, and the employee retries. */
@@ -29,7 +30,7 @@ export function BlockedCard({ run, employee }: { run: Run; employee: EmployeeVie
     const server = mcpServerRule(d.tool);
     const sc: Scope = server ? scope[i] ?? "tool" : "tool";
     const rule = sc === "server" && server ? server : d.suggestedRule;
-    return { d, i, server, sc, rule, already: !!employee && covers(employee, rule) };
+    return { d, i, server, sc, rule, already: !!employee && covers(employee, rule, d.tool) };
   });
   const rules = [...new Set(rows.map((r) => r.rule))];
   const many = rows.length > 1;
@@ -64,7 +65,7 @@ export function BlockedCard({ run, employee }: { run: Run; employee: EmployeeVie
                   {r.already ? <span className="tag tag-ok">Already allowed</span> : null}
                 </span>
                 {r.d.brief ? <span className="blocked-brief"><span className="blocked-label">Tried</span><span className={stepWords(r.d.tool, r.d.brief).code ? "mono" : "blocked-prose"}>{r.d.brief}</span></span> : null}
-                <span className="blocked-brief"><span className="blocked-label">Saves</span><span className="mono">{r.rule}</span></span>
+                <span className="blocked-brief"><span className="blocked-label">Allows</span><span className="blocked-words" data-tip={r.rule}>{ruleWords(r.rule)}</span></span>
               </div>
               {r.server ? (
                 <div className="seg blocked-scope" role="group" aria-label={`What to allow for ${toolName(r.d.tool)}`}>
