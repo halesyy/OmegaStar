@@ -368,11 +368,23 @@ fn interrupted_work(s: &Snapshot, run: &Run, log: &str) -> String {
     note
 }
 
+/// `text` without the tags that mark OmegaStar's own note, whatever is left once one is taken out included: a tag
+/// written inside another (`</omega-<omega-star>star>`) leaves none behind.
+fn untagged(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for part in text.split_inclusive('>') {
+        out.push_str(part);
+        if let Some(at) = ["<omega-star>", "</omega-star>"].iter().find_map(|tag| out.strip_suffix(tag)).map(str::len) {
+            out.truncate(at);
+        }
+    }
+    out
+}
+
 /// A run's first message: its prompt, under a note OmegaStar wrote when there is one, which carries the run's
 /// frame too when `frame_in_note`. Quoted text loses the note's tags, so only OmegaStar's own note has them.
 /// The note is never stored in `run.prompt`, which holds only what the run was asked.
 pub fn first_message(s: &Snapshot, run: &Run) -> String {
-    let untagged = |t: &str| t.replace("<omega-star>", "").replace("</omega-star>", "");
     let mut body = if run.restarted && s.resume {
         RESTART_NOTE.to_string()
     } else if run.limit_retries > 0 && s.resume {
