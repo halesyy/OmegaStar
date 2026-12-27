@@ -31,7 +31,7 @@ https://github.com/user-attachments/assets/5472d0ea-ca56-450e-84a0-e0706cde5459
 
 <p align="center"><img src=".github/assets/teach.jpg" alt="The owner says refunds under $50 are fine from now on, and the employee writes the rule into its refunds skill" width="100%"></p>
 
-New employees are Supervised. On Claude Code, a tool you haven't allowed, other than browser control, waits in the Inbox until you choose **Allow once** or **Always allow**. Employees you switch to Codex don't ask, so keep work you want to approve first on Claude Code.
+New employees are Supervised. On Claude Code, a command or outside tool you haven't allowed, other than browser control, waits in the Inbox until you choose **Allow once** or **Always allow**. Employees you switch to Codex don't ask, so keep work you want to approve first on Claude Code.
 
 ## Quickstart
 
@@ -70,9 +70,9 @@ OpenClaw and Hermes Agent are personal agents with their own runtime, tools and 
 <details>
 <summary><b>Is it safe to give employees my computer?</b></summary>
 
-Employees run under your login, and on Claude Code there is no sandbox. Supervised employees on Claude Code can edit files in their own folder and any folder you granted in an earlier version, use the tools you've allowed in OmegaStar or in Claude Code itself, and use your signed-in Chrome while browser control is on. They ask before anything else. On Codex they never stop to ask: their commands can change files only in those same folders and temporary folders, with open internet access. Commands you've already allowed in Codex itself, and MCP servers you've set up there, run without that limit. Autonomous employees can run commands across your computer without asking, including commands that delete data.
+Employees run under your login, and on Claude Code there is no sandbox. Supervised employees on Claude Code can read, change and delete files in their own folder and any folder you granted in an earlier version, manage their own schedules and skills, hand work to colleagues, use the tools you've allowed in OmegaStar or in Claude Code itself, and use your signed-in Chrome while browser control is on. Any other command or tool that needs permission waits for you in the Inbox. On Codex they never stop to ask: their commands can change files only in those same folders and temporary folders, with open internet access. Commands you've already allowed in Codex itself, and MCP servers you've set up there, run without that limit. Autonomous employees can run commands across your computer without asking, including commands that delete data.
 
-Browser control and automatic tidying start on. On Claude Code, browser control needs the Claude in Chrome extension. On Codex it needs the ChatGPT app and can drive your Mac's other apps too. Change either one on the employee's page, under **Settings**.
+Browser control and automatic tidying start on. On Claude Code, browser control needs the Claude in Chrome extension and a paid Claude plan, not an API account. On Codex it needs the ChatGPT app and can drive your Mac's other apps too. Change either one, or remove folders and allowed tools, on the employee's page, under **Settings**.
 
 </details>
 
@@ -95,7 +95,7 @@ Yes. Employees can use your CLI tools, user-level MCP servers and claude.ai conn
 <details>
 <summary><b>Will it touch my setup or send my data anywhere?</b></summary>
 
-Employees live in OmegaStar's own folder, and OmegaStar has no account, cloud service or telemetry. The one exception is opt-in: pair a phone and it talks to your computer through OmegaStar's relay, sealed end to end, so the relay can read only notification titles. What employees read and write goes to your chosen provider, as in any Claude Code or Codex session. Your personal skills and plugins stay separate by default. To copy some in, open **Skills** on an employee's page and choose **Import skills**. OmegaStar changes your own skills folder only when you click **Make a company skill** or ask it to move imported originals to the Trash.
+Employees live in OmegaStar's own folder, and OmegaStar has no account, cloud service or telemetry. The one exception is opt-in: pair a phone and it talks to your computer through OmegaStar's relay, sealed end to end, so the only words the relay can read are notification titles. The app also checks GitHub for updates. What employees read and write goes to your chosen provider, as in any Claude Code or Codex session. On Claude Code, your personal skills and plugins stay separate by default. On Codex, employees can also use the skills and plugins you've set up there. To copy skills in, open **Skills** on an employee's page and choose **Import skills**. OmegaStar changes your own skills folder only when you click **Make a company skill** or ask it to move imported originals to the Trash.
 
 </details>
 
