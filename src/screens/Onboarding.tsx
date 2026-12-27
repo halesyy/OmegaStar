@@ -7,13 +7,13 @@ import type { Harness, SetupStatus } from "../api/types";
 import { CopyCommand } from "../components/CopyCommand";
 import { Icon } from "../components/Icon";
 import { Avatar, ErrorNote, PageHeader, Roll, Section, Switch } from "../components/ui";
-import { INSTALL_CLAUDE, INSTALL_CODEX, SHELL, codexSignInCommand, signInCommand } from "../lib/claudeCode";
+import { ALLOW_UBUNTU, INSTALL_CLAUDE, INSTALL_CODEX, SHELL, UBUNTU_STOPS, codexSignInCommand, signInCommand } from "../lib/claudeCode";
 import { HARNESSES, HARNESS_NAME } from "../lib/harness";
 import { dragRegion, macChrome } from "../lib/chrome";
 import { capitalize, initials } from "../lib/format";
 import { curve, ms, reducedMotion, usePresence } from "../lib/motion";
 import { useScrollFade } from "../lib/scrollFade";
-import { useOrg, refreshOrg } from "../lib/hooks";
+import { useOnReturn, useOrg, refreshOrg } from "../lib/hooks";
 import { railNow } from "../lib/sidebar";
 import { SideBrand } from "../Shell";
 import "./Onboarding.css";
@@ -248,6 +248,8 @@ interface Tool {
   account: string; plan: string | null;
   /** The commands that install it and sign you in. */
   install: string; signIn: string;
+  /** Whether Ubuntu lets Supervised employees work on it. null where there is nothing to allow. */
+  ubuntuAllows: boolean | null;
 }
 
 /** `harness` as the last check found it. */
@@ -258,14 +260,14 @@ function toolOf(harness: Harness, { claude, account, codex }: SetupStatus): Tool
     return {
       ...claude, harness, name, answered: !!account, ready: claude.found && !!account?.loggedIn,
       account: signedInAs(account?.email), plan: account?.plan ?? null,
-      install: INSTALL_CLAUDE, signIn: signInCommand(claude.path),
+      install: INSTALL_CLAUDE, signIn: signInCommand(claude.path), ubuntuAllows: null,
     };
   }
-  const { found, path, version, account: a } = codex;
+  const { found, path, version, account: a, ubuntuAllows } = codex;
   return {
     harness, name, found, path, version, answered: !!a, ready: found && !!a?.signedIn,
     account: a?.provider ? `through ${a.provider}` : signedInAs(a?.email), plan: a?.plan ? capitalize(a.plan) : null,
-    install: INSTALL_CODEX, signIn: codexSignInCommand(path),
+    install: INSTALL_CODEX, signIn: codexSignInCommand(path), ubuntuAllows,
   };
 }
 
@@ -276,18 +278,22 @@ const RUNS_ON: Record<Harness, string> = {
 };
 
 /** What employees run on, and whether it is ready. One line when it is; otherwise only the next thing to do, with its
- *  command. */
+ *  command. Ubuntu's permission comes last: only Supervised employees need it, so it never holds up the form. */
 function RunsOn({ tool, checking, error, onPick, onCheck }: {
   tool: Tool; checking: boolean; error: string | null; onPick: (h: Harness) => void; onCheck: () => void;
 }) {
-  const { harness, name, found, answered, ready } = tool;
+  const { harness, name, found, answered, ready, ubuntuAllows } = tool;
+  const asksUbuntu = ready && ubuntuAllows !== null;
   // The sign-in row closes as it was when everything turns ready, so a row on its way out never changes its words
   // (only its own state, Signed out to Signed in, which is the news).
   const [row, setRow] = useState({ harness, found, answered });
   if (row.harness !== harness || (!ready && (row.found !== found || row.answered !== answered))) setRow({ harness, found, answered });
   // Only what arrives after the page opens fades in; what was there from the start is simply there.
-  const [was] = useState({ found, ready });
+  const [was] = useState({ found, ready, asksUbuntu });
   const arrives = (there: boolean) => (there ? "" : "ob-after enter-fade");
+  // Ubuntu's row keeps its last answer while it closes.
+  const [allowed, setAllowed] = useState(ubuntuAllows);
+  if (asksUbuntu && allowed !== ubuntuAllows) setAllowed(ubuntuAllows);
   const check = (
     <button type="button" className="btn ob-check" disabled={checking} onClick={onCheck}>
       <Held value={checking ? "Checking…" : "Check again"} longest="Check again" />
@@ -352,6 +358,22 @@ function RunsOn({ tool, checking, error, onPick, onCheck }: {
           </Collapse>
         </div>
       </Collapse>
+      <Collapse open={asksUbuntu}>
+        {allowed !== null ? (
+          <div className={`ob-row ob-row-next ${arrives(was.asksUbuntu)}`}>
+            <div className="ob-row-head">
+              <span className="ob-row-title">Ubuntu permission</span>
+              <State ok={allowed} word={allowed ? "Allowed" : "Not allowed yet"} />
+            </div>
+            <Collapse open={!allowed} className="ob-body">
+              <div className="ob-body-in">
+                <p className="ob-line">{UBUNTU_STOPS}</p>
+                <div className="ob-act ob-act-line"><CopyCommand command={ALLOW_UBUNTU} />{check}</div>
+              </div>
+            </Collapse>
+          </div>
+        ) : null}
+      </Collapse>
       <Collapse open={!!error}>
         <p className="field-error ob-cc-err" role="alert"><Icon name="alert" size={12} /> {error}</p>
       </Collapse>
@@ -393,7 +415,7 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
   const [picked, setPicked] = useState<Harness | null>(null);
   const tools = HARNESSES.map((h) => toolOf(h, status));
   const tool = tools.find((t) => t.harness === picked) ?? tools.find((t) => t.ready) ?? tools.find((t) => t.found) ?? tools[0];
-  const { harness, found, ready } = tool;
+  const { harness, found, ready, ubuntuAllows } = tool;
   const known = KNOW.filter((k) => (know[k.section] ?? "").trim());
 
   // One check at a time, whether it was asked for or came from returning to the window.
@@ -406,25 +428,20 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
     try { setStatus(await call("setup_status")); } catch (e) { setCheckErr(errorMessage(e)); } finally { checkingNow.current = false; setChecking(false); }
   }, []);
   // A check that passes closes the block its Check again button was in, which drops the focus; hand it to the next
-  // thing to do: the other check's button, or the company's name once both are done.
-  const checked = useRef({ picked, found, ready });
+  // thing to do: the next check's button, or the company's name once all are done.
+  const checked = useRef({ picked, found, ready, ubuntuAllows });
   useEffect(() => {
     // Only when a check changes; on load nothing takes focus while the tool is missing, so the command leads. Picking
     // the other tool is no check, so focus stays.
     const before = checked.current;
-    checked.current = { picked, found, ready };
-    if (before.picked !== picked || (before.found === found && before.ready === ready)) return;
+    checked.current = { picked, found, ready, ubuntuAllows };
+    if (before.picked !== picked || (before.found === found && before.ready === ready && before.ubuntuAllows === ubuntuAllows)) return;
     if (document.activeElement && document.activeElement !== document.body) return;
-    const next = ready ? companyRef.current : [...document.querySelectorAll<HTMLButtonElement>(".ob-check")].find((b) => !b.closest("[inert]"));
+    const next = ready && ubuntuAllows !== false ? companyRef.current : [...document.querySelectorAll<HTMLButtonElement>(".ob-check")].find((b) => !b.closest("[inert]"));
     next?.focus();
-  }, [picked, found, ready]);
+  }, [picked, found, ready, ubuntuAllows]);
   // While something is missing, coming back to OmegaStar (from the terminal or the browser sign-in) checks again.
-  useEffect(() => {
-    if (ready) return;
-    const again = () => void recheck();
-    window.addEventListener("focus", again);
-    return () => window.removeEventListener("focus", again);
-  }, [ready, recheck]);
+  useOnReturn(!ready || ubuntuAllows === false, recheck);
 
   const setBackground = async (enabled: boolean) => {
     setBgErr(null);

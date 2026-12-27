@@ -130,6 +130,8 @@ const SHOTS = [
   S("onboarding", "setup", "first-run-codex", ""),
   S("onboarding", "setup", "first-run-codex-signed-out", ""),
   S("onboarding", "setup", "first-run-codex-no-answer", ""),
+  S("onboarding", "setup", "first-run-ubuntu", ""),
+  S("onboarding", "setup-ubuntu-allowed", "first-run-ubuntu", "", { act: (p) => p.getByRole("button", { name: "Check again" }).last().click() }),
   S("onboarding", "setup-name-missing", "first-run", "", { act: async (p) => { await fillSetup(p, ["Your name"]); await openOffice(p); } }),
   S("onboarding", "setup-recheck", "first-run-recheck", "", { act: (p) => p.getByRole("button", { name: "Check again" }).first().click() }),
   S("onboarding", "setup-opening", "first-run-opening", "", { act: async (p) => { await fillSetup(p); await openOffice(p); } }),
@@ -165,6 +167,10 @@ const SHOTS = [
   S("org", "hire-sheet", "full", "#/org", { act: (p) => p.locator(".org-foot .btn-primary").first().click() }),
   S("org", "hire-sheet-template", "empty", "#/org", { act: (p) => p.locator(".org-empty-templates .chip", { hasText: "Chief of Staff" }).click() }),
   S("org", "hire-sheet-template", "empty-codex", "#/org", { act: (p) => p.locator(".org-empty-templates .chip", { hasText: "Chief of Staff" }).click() }),
+  S("org", "hire-sheet-template", "empty-ubuntu", "#/org", { act: async (p) => {
+    await p.locator(".org-empty-templates .chip", { hasText: "Chief of Staff" }).click();
+    await p.locator(".clearance").scrollIntoViewIfNeeded();
+  } }),
   S("org", "add-person-sheet", "full", "#/org", { act: (p) => p.locator(".org-foot .btn:not(.btn-primary)").first().click() }),
 
   S("conversation", "thread-working", "full", "#/chat/juniper/thread~plan-1"),
@@ -188,6 +194,7 @@ const SHOTS = [
   S("conversation", "thread-blocked", "full", "#/chat/theo/thread~mail-1"),
   S("conversation", "thread-tidy", "full", "#/chat/juniper/thread~tidy-1"),
   S("conversation", "thread-failing", "full", "#/chat/ines/thread~recon-3"),
+  S("conversation", "thread-ubuntu", "ubuntu-blocked", "#/chat/rafi/thread~checkout-1"),
   S("conversation", "thread-snoozed", "full", "#/chat/juniper/thread~board-1"),
   S("conversation", "thread-archived", "full", "#/chat/mae/thread~welcome-1"),
   S("conversation", "new", "full", "#/chat/mae"),
@@ -225,6 +232,9 @@ const SHOTS = [
   S("settings", "settings-end", "full", "#/settings", { act: scrollToEnd }),
   S("settings", "settings", "loading", "#/settings"),
   S("settings", "settings", "error", "#/settings"),
+  S("settings", "settings", "ubuntu-blocked", "#/settings"),
+  S("settings", "settings-codex", "ubuntu-blocked", "#/settings/codex"),
+  S("settings", "settings-codex", "ubuntu-allowed", "#/settings/codex"),
   S("settings", "settings-middle", "full", "#/settings", { act: scrollTo("Replies from people") }),
   // The proxy is one row and Set up while it is off; Set up opens its fields in place.
   S("settings", "settings-proxy", "full", "#/settings", { act: async (p) => {

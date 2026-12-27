@@ -6,6 +6,7 @@ mod bridge;
 mod children;
 mod skills;
 pub(crate) mod translate;
+mod ubuntu;
 
 pub use bridge::main as bridge_main;
 
@@ -144,8 +145,9 @@ pub(crate) fn response_to(v: &Value, id: u64) -> Option<std::result::Result<Valu
     })
 }
 
-/// Starts `codex app-server`, opens the session and asks each of `calls` in turn: each answer, or why it failed.
-/// The server is stopped when the answers are in. Asked from the system's temp folder, outside any project.
+/// Starts `codex app-server`, opens the session and asks each of `calls` in turn: each answer, or why it failed, up to
+/// the first it leaves unanswered. The server is stopped when the answers are in. Asked from the system's temp folder,
+/// outside any project.
 async fn ask(program: &Path, calls: &[(&str, Value)]) -> Result<Vec<std::result::Result<Value, String>>> {
     let mut c = command(program);
     c.args(["app-server"]).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
@@ -154,8 +156,8 @@ async fn ask(program: &Path, calls: &[(&str, Value)]) -> Result<Vec<std::result:
         return Err(AppError::internal("could not talk to Codex"));
     };
     let mut lines = BufReader::new(stdout).lines();
+    let mut answers = vec![];
     let talk = async {
-        let mut answers = vec![];
         let all = std::iter::once(("initialize", initialize_params())).chain(calls.iter().map(|(m, p)| (*m, p.clone())));
         for (id, (method, params)) in all.enumerate() {
             let id = id as u64 + 1;
@@ -173,11 +175,14 @@ async fn ask(program: &Path, calls: &[(&str, Value)]) -> Result<Vec<std::result:
                 answers.push(answer);
             }
         }
-        Some(answers)
+        Some(())
     };
-    let answers = tokio::time::timeout(ASK_LIMIT, talk).await.ok().flatten();
+    let _ = tokio::time::timeout(ASK_LIMIT, talk).await;
     let _ = child.kill().await;
-    answers.ok_or_else(|| AppError::internal("Codex did not answer"))
+    if answers.is_empty() {
+        return Err(AppError::internal("Codex did not answer"));
+    }
+    Ok(answers)
 }
 
 /// The models Codex offers, as its own picker lists them: hidden ones left out, its default first. Pure.
@@ -264,14 +269,23 @@ fn parse_account(account: Option<&Value>, config: Option<&Value>) -> Option<Code
     Some(CodexAccount { signed_in: provider.is_some() || a.is_some(), email: text("email"), plan: text("planType"), provider })
 }
 
-/// Whether Codex is installed, its version and who it runs as.
+/// Whether Codex is installed, its version, who it runs as and, where Ubuntu may stop it, whether its sandbox works.
 pub async fn status(program: Option<&Path>) -> CodexStatus {
     let Some(program) = program else { return CodexStatus::default() };
-    let calls = [("account/read", json!({ "refreshToken": false })), ("config/read", json!({}))];
+    let mut calls = vec![("account/read", json!({ "refreshToken": false })), ("config/read", json!({}))];
+    if ubuntu::restricts() {
+        calls.push(ubuntu::probe());
+    }
     let (version, answers) = tokio::join!(version(program), ask(program, &calls));
     let answers = answers.unwrap_or_default();
     let ok = |i: usize| answers.get(i).and_then(|a| a.as_ref().ok());
-    CodexStatus { found: true, path: Some(program.to_string_lossy().into_owned()), version, account: parse_account(ok(0), ok(1)) }
+    CodexStatus {
+        found: true,
+        path: Some(program.to_string_lossy().into_owned()),
+        version,
+        account: parse_account(ok(0), ok(1)),
+        ubuntu_allows: ubuntu::allows(answers.get(2)),
+    }
 }
 
 /// A Codex usage window (`RateLimitWindow`) as the office shows one, and whether it is the 5-hour one (else the
@@ -352,6 +366,8 @@ pub struct BridgeConfig {
     /// The most recent run the resumed history must contain.
     pub expected_run: Option<String>,
     pub role: String,
+    /// The employee's first name, for what a person reads.
+    pub first_name: String,
     /// The OmegaStar session, which names the Codex thread in `threads`.
     pub session: String,
     /// `THREADS_DIR` under the data dir.
@@ -439,6 +455,7 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
     let config = BridgeConfig {
         codex: s.program.clone(),
         role: e.slug.clone(),
+        first_name: e.name.split_whitespace().next().unwrap_or(&e.name).into(),
         expected_run: if !s.resume {
             None
         } else if run.restarted || run.limit_retries > 0 {
