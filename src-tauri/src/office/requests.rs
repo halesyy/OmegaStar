@@ -486,8 +486,8 @@ has to start that work, hand it back with what they need to start it instead of 
             };
             let Some(newest) = j.replies.last() else { continue };
             let through = Seen { id: newest.id.clone(), at: newest.at };
-            let several = j.replies.iter().any(|m| m.from_id != newest.from_id);
-            let words = j.replies.iter().map(|m| if several { written_by(m) } else { m.text.clone() }).collect::<Vec<_>>().join("\n");
+            let others = j.replies.iter().any(|m| m.from_name.trim() != j.person.trim());
+            let words = j.replies.iter().map(|m| if others { written_by(m) } else { m.text.clone() }).collect::<Vec<_>>().join("\n");
             let response = watch::replies(&j.messages, d, None).iter().map(|m| format!("{}, {}", claude::office_time(m.at, &settings.zone()), written_by(m))).collect::<Vec<_>>().join("\n");
             let (applied, judged, r, notice) = {
                 let db = self.db();
@@ -859,5 +859,8 @@ mod tests {
     async fn an_answer_from_one_person_is_shown_in_their_words_alone() {
         let (saved, _) = answered_in_a_chat(&[(10, "Pat Lee", "Not before Monday."), (12, "Pat Lee", "Call first.")]).await;
         assert_eq!(saved.delivery.unwrap().watch.unwrap().heard.unwrap().text, "Not before Monday.\nCall first.");
+
+        let (saved, _) = answered_in_a_chat(&[(10, "Bo Chen", "Ship it today.")]).await;
+        assert_eq!(saved.delivery.unwrap().watch.unwrap().heard.unwrap().text, "Bo Chen: Ship it today.", "someone else's words are never shown as Pat's");
     }
 }
