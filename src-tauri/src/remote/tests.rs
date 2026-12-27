@@ -698,6 +698,24 @@ async fn a_code_past_its_time_pairs_nothing() {
 }
 
 #[tokio::test]
+async fn a_newly_paired_phone_is_announced_on_your_desktop_by_name() {
+    let dir = crate::fixtures::temp_dir("remote-announced");
+    let told = Arc::new(crate::fixtures::Told::default());
+    let office = Office::open(dir.to_path_buf(), told.clone(), crate::model::Build::new("0.0.0".into())).await.unwrap();
+    let remote = Remote::new(RELAY.into());
+    let rx = remote.0.rx.lock().unwrap().take().unwrap();
+    let mut actor = Actor::new(remote.0.clone(), office, rx);
+
+    actor.pair_start().unwrap();
+    let target = actor.target().unwrap();
+    assert!(actor.paired(&target, PairArgs { device_name: "  ".into() }).is_err());
+    assert!(told.0.lock().unwrap().is_empty(), "a phone that did not pair is not announced");
+    actor.paired(&target, PairArgs { device_name: "Test\nPhone".into() }).unwrap();
+    let said = told.0.lock().unwrap().clone();
+    assert_eq!(said, ["“Test Phone” can now read your office and answer for you. Not your phone? Unpair it in Settings, under Phone."]);
+}
+
+#[tokio::test]
 async fn a_sandbox_never_links_a_phone() {
     let dir = crate::fixtures::temp_dir("remote-sandbox");
     std::fs::write(dir.join(crate::sandbox::MARKER), "").unwrap();
