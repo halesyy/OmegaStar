@@ -486,8 +486,9 @@ has to start that work, hand it back with what they need to start it instead of 
             };
             let Some(newest) = j.replies.last() else { continue };
             let through = Seen { id: newest.id.clone(), at: newest.at };
-            let words = j.replies.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
-            let response = watch::replies(&j.messages, d, None).iter().map(|m| format!("{}: {}", claude::office_time(m.at, &settings.zone()), m.text)).collect::<Vec<_>>().join("\n");
+            let several = j.replies.iter().any(|m| m.from_id != newest.from_id);
+            let words = j.replies.iter().map(|m| if several { written_by(m) } else { m.text.clone() }).collect::<Vec<_>>().join("\n");
+            let response = watch::replies(&j.messages, d, None).iter().map(|m| format!("{}, {}", claude::office_time(m.at, &settings.zone()), written_by(m))).collect::<Vec<_>>().join("\n");
             let (applied, judged, r, notice) = {
                 let db = self.db();
                 let Some(mut r) = db.request(&j.id)? else { continue };
@@ -693,6 +694,14 @@ enum After {
 /// Still open, still watched, and still about the message that was read.
 fn still_watching(r: &HumanRequest, anchor: &str) -> bool {
     watch::Facts::of(r).is_some() && matches!(&r.delivery, Some(Delivery { locator: Locator::TeamsChat { message_id, .. }, .. }) if message_id == anchor)
+}
+
+/// A chat message under its author's name, since a group chat holds more than the person asked. Its later lines are set
+/// in, so none of them reads as another message.
+fn written_by(m: &ChatMessage) -> String {
+    let name = claude::one_line(&m.from_name);
+    let name = if name.is_empty() { "Someone" } else { &name };
+    format!("{name}: {}", m.text.replace('\n', "\n  "))
 }
 
 /// Counts a failed check of `person`'s replies. The notification for the failure that should tell you, once.
