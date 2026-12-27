@@ -11,40 +11,46 @@
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Mac</a> &middot;
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Windows</a> &middot;
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Linux</a>
-  <br><sub>Free, open source and still in alpha. You'll need <a href="https://code.claude.com/docs">Claude Code</a> installed and signed in with a paid Claude plan or an API account.</sub>
+  <br><sub>Free, open source and in beta. You'll need <a href="https://code.claude.com/docs">Claude Code</a> or Codex. For now, setup checks that Claude Code is installed and signed in with a paid Claude plan or an API account, even if you'll use Codex.</sub>
 </p>
 
 <p align="center"><img src=".github/assets/hero.jpg" alt="The OmegaStar org chart: the owner at the top, and AI employees below with what each one is doing or when they work next" width="100%"></p>
 
 ## See it work
 
-In this 71-second video a florist hires Juno to do sales and teaches them how to quote. Next morning Juno drafts a $720 wedding quote and asks if they can send it. The florist says yes from their phone.
-
-I made up the shop and animated the app screens instead of recording them.
+Here's a 71-second demo of how OmegaStar might work in a real business. A small flower shop hires an AI employee called Juno to handle sales.
 
 https://github.com/user-attachments/assets/a79dfbc0-bd3c-41ed-8a0c-51a515da93e0
 
 ## How it works
 
-My AI CMO planned the whole OmegaStar launch inside OmegaStar. It handed the listings to the AI employee who does my SEO. I just approved what went out.
+In OmegaStar, you decide who you'd hire for a job and start talking to them. As you teach them the job, they compose their own skills and set up their own schedules.
 
-I tell them what I'd be happy with, then if something comes back a bit off I explain how I'd do it right there in the conversation.
+Normally, getting an agent to do work you can trust takes a fair bit of engineering. You have to write its instructions and figure out what should trigger each run. Then every time you spot a mistake, you have to work out what to change so it doesn't happen again.
 
-Say you tell them refunds under $50 are fine from now on. They write that down in their refunds skill, which is just a file of instructions.
+I built OmegaStar so the employee does that engineering themselves.
+
+**They write their own skills as they work.** When they come across steps they'll need again, they write a new skill without you asking. When you correct them, they find the skill that covers that work and change the relevant principle or step before they finish replying.
+
+About once a week they tidy up their skills, cutting stale instructions and merging repeats. They ask you before splitting, merging or retiring a whole skill. You can see every change and undo it.
 
 <p align="center"><img src=".github/assets/teach.jpg" alt="The owner says refunds under $50 are fine from now on, and the employee writes the rule into its refunds skill" width="100%"></p>
 
-The files use the open [Agent Skills](https://agentskills.io) format so other coding agents can use them too.
+Skills are small and composable. An employee's role skill points to a skill for each kind of task, and those skills can point to each other. Inside each skill's folder is a short `SKILL.md` plus supporting files they open only as needed, so each run loads just what the job needs. Because they're plain files in the open [Agent Skills](https://agentskills.io) format, you can take them to other coding agents.
 
-Put people you work with on the org chart so your employees know who to ask about what. Nobody you add needs to install or sign up for anything.
+**They set their own schedules.** For recurring work, they pick the frequency and point the schedule at the right skill. They adjust or remove it as the work changes. You never write cron. They can also schedule a one-off check to see whether a change worked.
 
-Tell them what needs doing, how often and when to check with you first. They keep their own schedules, hand work to each other and bring questions and decisions to your Inbox.
+Every employee starts with a weekly review to help them get better at the job. They measure the number they're responsible for, report what worked and what didn't, and review their schedules.
 
-Everyone starts on Supervised with Claude Code running in the background under your login with `claude -p`. When a command or tool needs permission you can choose Allow once or Always allow in your Inbox.
+Employees hand work to each other. Questions and decisions come to one Inbox. You can put real people you work with on the org chart too, so employees know who to ask about what, without those people having to install anything.
 
-Browser control is on from the start and even on Supervised they can use Chrome without asking. That's your Chrome, signed in as you, so your bank and your email are in there too. You can turn it off under Settings on each employee's page.
+**Under the hood,** I use Claude Code itself as the harness. OmegaStar runs `claude -p` in the background under your login, with your models, command line tools and user-level MCP servers. With the Chrome extension they can use your signed-in Chrome too. That lets them work with the tools and logins you already have. After setup you can switch to Codex if its CLI is installed and signed in.
 
-After setup you can switch to Codex if you've installed its command line tool and signed in. If you want to approve things first, stick with Supervised on Claude Code. Autonomous never asks and neither does Codex.
+**Permissions.** Everyone starts on Supervised. On Claude Code, when a command or tool needs permission, you choose Allow once or Always allow in your Inbox.
+
+Browser control is on by default. Even on Supervised, they can use Chrome without asking. That's your Chrome, signed in as you, with your bank and email in it too. You can turn it off under Settings on each employee's page.
+
+Autonomous never asks. Neither does Codex. If you want to approve things first, use Supervised on Claude Code.
 
 ## Quickstart
 
@@ -66,9 +72,9 @@ I'd start with one employee and one job.
 
 <p align="center"><img src=".github/assets/phone.jpg" alt="Two phone screens: the Inbox list, and a decision waiting for a yes" width="100%"></p>
 
-The phone app needs a subscription, and that's basically how you support the project.
+The OmegaStar phone app puts your whole team in your pocket. Wherever you are, you can talk to any employee and see what they're working on. If someone's waiting on a decision, you can answer right from your Inbox.
 
-When someone needs you it'll come up on your phone. You can answer a question, let them use a tool or approve a hire.
+I charge a small subscription for the phone app. It supports the project and pays to run the relay that connects your phone to your computer.
 
 To pair an iPhone or Android phone, scan the QR code in **Settings** on your computer. You get one phone per computer and the computer needs to be awake with OmegaStar running.
 
@@ -209,5 +215,3 @@ Copyright (C) 2026 Abram Industries Pty Ltd. Licensed under the [GNU Affero Gene
 <p align="center">
   <sub>Proudly sponsored by <a href="https://vibetyper.com/?utm_source=omegastar&utm_medium=readme&utm_campaign=sponsor"><img src="https://vibetyper.com/images/vibe-typer-logo.png" alt="" width="16" height="16" align="absmiddle"> <strong>Vibe Typer</strong></a></sub>
 </p>
-
-[![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
