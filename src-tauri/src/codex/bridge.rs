@@ -328,9 +328,9 @@ fn resumable(r: &Value, id: &str, cwd: &Path, expected: &str) -> bool {
 const NOT_HELD: &str = "this version of Codex can't keep a Supervised employee to its folders. Update Codex, then try again";
 
 /// Why no thread started, for the person. Codex before 0.133 can't read the profile, and says so in its code's own
-/// words. Pure.
+/// words. The same words about the person's own settings name their file, and stay. Pure.
 pub(super) fn start_error(e: String) -> String {
-    if e.contains("FilesystemPermissionToml") { NOT_HELD.into() } else { e }
+    if e.contains("FilesystemPermissionToml") && e.trim_end().ends_with("in `permissions`") { NOT_HELD.into() } else { e }
 }
 
 async fn open_thread(

@@ -401,11 +401,13 @@ const MCP_FILE: &str = ".mcp.json";
 /// temporary ones), the `workspaces` it was granted, and the network. Its tool servers and settings stay as OmegaStar
 /// wrote them, since what they name starts outside this profile, and the phone pairing in `office` can't be read
 /// (`pairing_deny_rules` is the same for Claude Code). Codex goes by the closest path, so a workspace around these
-/// folders opens none of them. On Windows its sandbox only guards writes, and Codex won't start when asked for more.
+/// folders opens none of them. On Windows its sandbox only guards writes, and Codex won't start when asked for more or
+/// told of a network folder, so those are left out.
 fn supervised_profile(employee: &Path, workspaces: &[PathBuf], office: &Path) -> Value {
     // Codex reads these characters in a file rule as a pattern and refuses the profile, but takes any name as a root.
+    let here = workspaces.iter().map(|w| long_path(w)).filter(|w| !w.to_string_lossy().starts_with(r"\\"));
     let (roots, named): (Vec<PathBuf>, Vec<PathBuf>) =
-        workspaces.iter().map(|w| long_path(w)).partition(|w| w.to_string_lossy().contains(['[', ']', '*', '?']));
+        here.partition(|w| w.to_string_lossy().contains(['[', ']', '*', '?']));
     let granted = named.into_iter().map(|w| (w, "write"));
     let kept = [MCP_FILE, ".claude"].map(|f| (employee.join(f), "read"));
     let pairing = [pairing::FILE, pairing::TEMP].iter().filter(|_| !cfg!(windows)).map(|f| (office.join(f), "deny"));

@@ -490,7 +490,17 @@ fn a_missing_tools_file_is_written_first_where_codex_would_leave_a_folder() {
 fn an_old_codex_is_asked_to_be_updated() {
     let old = "failed to load configuration: data did not match any variant of untagged enum FilesystemPermissionToml\nin `permissions`\n";
     assert!(bridge::start_error(old.into()).contains("Update Codex"));
-    assert_eq!(bridge::start_error("not signed in".into()), "not signed in");
+    for other in ["not signed in", "failed to load configuration: /home/pat/.codex/config.toml:3:2: data did not match any variant of untagged enum FilesystemPermissionToml"] {
+        assert_eq!(bridge::start_error(other.into()), other);
+    }
+}
+
+#[test]
+fn a_network_folder_is_left_out_of_the_profile() {
+    let p = supervised_profile(Path::new(HOME), &[r"\\127.0.0.1\none\beds".into(), r"\\127.0.0.1\none\beds [2026]".into(), "/work/site".into()], Path::new("/office"));
+    assert_eq!(p["workspace_roots"], json!({}));
+    let files = p["filesystem"].as_object().unwrap();
+    assert_eq!(files.iter().filter(|(_, access)| *access == "write").map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/work/site"]);
 }
 
 #[cfg(unix)]
