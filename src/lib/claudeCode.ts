@@ -1,5 +1,6 @@
+import { LINUX } from "./format";
+
 const WINDOWS = /^Win/.test(navigator.platform);
-const LINUX = /Linux/.test(navigator.platform);
 
 export const SHELL = WINDOWS ? "PowerShell" : "a terminal";
 

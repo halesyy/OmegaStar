@@ -12,6 +12,8 @@ pub use bridge::main as bridge_main;
 use crate::claude;
 use crate::harness::launch::{Invocation, Snapshot};
 use crate::model::*;
+use crate::office::long_path;
+use crate::remote::store as pairing;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -360,10 +362,8 @@ pub struct BridgeConfig {
     pub model: Option<String>,
     /// The effort asked for, by Codex's name, before it is clamped to what the model offers.
     pub effort: Option<String>,
-    /// Codex's sandbox mode: `danger-full-access` or `workspace-write`.
-    pub sandbox: String,
-    /// Writable beside `cwd` under `workspace-write`.
-    pub writable_roots: Vec<PathBuf>,
+    /// The permission profile a Supervised run works under (`supervised_profile`). `None`: full access.
+    pub permissions: Option<Value>,
     /// OmegaStar's system prompt for the run; the bridge adds `instruction_files` after it.
     pub system_prompt: String,
     /// The handbook and the company page, read when the bridge starts.
@@ -389,6 +389,32 @@ pub fn is_claude_model(model: &str) -> bool {
 pub fn is_codex_model(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
     m.starts_with("gpt") || m.starts_with("codex") || (m.starts_with('o') && m[1..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The name of a Supervised run's permission profile, which Codex says back once it holds the run to it.
+pub const PROFILE: &str = "omegastar";
+
+/// The employee's own tool servers, which Claude Code reads from their folder.
+const MCP_FILE: &str = ".mcp.json";
+
+/// What a Supervised run may touch: the folders Codex's own `:workspace` profile gives it (its folder and the system's
+/// temporary ones), the `workspaces` it was granted, and the network. Its tool servers and settings stay as OmegaStar
+/// wrote them, since what they name starts outside this profile, and the phone pairing in `office` can't be read
+/// (`pairing_deny_rules` is the same for Claude Code). Codex goes by the closest path, so a workspace around these
+/// folders opens none of them. On Windows its sandbox only guards writes, and Codex won't start when asked for more or
+/// told of a network folder, so those are left out.
+fn supervised_profile(employee: &Path, workspaces: &[PathBuf], office: &Path) -> Value {
+    // Codex reads these characters in a file rule as a pattern and refuses the profile, but takes any name as a root.
+    let here = workspaces.iter().map(|w| long_path(w)).filter(|w| !w.to_string_lossy().starts_with(r"\\"));
+    let (roots, named): (Vec<PathBuf>, Vec<PathBuf>) =
+        here.partition(|w| w.to_string_lossy().contains(['[', ']', '*', '?']));
+    let granted = named.into_iter().map(|w| (w, "write"));
+    let kept = [MCP_FILE, ".claude"].map(|f| (employee.join(f), "read"));
+    let pairing = [pairing::FILE, pairing::TEMP].iter().filter(|_| !cfg!(windows)).map(|f| (office.join(f), "deny"));
+    let files: serde_json::Map<String, Value> =
+        granted.chain(kept).chain(pairing).map(|(path, access)| (path.to_string_lossy().into_owned(), json!(access))).collect();
+    let roots: serde_json::Map<String, Value> = roots.iter().map(|w| (w.to_string_lossy().into_owned(), json!(true))).collect();
+    json!({ "extends": ":workspace", "workspace_roots": roots, "filesystem": files, "network": { "enabled": true } })
 }
 
 /// Render exactly one opening after the app-server has verified the history.
@@ -425,25 +451,32 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
         cwd: s.employee_dir.clone(),
         model,
         effort: effort.map(|e| e.as_str().to_string()),
-        sandbox: if autonomous { "danger-full-access" } else { "workspace-write" }.into(),
-        writable_roots: if autonomous { vec![] } else { workspace_dirs(&e.workspaces, &s.employee_dir) },
+        permissions: (!autonomous).then(|| supervised_profile(&s.employee_dir, &workspace_dirs(&e.workspaces, &s.employee_dir), &s.data_dir)),
         system_prompt: claude::system_prompt(s, run),
         instruction_files,
         mcp_url: s.mcp_url.clone(),
         skills_root: s.employee_dir.join("skills"),
         computer_use: s.computer_use.clone().filter(|_| e.browser),
     };
+    let args = vec![BRIDGE_FLAG.into(), config_path.to_string_lossy().into_owned()];
+    let mut files = vec![(handbook_path, claude::handbook(s)), (config_path, serde_json::to_string_pretty(&config).unwrap_or_default())];
+    // On Windows Codex leaves a folder in place of a file it keeps and can't find, and tool servers can't be read
+    // from a folder.
+    let servers = s.employee_dir.join(MCP_FILE);
+    if cfg!(windows) && !autonomous && !servers.exists() {
+        files.push((servers, json!({ "mcpServers": {} }).to_string()));
+    }
     let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("omega-star"));
     // The test runner cannot enter the desktop executable's bridge mode.
     #[cfg(test)]
     let program = std::env::var_os("OMEGASTAR_TEST_BRIDGE").map(PathBuf::from).unwrap_or(program);
     Invocation {
         program,
-        args: vec![BRIDGE_FLAG.into(), config_path.to_string_lossy().into_owned()],
+        args,
         cwd: s.employee_dir.clone(),
         env: codex_home().and_then(|h| h.into_string().ok()).map(|h| ("CODEX_HOME".into(), h)).into_iter().collect(),
         stdin: if s.resume { String::new() } else { claude::first_message(s, run) },
-        files: vec![(handbook_path, claude::handbook(s)), (config_path, serde_json::to_string_pretty(&config).unwrap_or_default())],
+        files,
     }
 }
 

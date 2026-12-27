@@ -129,7 +129,7 @@ const PATH_KEYS: &[&str] = &["file_path", "notebook_path", "path"];
 
 /// A file path as the UI shows it: relative to the employee's home when inside it, forward slashes,
 /// no `\\?\` verbatim prefix.
-fn display_path(path: &str, home: &Path) -> String {
+pub(crate) fn display_path(path: &str, home: &Path) -> String {
     let norm = |s: &str| s.strip_prefix(r"\\?\").unwrap_or(s).replace('\\', "/");
     let path = norm(path);
     let home = norm(&home.to_string_lossy());

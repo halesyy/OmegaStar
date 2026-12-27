@@ -31,7 +31,7 @@ mod work_lines;
 pub use handoffs::Handoff;
 pub use phone::Work as EmployeeWork;
 pub use visuals::{image_data_url, image_mime, report_path, PAGE_CSP};
-use visuals::read_file;
+use visuals::{on_a_share, read_file};
 
 use crate::backup;
 use crate::catalog;
@@ -76,6 +76,10 @@ pub trait EventSink: Send + Sync + 'static {
     /// decision of that employee's, which the sink may show together with their others (`notices`); the sink also
     /// holds notifications back in quiet hours, or drops them when you turned them off.
     fn notify(&self, _title: &str, _body: &str) {}
+    /// A desktop notification about who can reach your office, which your notification settings never hold back.
+    fn warn(&self, title: &str, body: &str) {
+        self.notify(title, body);
+    }
     /// Opens a full path or an https link on your screen (`open`), or says why it could not.
     fn open(&self, _target: &str) -> std::result::Result<(), String> {
         Err("there is no screen to open it on".into())
@@ -613,7 +617,7 @@ impl Office {
         lock(&self.0.db)
     }
 
-    fn sink(&self) -> &dyn EventSink {
+    pub(crate) fn sink(&self) -> &dyn EventSink {
         &*self.0.sink
     }
 
@@ -861,7 +865,8 @@ fn ceo_of(db: &Store) -> Result<String> {
 
 /// The canonical, long form of a directory. Claude Code resolves the paths it is given, so an 8.3
 /// short name (common in Windows %TEMP%) in the working directory makes its own files look foreign.
-fn long_path(p: &Path) -> PathBuf {
+/// Codex runs no command at all when a folder it may write in is reached through a link.
+pub(crate) fn long_path(p: &Path) -> PathBuf {
     let Ok(c) = fs::canonicalize(p) else { return p.to_path_buf() };
     let s = c.to_string_lossy();
     match s.strip_prefix(r"\\?\") {

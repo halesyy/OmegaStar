@@ -369,9 +369,9 @@ fn the_run_loops_lines_are_read_as_messages() {
 
 #[test]
 fn a_threads_settings_carry_the_office_and_computer_use() {
-    let roots = vec![PathBuf::from("/office/projects/site")];
+    let profile = json!({ "extends": ":workspace" });
     let cua = json!({ "command": "/opt/node_repl", "args": ["--require-browser-access"] });
-    let s = ThreadSettings { cwd: HOME, model: None, sandbox: "workspace-write", writable_roots: &roots, instructions: "Be Ada.", mcp_url: "http://office.invalid/mcp/t", computer_use: Some(&cua) };
+    let s = ThreadSettings { cwd: HOME, model: None, permissions: Some(&profile), instructions: "Be Ada.", mcp_url: "http://office.invalid/mcp/t", computer_use: Some(&cua) };
     let p = thread_params(&s, None);
     assert_eq!(p["approvalPolicy"], "never");
     assert_eq!(p["developerInstructions"], "Be Ada.");
@@ -381,11 +381,18 @@ fn a_threads_settings_carry_the_office_and_computer_use() {
     for name in ["read_skill", "notify", "name_thread", "delegate"] {
         assert_eq!(p["config"]["mcp_servers"]["omega"]["tools"][name]["approval_mode"], "approve");
     }
-    assert_eq!(p["config"]["sandbox_workspace_write"], json!({ "writable_roots": ["/office/projects/site"], "network_access": true }));
-    let full = ThreadSettings { sandbox: "danger-full-access", model: Some("gpt-test"), computer_use: None, ..s };
+    assert_eq!((&p["config"]["default_permissions"], &p["config"]["permissions"][PROFILE]), (&json!(PROFILE), &profile));
+    assert!(p.get("sandbox").is_none(), "Codex drops the profile when a sandbox mode comes with it");
+    assert!(holds(&s, &json!({ "activePermissionProfile": { "id": PROFILE } })));
+    for ignored in [json!({}), json!({ "activePermissionProfile": null }), json!({ "activePermissionProfile": { "id": ":workspace" } })] {
+        assert!(!holds(&s, &ignored), "{ignored}");
+    }
+    let full = ThreadSettings { permissions: None, model: Some("gpt-test"), computer_use: None, ..s };
     let p = thread_params(&full, Some("thr-1"));
     assert_eq!((p["model"].as_str(), p["threadId"].as_str()), (Some("gpt-test"), Some("thr-1")));
-    assert!(p["config"].get("sandbox_workspace_write").is_none());
+    assert_eq!(p["sandbox"], "danger-full-access");
+    assert!(p["config"].get("permissions").is_none() && p["config"].get("default_permissions").is_none());
+    assert!(holds(&full, &json!({})), "a full-access run has no profile to hold");
     assert!(p["config"]["mcp_servers"].get("cua_repl").is_none());
     assert_eq!(turn_params("thr-1", "Go.", Some("low")), json!({ "threadId": "thr-1", "input": [{ "type": "text", "text": "Go.", "text_elements": [] }], "effort": "low" }));
     assert_eq!(steer_params("thr-1", "turn-1", "More.")["expectedTurnId"], "turn-1");
@@ -434,7 +441,7 @@ fn a_codex_run_is_omegastar_as_the_bridge() {
     assert_eq!(c.codex, PathBuf::from("/opt/bin/codex"));
     assert_eq!(c.model, None, "a Claude model is not asked of Codex");
     assert_eq!(c.effort.as_deref(), Some("high"));
-    assert_eq!((c.sandbox.as_str(), c.writable_roots.clone()), ("workspace-write", workspace_dirs(&s.employee.workspaces, &s.employee_dir)));
+    assert!(c.permissions.is_some(), "a Supervised run has a profile");
     assert_eq!(c.threads, PathBuf::from("/office/codex-threads"));
     assert_eq!(c.instruction_files, vec![s.run_dir.join("CLAUDE.md"), PathBuf::from("/office/employees/CLAUDE.md")]);
     assert_eq!(c.computer_use, None, "browser control is off");
@@ -442,11 +449,79 @@ fn a_codex_run_is_omegastar_as_the_bridge() {
 }
 
 #[test]
+fn a_supervised_run_keeps_off_its_own_settings_and_the_phone_pairing() {
+    let s = codex_snapshot(Employee { workspaces: vec!["/office/projects/site".into()], ..fixtures::employee() });
+    let c = config_of(&prepare(&s, &Run::new("e1", fixtures::task("Tidy up"), "Go.".into(), chrono::Utc::now())));
+    let path = |folder: &Path, file: &str| folder.join(file).to_string_lossy().into_owned();
+    let mut files = json!({ "/office/projects/site": "write", path(&s.employee_dir, ".mcp.json"): "read", path(&s.employee_dir, ".claude"): "read" });
+    if cfg!(not(windows)) {
+        files[path(&s.data_dir, "remote.json")] = json!("deny");
+        files[path(&s.data_dir, "remote.json.partial")] = json!("deny");
+    }
+    assert_eq!(c.permissions, Some(json!({ "extends": ":workspace", "workspace_roots": {}, "filesystem": files, "network": { "enabled": true } })));
+}
+
+#[test]
+fn a_workspace_named_like_a_pattern_is_granted_as_a_root() {
+    let odd = ["/work/Site [2026]", "/work/what?", "/work/*new"].map(PathBuf::from);
+    let p = supervised_profile(Path::new(HOME), &[&odd[..], &["/work/site".into()]].concat(), Path::new("/office"));
+    assert_eq!(p["workspace_roots"], json!({ "/work/Site [2026]": true, "/work/what?": true, "/work/*new": true }));
+    let files = p["filesystem"].as_object().unwrap();
+    assert_eq!(files.iter().filter(|(_, access)| *access == "write").map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/work/site"]);
+}
+
+#[test]
+fn a_missing_tools_file_is_written_first_where_codex_would_leave_a_folder() {
+    let dir = fixtures::temp_dir("codex-tools-file");
+    let mut s = codex_snapshot(fixtures::employee());
+    s.employee_dir = dir.clone();
+    let run = Run::new("e1", fixtures::task("Tidy up"), "Go.".into(), chrono::Utc::now());
+    let written = |s: &Snapshot| prepare(s, &run).files.into_iter().find(|(p, _)| p.ends_with(".mcp.json")).map(|(_, text)| text);
+    assert_eq!(written(&s), cfg!(windows).then(|| r#"{"mcpServers":{}}"#.to_string()));
+    std::fs::write(dir.join(".mcp.json"), "{}").unwrap();
+    assert_eq!(written(&s), None, "their own is left alone");
+    std::fs::remove_file(dir.join(".mcp.json")).unwrap();
+    s.employee.clearance = Clearance::Autonomous;
+    assert_eq!(written(&s), None, "nothing is kept from an Autonomous employee");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_old_codex_is_asked_to_be_updated() {
+    let old = "failed to load configuration: data did not match any variant of untagged enum FilesystemPermissionToml\nin `permissions`\n";
+    assert!(bridge::start_error(old.into()).contains("Update Codex"));
+    for other in ["not signed in", "failed to load configuration: /home/pat/.codex/config.toml:3:2: data did not match any variant of untagged enum FilesystemPermissionToml"] {
+        assert_eq!(bridge::start_error(other.into()), other);
+    }
+}
+
+#[test]
+fn a_network_folder_is_left_out_of_the_profile() {
+    let p = supervised_profile(Path::new(HOME), &[r"\\127.0.0.1\none\beds".into(), r"\\127.0.0.1\none\beds [2026]".into(), "/work/site".into()], Path::new("/office"));
+    assert_eq!(p["workspace_roots"], json!({}));
+    let files = p["filesystem"].as_object().unwrap();
+    assert_eq!(files.iter().filter(|(_, access)| *access == "write").map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/work/site"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_workspace_is_granted_by_its_real_path() {
+    let dir = std::fs::canonicalize(fixtures::temp_dir("codex-linked")).unwrap();
+    let (real, link) = (dir.join("disk/site"), dir.join("site"));
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let files = supervised_profile(Path::new(HOME), &[link], Path::new("/office"))["filesystem"].clone();
+    assert_eq!(files[real.to_str().unwrap()], "write");
+    assert_eq!(files.as_object().unwrap().len(), 5, "the link itself is not named");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_autonomous_browser_user_gets_full_access_and_computer_use() {
     let e = Employee { clearance: Clearance::Autonomous, browser: true, model: Some("gpt-test".into()), ..fixtures::employee() };
     let s = codex_snapshot(e);
     let c = config_of(&prepare(&s, &Run::new("e1", fixtures::task("Look"), "Go.".into(), chrono::Utc::now())));
-    assert_eq!((c.sandbox.as_str(), c.writable_roots.len()), ("danger-full-access", 0));
+    assert_eq!(c.permissions, None);
     assert_eq!(c.model.as_deref(), Some("gpt-test"));
     assert_eq!(c.computer_use, Some(json!({ "command": "/opt/node_repl" })));
 }

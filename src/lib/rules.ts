@@ -22,3 +22,20 @@ export function toolName(tool: string): string {
   const m = MCP_TOOL.exec(tool);
   return m ? m[2] : tool;
 }
+
+/** What a rule lets an employee do, in words. A command can start any other program, so allowing one is said for what
+ *  it is: your own access to the computer. */
+export function ruleWords(rule: string): string {
+  const [, tool, of] = /^(\w+)\((.+)\)$/s.exec(rule) ?? ["", rule, ""];
+  const files = !of ? "any file on this computer" : of.endsWith("/**") ? "every file in this folder" : "this file, and no other";
+  switch (tool) {
+    case "Bash": return `Any command${of ? ` that starts with ${of.replace(/:\*$/, "")}` : ""}, with the same access to this computer as you`;
+    case "Write":
+    case "NotebookEdit":
+    case "Edit": return `${of ? "Reading, changing or deleting" : "Changing"} ${files}`;
+    case "Read": return `Reading ${files}`;
+    case "Skill": return of ? "Using this skill, and no other" : "Using any skill";
+    case "WebFetch": return of ? `Opening any page on ${of.replace(/^domain:/, "")}` : "Opening any page on the web";
+    default: return rule.endsWith("__*") ? `Using every ${mcpServerName(rule)} tool` : "Any use of this tool";
+  }
+}

@@ -475,6 +475,7 @@ export type AppSettings = {
   /** The office's IANA time zone ("Australia/Sydney"): schedules, checks and business hours follow it. null: not set
    *  yet, so the office keeps to UTC. */
   timeZone: string | null;
+  quickAsk: boolean;               // a shortcut opens a small box over any app, to message someone
 };
 
 /** all: each as it comes. batched: an employee's decisions in the 90 seconds after their first show as one. off: none. */

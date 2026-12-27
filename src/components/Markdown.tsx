@@ -2,12 +2,11 @@ import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Marked, type Tokens } from "marked";
 import DOMPurify from "dompurify";
 import { decoded } from "../lib/format";
+import { isLocal, linkPath, ROOT } from "../lib/localPath";
 import { openInApp, ReaderContext, textFile } from "../lib/reader";
 import { Lightbox, loadImage, type Shot } from "./Lightbox";
 
 const EXT = "png|jpe?g|gif|webp";
-/** Where a full local path starts: `/`, `~/` or a drive (`C:\`). */
-const ROOT = String.raw`(?:/|~/|[A-Za-z]:[\\/])`;
 /** A local image path, spaces and all ("/Users/me/Library/Application Support/shot.png"). */
 const IMAGE_PATH = new RegExp(String.raw`^${ROOT}[^\n]*\.(?:${EXT})$`, "i");
 /** `![caption](/full/path.png)`, which marked leaves as text when the path has a space in it. */
@@ -23,12 +22,7 @@ const imageCode = (path: string, alt = "") =>
 // A local path an agent mentioned. It opens through Rust on click, so it has no href:
 // DOMPurify drops file: and C:\ hrefs and a bare /Users/... href would resolve inside the webview.
 const OPEN_PATH = new RegExp(String.raw`^${ROOT}\S+$`);
-const pathAttrs = (path: string) => `class="md-path" data-open-path="${esc(path)}" title="Open"`;
-const LOCAL = new RegExp(`^${ROOT}`);
-/** The local path a link points at, or null for a web link. A file URL of a drive path (`file:///C:/notes.md`) loses
- *  the slash before its drive, which Windows does not take as part of a path. */
-const linkPath = (href: string) =>
-  href.startsWith("file://") ? decoded(href.slice(7)).replace(/^\/(?=[A-Za-z]:[\\/])/, "") : LOCAL.test(href) ? decoded(href) : null;
+const pathAttrs = (path: string) => `data-open-path="${esc(path)}" title="Open"`;
 
 const md = new Marked({ gfm: true, breaks: false, async: false });
 md.use({
@@ -73,12 +67,26 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     node.setAttribute("target", "_blank");
     node.setAttribute("rel", "noreferrer noopener");
   }
+  // HTML written into the message can name the app's own attributes too, so only these three stay, and every path is
+  // checked here, last.
+  for (const { name, value } of [...node.attributes]) {
+    const path = name === "data-open-path" || name === "data-image-path";
+    if (name.startsWith("data-") && name !== "data-alt" && !(path && isLocal(value))) node.removeAttribute(name);
+  }
+  if (node.hasAttribute("data-open-path")) node.classList.add("md-path");
 });
 
 function renderMarkdown(src: string, breaks: boolean): string {
   const html = md.parse(src, { breaks }) as string;
-  // Written text never builds a player: a card's own files are the only media the app plays (`CardMedia`).
-  const doc = DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ["video", "audio"], RETURN_DOM_FRAGMENT: true });
+  // Written text never builds a player: a card's own files are the only media the app plays (`CardMedia`). Nor does it
+  // bring classes, inline styles, style sheets, dialogs or pop-ups, which could hide or cover what is around it, or a
+  // form, whose fields stand in for the form's own functions: one named "hasAttribute" would break the check above.
+  const doc = DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ["video", "audio", "style", "dialog", "form"],
+    FORBID_ATTR: ["style", "class", "popover", "role"],
+    RETURN_DOM_FRAGMENT: true,
+  });
   if (!doc) return "";
   galleries(doc);
   letters(doc);

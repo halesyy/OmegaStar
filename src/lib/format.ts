@@ -6,6 +6,8 @@ const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDat
 /** The key shortcuts go with: ⌘ on a Mac, Ctrl elsewhere. */
 export const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
 
+export const LINUX = /Linux/.test(navigator.platform);
+
 export const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
 export function initials(name: string): string {

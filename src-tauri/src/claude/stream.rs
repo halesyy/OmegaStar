@@ -1,20 +1,85 @@
 //! Parsing Claude Code's stream-json output into run events.
 
 use super::*;
-use crate::harness::{tool_brief, Update as Parsed};
+use crate::harness::{display_path, tool_brief, Update as Parsed};
 #[cfg(test)]
 use crate::harness::{merge_outcome, recover_attempt, replay, transcript_outcome, omega_line, last_total, office_calls, run_cost, steered, unheard};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::{Component, Prefix};
 
 fn percent_of(utilization: f64) -> f64 {
     ((utilization * 1000.0).round() / 10.0).clamp(0.0, 100.0)
 }
 
+/// The rule that allows a denied call that names no file: every command of its program, or the one skill or site. A name
+/// no rule can hold leaves the whole tool.
 fn suggested_rule(tool: &str, input: &Value) -> String {
-    match (tool, input.get("command").and_then(|c| c.as_str()).and_then(|c| c.split_whitespace().next())) {
-        ("Bash", Some(word)) => format!("Bash({word}:*)"),
-        _ => tool.to_string(),
+    let holds = |name: &str, extra: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
+    let name = match tool {
+        "Bash" => input["command"].as_str().and_then(|c| c.split_whitespace().next()).map(|program| format!("{program}:*")),
+        "Skill" => input["skill"].as_str().filter(|skill| holds(skill, "-_:./")).map(str::to_string),
+        "WebFetch" => input["url"]
+            .as_str()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .and_then(|url| url.host_str().filter(|host| holds(host, "-.")).map(|host| format!("domain:{host}"))),
+        _ => None,
+    };
+    name.map_or_else(|| tool.to_string(), |name| format!("{tool}({name})"))
+}
+
+/// The rule that lets a file tool reach a path, and the input that gives it. Claude Code holds a path only in `Edit`,
+/// for every tool that writes, and in `Read`: it ignores one in `Write`.
+fn file_rule(tool: &str) -> Option<(&'static str, &'static str)> {
+    match tool {
+        "Write" | "Edit" => Some(("Edit", "file_path")),
+        "NotebookEdit" => Some(("Edit", "notebook_path")),
+        "Read" => Some(("Read", "file_path")),
+        _ => None,
+    }
+}
+
+/// A full path on this computer's own disks that a rule can hold. Claude Code finds no file by a `?` or a backslash in its
+/// name, reads a line break as the start of a second pattern, and lets no path rule reach a name Windows reads as another.
+fn rule_holds(path: &Path) -> bool {
+    path.is_absolute()
+        && !path.to_string_lossy().contains(char::is_control)
+        && path.components().all(|part| match part {
+            Component::Prefix(p) => matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+            Component::ParentDir => false,
+            Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                !name.contains(['?', '\\']) && !windows_reads_as_another(&name)
+            }
+            _ => true,
+        })
+}
+
+/// A name that ends in a full stop or a space (`Rose Ltd.`), looks shortened (`GARDEN~1`) or ends as a device does
+/// (`plan.con`). Claude Code is wary of these on every system.
+fn windows_reads_as_another(name: &str) -> bool {
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase()).unwrap_or_default();
+    let numbered = ["com", "lpt"].iter().any(|port| ending.strip_prefix(port).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9'])));
+    name.ends_with(|c: char| matches!(c, '.' | '\u{feff}') || c.is_whitespace())
+        || name.as_bytes().windows(2).any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
+        || numbered
+        || ["con", "prn", "aux", "nul"].contains(&ending.as_str())
+}
+
+/// The paths a call to the file at `path` must be allowed: as given and, past a link, where it leads, since Claude Code
+/// checks both. It treats the Mac's own links (`/tmp` to `/private/tmp`) as one place. Empty when no rule can hold one.
+fn paths_to_allow(path: &str) -> Vec<PathBuf> {
+    let given = PathBuf::from(path);
+    if !rule_holds(&given) {
+        return vec![];
+    }
+    let real = given
+        .ancestors()
+        .find_map(|up| Some(std::fs::canonicalize(up).ok()?.join(given.strip_prefix(up).ok()?).components().collect::<PathBuf>()))
+        .filter(|real| ![rule_path(&given), format!("//private{}", &rule_path(&given)[1..])].contains(&rule_path(real)));
+    match real {
+        Some(real) if !rule_holds(&real) => vec![],
+        real => std::iter::once(given).chain(real).collect(),
     }
 }
 
@@ -87,17 +152,30 @@ fn programs_of(command: &str) -> Option<Vec<(&str, &str)>> {
     Some(programs)
 }
 
-/// What a denied call asks to allow. Claude Code checks each command of a Bash line on its own, so a line that runs
-/// several programs (`cd app && npm test`) is one denial per program, each with its own rule. Anything else is one.
+/// What a denied call asks to allow, as narrowly as a rule can hold it. Claude Code checks each command of a Bash line on
+/// its own, so a line that runs several programs (`cd app && npm test`) is one denial per program, each with its own
+/// rule. A file is one denial per path to it (`paths_to_allow`), named in full, and a folder is every file in it, which
+/// is what Claude Code takes a folder's rule for. Anything else is one.
 fn denials_of(tool: String, input: &Value, home: &Path) -> Vec<Denial> {
+    let denial = |brief: String, suggested_rule: String| Denial { tool: tool.clone(), brief, suggested_rule };
+    if let Some((rule, key)) = file_rule(&tool) {
+        let paths = input[key].as_str().map(paths_to_allow).unwrap_or_default();
+        if !paths.is_empty() {
+            let named = |path: &PathBuf| {
+                let every = if path.is_dir() { "/**" } else { "" };
+                denial(display_path(&path.to_string_lossy(), home), format!("{rule}({}{every})", rule_path(path)))
+            };
+            return paths.iter().map(named).collect();
+        }
+    }
     let programs = match input["command"].as_str() {
         Some(command) if tool == "Bash" => programs_of(command).unwrap_or_default(),
         _ => vec![],
     };
     if programs.len() < 2 {
-        return vec![Denial { brief: tool_brief(input, home), suggested_rule: suggested_rule(&tool, input), tool }];
+        return vec![denial(tool_brief(input, home), suggested_rule(&tool, input))];
     }
-    programs.into_iter().map(|(program, part)| Denial { tool: tool.clone(), brief: clip(&one_line(part), 160), suggested_rule: format!("Bash({program}:*)") }).collect()
+    programs.into_iter().map(|(program, part)| denial(clip(&one_line(part), 160), format!("Bash({program}:*)"))).collect()
 }
 
 /// The rule that allows every tool of an MCP server: `mcp__claude-in-chrome__*` for
@@ -998,6 +1076,94 @@ mod tests {
         let t = mode_denial("cd garden && npm test", false);
         let (blocks, _) = signals(&t).sort_denials(last_outcome(&t).denials, |d| d.suggested_rule == "Bash(cd:*)", true);
         assert_eq!(blocks.iter().map(|d| d.suggested_rule.as_str()).collect::<Vec<_>>(), ["Bash(npm:*)"]);
+    }
+
+    /// The rule and brief of each denial in a run whose one call of `tool` with `input` was denied.
+    fn denials(tool: &str, input: Value) -> Vec<(String, String)> {
+        denials_of(tool.into(), &input, home()).into_iter().map(|d| (d.suggested_rule, d.brief)).collect()
+    }
+
+    #[test]
+    fn a_denied_skill_or_site_is_allowed_by_name() {
+        assert_eq!(denials("Skill", json!({ "skill": "plant-beds", "args": "north" })), pairs(&[("Skill(plant-beds)", "plant-beds")]));
+        let page = "https://sow.example.com@Beds.example.org:8443/a?b=c";
+        assert_eq!(denials("WebFetch", json!({ "url": page, "prompt": "p" })), pairs(&[("WebFetch(domain:beds.example.org)", page)]));
+        assert_eq!(denials("WebSearch", json!({ "query": "seeds" })), pairs(&[("WebSearch", "seeds")]));
+    }
+
+    #[test]
+    fn a_name_no_rule_can_hold_asks_for_the_whole_tool() {
+        for (tool, input) in [
+            ("Write", json!({ "file_path": "beds/plan.md" })),
+            ("Write", json!({ "file_path": "/garden/beds/../plan.md" })),
+            ("Edit", json!({ "file_path": "/garden/plan.md\nshed" })),
+            ("Write", json!({ "file_path": "/garden/what now?.md" })),
+            ("Read", json!({ "file_path": "/garden/plan.md " })),
+            ("Read", json!({ "file_path": "/garden/Rose Ltd./plan.md" })),
+            ("Read", json!({ "file_path": "/garden/beds\u{a0}/plan.md" })),
+            ("Read", json!({ "file_path": "/garden/beds\u{feff}/plan.md" })),
+            ("Edit", json!({ "file_path": "/garden/.../plan.md" })),
+            ("Edit", json!({ "file_path": "/GARDEN~1/plan.md" })),
+            ("Write", json!({ "file_path": "/garden/plan.con" })),
+            ("Write", json!({ "file_path": "/garden/plan.LPT9" })),
+            ("Read", json!({})),
+            ("Skill", json!({ "skill": "sow) Bash(rm" })),
+            ("WebFetch", json!({ "url": "http://[::1]/a" })),
+            ("WebFetch", json!({ "url": "beds" })),
+        ] {
+            assert_eq!(denials(tool, input.clone())[0].0, tool, "{input}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_only_looks_odd_is_still_allowed_by_its_path() {
+        for path in ["/garden/Rose Co. Ltd/plan.md", "/garden/a...b/x..y", "/garden/...more/.plan", "/garden/~me/plan~", "/garden/con/com1.md", "/garden/plan.com", "/garden/plan.com10", "/garden/plan.icon", "/garden/10:30 plan.md"] {
+            assert_eq!(denials("Read", json!({ "file_path": path })), pairs(&[(&format!("Read(/{path})"), path)]));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_denied_file_is_allowed_by_its_path() {
+        assert_eq!(denials("Write", json!({ "file_path": "/garden/plan [1].md", "content": "x" })), pairs(&[(r"Edit(//garden/plan \[1\].md)", "/garden/plan [1].md")]));
+        assert_eq!(denials("Edit", json!({ "file_path": "/garden/plan.md" })), pairs(&[("Edit(//garden/plan.md)", "/garden/plan.md")]));
+        assert_eq!(denials("NotebookEdit", json!({ "notebook_path": "/garden/beds.ipynb" })), pairs(&[("Edit(//garden/beds.ipynb)", "/garden/beds.ipynb")]));
+        assert_eq!(denials("Read", json!({ "file_path": "/tmp/omega-no-such-file.md" })), pairs(&[("Read(//tmp/omega-no-such-file.md)", "/tmp/omega-no-such-file.md")]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_denied_file_is_allowed_by_its_path() {
+        assert_eq!(denials("Write", json!({ "file_path": r"Q:\garden\plan.md" })), pairs(&[("Edit(//q/garden/plan.md)", "Q:/garden/plan.md")]));
+        assert_eq!(denials("Write", json!({ "file_path": r"\\shed\garden\plan.md" }))[0].0, "Write");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_denied_file_behind_a_link_asks_for_both_of_its_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(base.join("beds")).unwrap();
+        std::os::unix::fs::symlink(base.join("beds"), base.join("link")).unwrap();
+        let rules: Vec<String> = denials("Write", json!({ "file_path": base.join("link/new/plan.md") })).into_iter().map(|(rule, _)| rule).collect();
+        assert_eq!(rules, ["link", "beds"].map(|folder| format!("Edit(/{}/{folder}/new/plan.md)", base.display())));
+        assert_eq!(denials("Write", json!({ "file_path": base.join(r"beds\plan.md") }))[0].0, "Write", "a backslash is part of a name here");
+        std::fs::create_dir(base.join("Rose Ltd.")).unwrap();
+        std::os::unix::fs::symlink(base.join("Rose Ltd."), base.join("rose")).unwrap();
+        assert_eq!(denials("Read", json!({ "file_path": base.join("rose/plan.md") }))[0].0, "Read", "no rule can hold where the link leads");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_denied_folder_asks_for_every_file_in_it_by_its_whole_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = std::fs::canonicalize(dir.path()).unwrap().join("beds-".repeat(40));
+        std::fs::create_dir(&folder).unwrap();
+        let folder = folder.display().to_string();
+        assert_eq!(denials("Read", json!({ "file_path": folder })), pairs(&[(&format!("Read(/{folder}/**)"), &folder)]));
+        let file = format!("{folder}/plan.md");
+        assert_eq!(denials("Read", json!({ "file_path": file })), pairs(&[(&format!("Read(/{file})"), &file)]));
     }
 
     /// How many times Chrome is told down over `lines`, each read `secs` seconds into the run.
