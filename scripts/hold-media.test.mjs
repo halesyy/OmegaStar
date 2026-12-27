@@ -76,6 +76,9 @@ test("a player taken off the page lets its file go at once, and has it again whe
   const leave = holdMedia(el, "film.mp4");
   leave();
   assert.equal(el.src, null);
+  turn(true);
+  turn(false);
+  assert.equal(el.src, null);
   holdMedia(el, "film.mp4");
   assert.equal(el.src, "film.mp4");
 });
