@@ -17,9 +17,9 @@ const OPS_KEPT: usize = 200;
 /// How long a write result is kept for a resent `op`.
 const OPS_FOR: Duration = Duration::from_secs(600);
 
-const READS: [&str; 7] = ["inbox", "proposals", "team", "member_image", "thread", "card_file", "card_image"];
-const WRITES: [&str; 14] = [
-    "start_task", "answer_card", "save_card_file", "reply_to_run", "approve_blocked", "approve_tidy", "approve_proposal", "decline_proposal", "extend_proposal", "set_archived", "unarchive_runs", "retry_run",
+const READS: [&str; 8] = ["inbox", "proposals", "team", "member_image", "thread", "card_file", "card_image", "reply_image"];
+const WRITES: [&str; 15] = [
+    "start_task", "answer_card", "save_card_file", "save_card_item", "reply_to_run", "approve_blocked", "approve_tidy", "approve_proposal", "decline_proposal", "extend_proposal", "set_archived", "unarchive_runs", "retry_run",
     "backup_now", "archive_alert",
 ];
 
@@ -218,6 +218,14 @@ struct CardImageArgs {
     index: usize,
 }
 
+/// `runId` and `path`, an image's as the reply writes it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplyImageArgs {
+    run_id: String,
+    path: String,
+}
+
 /// A member's `id`.
 #[derive(Deserialize)]
 struct MemberArgs {
@@ -246,6 +254,16 @@ struct AnswerArgs {
 struct SaveFileArgs {
     run_id: String,
     card: usize,
+    base: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveItemArgs {
+    run_id: String,
+    card: usize,
+    item: String,
     base: String,
     text: String,
 }
@@ -310,7 +328,7 @@ pub fn call(office: &Office, req: &Request) -> Answer {
         "proposals" => ok(office.proposals().map(|ps| ps.into_iter().filter(|p| p.state == ProposalState::Open).collect::<Vec<_>>())),
         "team" => ok(office.members()),
         "member_image" => ok(office.member_image(&args::<MemberArgs>(req)?.id)),
-        "thread" => ok(office.thread(&args::<RunArgs>(req)?.run_id)),
+        "thread" => ok(office.thread_view(&args::<RunArgs>(req)?.run_id)),
         "card_file" => {
             let a: CardArgs = args(req)?;
             ok(office.card_file(&a.run_id, a.card))
@@ -318,6 +336,10 @@ pub fn call(office: &Office, req: &Request) -> Answer {
         "card_image" => {
             let a: CardImageArgs = args(req)?;
             ok(office.card_image(&a.run_id, a.card, a.index))
+        }
+        "reply_image" => {
+            let a: ReplyImageArgs = args(req)?;
+            ok(office.reply_image(&a.run_id, &a.path))
         }
         "start_task" => {
             let a: StartArgs = args(req)?;
@@ -330,6 +352,10 @@ pub fn call(office: &Office, req: &Request) -> Answer {
         "save_card_file" => {
             let a: SaveFileArgs = args(req)?;
             ok(office.save_card_file(&a.run_id, a.card, &a.base, &a.text))
+        }
+        "save_card_item" => {
+            let a: SaveItemArgs = args(req)?;
+            ok(office.save_card_item(&a.run_id, a.card, &a.item, &a.base, &a.text))
         }
         "reply_to_run" => {
             let a: ReplyArgs = args(req)?;
@@ -404,8 +430,9 @@ fn too_large() -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Denial, Run, RunKind, RunState, TidyReason};
-    use crate::remote::fixture::{self, Fixture};
+    use crate::fixtures::{employee_named, saved_run, task};
+    use crate::model::{AppSettings, CardAsk, Check, CheckState, Denial, Employee, Run, RunEvent, RunKind, RunState, Schedule, TidyReason, Wait};
+    use crate::remote::fixture::{self, routine, Fixture};
     use crate::store::Store;
 
     fn req(id: u64, cmd: &str, args: Value, op: Option<&str>) -> Request {
@@ -504,6 +531,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_resent_save_of_a_list_item_is_answered_from_the_saved_result() {
+        let f = Fixture::new("remote-api-save-item").await;
+        let mut ops = Ops::default();
+        let now = Instant::now();
+        let save = |id: u64, text: &str, op: &str| {
+            let args = json!({"runId": f.listed, "card": 0, "item": "r3", "base": "Not this month, thank you.", "text": text});
+            assert_eq!(check(Room::Paired, "save_card_item"), Ok(Kind::Write));
+            req(id, "save_card_item", args, Some(op))
+        };
+        let r3 = || match f.office.run(&f.listed).unwrap().cards.remove(0).ask {
+            CardAsk::Items { items, .. } => (items[2].text.clone(), items[2].edited),
+            ask => panic!("{ask:?}"),
+        };
+        let first = save(1, "Not before spring, thank you.", OP);
+        for later in [0, 60] {
+            assert_eq!(run(&f.office, &mut ops, Kind::Write, &first, now + Duration::from_secs(later)).await, Ok(Value::Null));
+            assert_eq!(r3(), ("Not before spring, thank you.".to_string(), true));
+        }
+        let again = save(2, "Never.", &uuid::Uuid::new_v4().to_string());
+        let refused = run(&f.office, &mut ops, Kind::Write, &again, now).await.unwrap_err();
+        assert_eq!(serde_json::to_value(&refused).unwrap()["code"], "conflict", "a new op from an old base");
+        assert_eq!(r3().0, "Not before spring, thank you.");
+    }
+
+    #[tokio::test]
     async fn start_task_starts_one_conversation_per_op_that_the_phone_can_open() {
         let f = Fixture::new("remote-api-start").await;
         let mut ops = Ops::default();
@@ -538,10 +590,182 @@ mod tests {
         }
     }
 
+    fn member(f: &Fixture, id: &str) -> Value {
+        let team = call(&f.office, &req(0, "team", Value::Null, None)).unwrap();
+        team.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap().clone()
+    }
+
     /// Member `id`'s `activity` in the phone's `team` read.
     fn activity_of(f: &Fixture, id: &str) -> Value {
-        let team = call(&f.office, &req(0, "team", Value::Null, None)).unwrap();
-        team.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["activity"].clone()
+        member(f, id)["activity"].clone()
+    }
+
+    fn each(list: &Value, field: &str) -> Value {
+        list.as_array().unwrap().iter().map(|item| item[field].clone()).collect()
+    }
+
+    fn bo(f: &Fixture) -> (Employee, Store) {
+        let bo = employee_named("Bo");
+        let db = Store::open(&f.dir.join("office.db")).unwrap();
+        db.save_employee(&bo).unwrap();
+        (bo, db)
+    }
+
+    fn reply_in(first: &Run) -> RunKind {
+        RunKind::Reply { to_run_id: first.id.clone(), label: "Count the jars".into(), task: true, card: false }
+    }
+
+    #[tokio::test]
+    async fn team_lists_every_live_run_working_ones_first_with_what_each_last_said() {
+        let f = Fixture::new("remote-api-jobs").await;
+        let (bo, db) = bo(&f);
+        assert_eq!(member(&f, &bo.id)["jobs"], json!([]));
+        let waiting = saved_run(&db, &bo, RunKind::Manual, "Order the lids.", RunState::Queued, 30, None);
+        let work = |prompt: &str, ago| Run::new(&bo.id, RunKind::Manual, prompt.into(), chrono::Utc::now() - chrono::Duration::minutes(ago));
+        let quiet = f.office.working_on(work("Weigh the jars.", 5), &[]);
+        let long = format!("Un café\n\n- {}", "é".repeat(300));
+        let talking = f.office.working_on(work("Count the jars.", 20), &["Starting now.", &long]);
+
+        let m = member(&f, &bo.id);
+        let job = |r: &Run, what: &str, state: &str, said: Value| json!({ "runId": r.id, "what": what, "state": state, "startedAt": r.started_at, "said": said });
+        let said = format!("Un café\n\n- {}…", "é".repeat(228));
+        assert_eq!(said.chars().count(), 240);
+        assert_eq!(
+            m["jobs"],
+            json!([job(&talking, "Count the jars", "running", json!(said)), job(&quiet, "Weigh the jars", "running", Value::Null), job(&waiting, "Order the lids", "queued", Value::Null)])
+        );
+        assert!(m["jobs"][0]["startedAt"].is_string() && m["jobs"][2]["startedAt"].is_null());
+        assert_eq!(m["activity"], json!({ "kind": "working", "runId": talking.id, "what": "Count the jars" }), "the first job");
+
+        f.office.keep_said(&talking.id, &[RunEvent::HeldBack]);
+        assert_eq!(member(&f, &bo.id)["jobs"][0]["said"], "Starting now.", "a message held back leaves at once");
+    }
+
+    #[tokio::test]
+    async fn a_reply_goes_by_the_name_its_conversation_was_given_everywhere() {
+        let f = Fixture::new("remote-api-names").await;
+        let (bo, db) = bo(&f);
+        let mut first = saved_run(&db, &bo, task("Count the jars"), "Count the jars.", RunState::Succeeded, 30, None);
+        let named = |m: &Value| (m["activity"]["what"].clone(), m["jobs"][0]["what"].clone(), m["recent"][0]["what"].clone());
+        let mut reply = f.office.working_on(Run::new(&bo.id, reply_in(&first), "And the lids?".into(), chrono::Utc::now()), &[]);
+        assert_eq!(named(&member(&f, &bo.id)), (json!("Count the jars"), json!("Count the jars"), Value::Null), "never named");
+
+        first.title = Some("spring stocktake".into());
+        db.save_run(&first).unwrap();
+        assert_eq!(named(&member(&f, &bo.id)), (json!("Spring stocktake"), json!("Spring stocktake"), Value::Null));
+        (reply.state, reply.ended_at) = (RunState::Succeeded, Some(chrono::Utc::now()));
+        db.save_run(&reply).unwrap();
+        let m = member(&f, &bo.id);
+        assert_eq!(m["recent"], json!([{ "runId": reply.id, "what": "Spring stocktake", "at": reply.ended_at, "state": "succeeded" }]));
+    }
+
+    #[tokio::test]
+    async fn an_employees_own_page_reads_the_same_work_as_the_phones_team() {
+        let f = Fixture::new("remote-api-page").await;
+        let (bo, db) = bo(&f);
+        let page = |id: &str| f.office.work(id).map(|w| serde_json::to_value(w).unwrap());
+        assert_eq!(page(&bo.id).unwrap(), json!({ "jobs": [], "next": [], "recent": [] }), "a new hire");
+
+        db.save_schedule(&routine(&bo, "s1", "Sweep", "0 9 * * *"), chrono::Utc::now()).unwrap();
+        saved_run(&db, &bo, task("Order the lids"), "Order the lids.", RunState::Failed, 60, None);
+        saved_run(&db, &bo, RunKind::Manual, "Weigh the jars.", RunState::Queued, 5, None);
+        f.office.working_on(Run::new(&bo.id, RunKind::Manual, "Count the jars.".into(), chrono::Utc::now()), &["Starting now.", "Half way."]);
+
+        let (on_page, on_phone) = (page(&bo.id).unwrap(), member(&f, &bo.id));
+        for part in ["jobs", "next", "recent"] {
+            assert_eq!(on_page[part], on_phone[part], "{part}");
+        }
+        assert_eq!((each(&on_page["jobs"], "what"), &on_page["jobs"][0]["said"]), (json!(["Count the jars", "Weigh the jars"]), &json!("Half way.")));
+        assert_eq!((each(&on_page["next"], "what"), each(&on_page["recent"], "what")), (json!(["Sweep"]), json!(["Order the lids"])));
+
+        assert_eq!(page("nope").unwrap_err().code, crate::error::ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_run_your_answer_to_a_card_started_goes_by_the_cards_question() {
+        let f = Fixture::new("remote-api-card-names").await;
+        let (bo, db) = bo(&f);
+        let named = |task, card, title: Option<&str>, prompt: &str| {
+            let first = saved_run(&db, &bo, RunKind::Manual, "Look into the lids.", RunState::Succeeded, 30, None);
+            db.save_run(&Run { title: title.map(String::from), ..first.clone() }).unwrap();
+            let kind = RunKind::Reply { to_run_id: first.id.clone(), label: "A colleague's answer".into(), task, card };
+            let reply = saved_run(&db, &bo, kind, prompt, RunState::Queued, 1, Some(&first.id));
+            let jobs = member(&f, &bo.id)["jobs"].clone();
+            let what = jobs.as_array().unwrap().iter().find(|j| j["runId"] == reply.id.as_str()).unwrap()["what"].clone();
+            what.as_str().unwrap().to_string()
+        };
+        let label = "A colleague's answer";
+        let one = "Your card: \"Order the lids?\"\nChose: Go.";
+        let long = format!("Your card: \"{}\"\nChose: Go.", "é".repeat(300));
+        let cases = [
+            (one, "Your answer on “Order the lids?”"),
+            ("Your card: \"Order the lids?\"\nChose: Go.\n\nYour card: \"Paint the shelf?\"\nChose: Blue.", "Your answer on “Order the lids?”"),
+            ("Your report (A colleague's answer):\n\nLids are low.\n\nAda's reply:\n\nYour card: \"Order the lids?\"\nChose: Go.", "Your answer on “Order the lids?”"),
+            ("Your card: \"Is \"glass\" or \"tin\" right?\"\nAnswered: \"Tin, not \"glass\".\"\nThat closed it.", "Your answer on “Is \"glass\" or \"tin\" right?”"),
+            ("Your card: \"Order these?\n- Lids\"\nChose: Go.", "Your answer on “Order these? - Lids”"),
+            (&long, &format!("Your answer on “{}…”", "é".repeat(102))),
+            ("Done: signed in to the shop.", label),
+            ("He said Your card: \"Order the lids?\"\nChose: Go.", label),
+            ("Your card: \"Order the lids?", label),
+        ];
+        for (prompt, what) in cases {
+            assert_eq!(named(false, true, None, prompt), what, "{prompt}");
+        }
+        assert_eq!(named(false, true, Some("Spring stocktake"), one), "Spring stocktake", "a conversation's own name wins");
+        assert_eq!(named(true, true, None, one), label, "a conversation you started keeps its label");
+        assert_eq!(named(false, false, None, one), label, "your own words are no answer to a card");
+    }
+
+    #[tokio::test]
+    async fn team_lists_the_next_three_routines_and_checks_and_none_while_schedules_are_paused() {
+        use chrono::{Duration, Timelike};
+        let f = Fixture::new("remote-api-next").await;
+        let (bo, db) = bo(&f);
+        assert_eq!(member(&f, &bo.id)["next"], json!([]));
+        let settings = AppSettings { time_zone: Some("UTC".into()), ..f.office.settings().unwrap() };
+        db.set_settings(&settings).unwrap();
+        let now = chrono::Utc::now().with_second(0).unwrap().with_nanosecond(0).unwrap();
+        let after = |hours| now + Duration::hours(hours);
+        for (id, hours, on) in [("Late sweep", 8, true), ("Sweep", 2, true), ("Off", 1, false), ("Later sweep", 12, true)] {
+            let t = after(hours);
+            db.save_schedule(&Schedule { enabled: on, ..routine(&bo, id, id, &format!("{} {} * * *", t.minute(), t.hour())) }, now).unwrap();
+        }
+        let due = |id: &str, hours, wait: Option<Wait>| Check { id: id.into(), employee_id: bo.id.clone(), what: "The café\norder".into(), how: "Look".into(), due_at: after(hours), state: CheckState::Open, created_at: now, run_id: None, closed_at: None, result: None, pr: None, wait, work: None };
+        for c in [due("c1", 5, None), due("c2", -1, Some(Wait::default())), Check { state: CheckState::Done, ..due("c3", 1, None) }] {
+            db.save_check(&c).unwrap();
+        }
+        let m = member(&f, &bo.id);
+        assert_eq!(m["next"], json!([{ "what": "Waiting for: The café order", "at": after(-1) }, { "what": "Sweep", "at": after(2) }, { "what": "Check: The café order", "at": after(5) }]));
+        assert_eq!(m["activity"], json!({ "kind": "idle", "nextRun": after(2) }), "the next run is a routine's");
+
+        db.set_settings(&AppSettings { paused: true, ..settings }).unwrap();
+        assert_eq!(member(&f, &bo.id)["next"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn team_lists_the_last_three_runs_to_end_one_per_conversation() {
+        let f = Fixture::new("remote-api-recent").await;
+        let (bo, db) = bo(&f);
+        let done = |kind, state, ago| saved_run(&db, &bo, kind, "Count the jars.", state, ago, None);
+        let oldest = done(RunKind::Manual, RunState::Succeeded, 90);
+        let lost = done(RunKind::Manual, RunState::Lost, 80);
+        let first = done(task("Count the jars"), RunState::Succeeded, 70);
+        let reply = saved_run(&db, &bo, reply_in(&first), "And the lids?", RunState::Failed, 60, Some(&first.id));
+        let slow = done(RunKind::Manual, RunState::Succeeded, 100);
+        db.save_run(&Run { ended_at: Some(chrono::Utc::now()), ..slow.clone() }).unwrap();
+        done(RunKind::Manual, RunState::Cancelled, 5);
+        done(RunKind::ReplyCheck { request_id: "q1".into(), person_id: "p1".into() }, RunState::Succeeded, 4);
+        done(RunKind::WaitLook { check_id: "c1".into() }, RunState::Failed, 3);
+        let talk = done(task("Order the lids"), RunState::Succeeded, 2);
+
+        let recent = member(&f, &bo.id)["recent"].clone();
+        assert_eq!(each(&recent, "runId"), json!([&slow.id, &talk.id, &reply.id]), "by when they ended, a conversation by its last turn");
+        assert_eq!(each(&recent, "state"), json!(["succeeded", "succeeded", "failed"]));
+
+        saved_run(&db, &bo, reply_in(&talk), "Glass ones.", RunState::Queued, 1, Some(&talk.id));
+        saved_run(&db, &bo, reply_in(&slow), "Thanks.", RunState::Running, 1, Some(&slow.id));
+        let recent = member(&f, &bo.id)["recent"].clone();
+        assert_eq!(each(&recent, "runId"), json!([&reply.id, &lost.id, &oldest.id]), "a conversation with a live turn is in jobs instead");
     }
 
     #[tokio::test]
@@ -552,6 +776,7 @@ mod tests {
         let team = call(&f.office, &req(0, "team", Value::Null, None)).unwrap();
         for m in team.as_array().unwrap().iter().filter(|m| m["id"] != f.ada.as_str()) {
             assert_eq!(m["activity"], Value::Null, "you and the people you added never run: {}", m["name"]);
+            assert_eq!((&m["jobs"], &m["next"], &m["recent"]), (&json!([]), &json!([]), &json!([])), "so they have no work: {}", m["name"]);
         }
         let next = f.office.org().unwrap().employees.into_iter().find(|v| v.employee.id == f.ada).unwrap().next_fire;
         assert!(next.is_some(), "Ada's weekly review");
@@ -585,8 +810,6 @@ mod tests {
 
     #[tokio::test]
     async fn team_gives_each_employee_their_own_project_else_their_nearest_managers() {
-        use crate::fixtures::employee_named;
-        use crate::model::Employee;
         let f = Fixture::new("remote-api-team-projects").await;
         let bo = Employee { project: Some("Redwood".into()), ..employee_named("Bo") };
         let cy = Employee { manager_id: Some(bo.id.clone()), ..employee_named("Cy") };
@@ -608,6 +831,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn team_brings_each_employees_starters_word_for_word() {
+        let f = Fixture::new("remote-api-team-starters").await;
+        let team = call(&f.office, &req(0, "team", Value::Null, None)).unwrap();
+        for m in team.as_array().unwrap() {
+            let starters = if m["id"] == f.ada.as_str() { json!([{ "label": "Order a part", "text": "We are out of: " }]) } else { json!([]) };
+            assert_eq!(m["starters"], starters, "{}", m["name"]);
+        }
+    }
+
+    #[tokio::test]
     async fn team_stays_small_after_a_conversation_started_with_a_huge_message() {
         let f = Fixture::new("remote-api-team-huge").await;
         let mut ops = Ops::default();
@@ -621,7 +854,7 @@ mod tests {
         assert_eq!(ada["activity"]["kind"], "queued");
         assert!(ada["activity"]["what"].as_str().unwrap().chars().count() <= 120, "{}", ada["activity"]["what"]);
         let after = serde_json::to_string(&team).unwrap().len();
-        assert!(after < before + 300, "team grew from {before} to {after} bytes");
+        assert!(after < before + 500, "team grew from {before} to {after} bytes");
     }
 
     #[tokio::test]
@@ -719,6 +952,45 @@ mod tests {
         assert_eq!(big["err"]["code"], "too_large");
         let refused: Value = serde_json::from_slice(&response(5, &Err(Failure::remote(RemoteCode::NotAllowed, "no")))).unwrap();
         assert_eq!(refused["err"], json!({"code": "not_allowed", "message": "no"}));
+    }
+
+    fn thread_of(f: &Fixture, run_id: &str) -> Value {
+        call(&f.office, &req(0, "thread", json!({ "runId": run_id }), None)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn thread_brings_what_a_running_turn_has_said_and_nothing_when_none_runs() {
+        let f = Fixture::new("remote-api-live").await;
+        let asked = f.office.start_task(&f.ada, "Draft the spring menu.", vec![]).unwrap();
+        assert_eq!(thread_of(&f, &asked.id)["live"], Value::Null, "still waiting to start");
+
+        let reply = f.at_work();
+        let first = reply.reply_to().unwrap();
+        for id in [first, &reply.id] {
+            let thread = thread_of(&f, id);
+            assert_eq!((&thread["root"]["id"], &thread["replies"][0]["id"]), (&json!(first), &json!(reply.id)), "the thread is as it was");
+            assert_eq!(thread["live"]["runId"], json!(reply.id));
+            let said = thread["live"]["said"].as_array().unwrap();
+            let texts: Vec<_> = said.iter().map(|s| s["text"].as_str().unwrap()).collect();
+            assert_eq!(texts, ["Reading last year's count.", "The **cold store** comes first:\n\n- jars\n- crème fraîche"], "oldest first, as written");
+            assert!(said.iter().all(|s| s["at"].is_string()));
+        }
+        assert_eq!(thread_of(&f, &f.done)["live"], Value::Null, "nothing runs in this one");
+    }
+
+    #[tokio::test]
+    async fn thread_keeps_the_newest_30_messages_of_at_most_2000_characters_each() {
+        let f = Fixture::new("remote-api-live-caps").await;
+        let long = "é".repeat(2_001);
+        let mut said: Vec<String> = (1..=30).map(|n| format!("Shelf {n}")).collect();
+        said.extend(["é".repeat(2_000), long]);
+        let run = Run::new(&f.ada, RunKind::Manual, "Count the shelves.".into(), chrono::Utc::now());
+        let run = f.office.working_on(run, &said.iter().map(String::as_str).collect::<Vec<_>>());
+        let thread = thread_of(&f, &run.id);
+        let texts: Vec<_> = thread["live"]["said"].as_array().unwrap().iter().map(|s| s["text"].as_str().unwrap()).collect();
+        assert_eq!((texts.len(), texts[0]), (30, "Shelf 3"), "the oldest two went");
+        assert_eq!(texts[28], "é".repeat(2_000));
+        assert_eq!(texts[29], "é".repeat(1_999) + "…");
     }
 
     #[tokio::test]

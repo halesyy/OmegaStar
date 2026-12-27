@@ -1,5 +1,5 @@
 //! The rules of tidying: when an employee is due one, and how a tidy is kept from losing what the
-//! person taught. Pure functions over findings and text; the Office runs them.
+//! person taught.
 
 use crate::model::*;
 use crate::own_skills::{self, Snapshot};
@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
-/// No automatic tidy starts within this long of the last one, whatever the reason, so a busy week is one tidy.
+/// The usual wait between automatic tidies, so a busy week is one: an outgrown file, leftover teaching or an office upgrade skips it.
 const COOLDOWN_DAYS: i64 = 7;
 /// Automatic tidies wait while the plan's windows are this full: real work comes first.
 const HOLD_FIVE_HOUR_PERCENT: f64 = 70.0;
@@ -347,8 +347,20 @@ fn is_taught_heading(heading: &str) -> bool {
 }
 
 fn is_bullet(line: &str) -> bool {
+    without_marker(line) != line.trim_start()
+}
+
+/// `line` without its list marker: "- ", "* ", "+ ", "3. " or "3) ". Pure.
+pub(crate) fn without_marker(line: &str) -> &str {
     let t = line.trim_start();
-    t.starts_with("- ") || t.starts_with("* ") || t.split_once(". ").map(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).unwrap_or(false)
+    let after = t.strip_prefix(['-', '*', '+']).or_else(|| t.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')']).filter(|_| t.starts_with(|c: char| c.is_ascii_digit())));
+    after.and_then(|rest| rest.strip_prefix(' ')).unwrap_or(t)
+}
+
+/// Whether `line`, under `heading`, is a rule the person taught: a bullet under a taught heading, or any line that
+/// carries a `(taught ...)` or `(confirmed by ...)` provenance mark. Pure.
+pub(crate) fn is_rule(heading: &str, line: &str) -> bool {
+    marked(line) || (is_bullet(line) && is_taught_heading(heading))
 }
 
 /// Where a line's provenance starts: "(taught 2026-09-20)" or "(confirmed by Ada 2026-09-20)".
@@ -403,8 +415,7 @@ pub fn said_before(line: &str, earlier: Vec<&BTreeSet<String>>) -> bool {
     family.near(line) || family.keeps(line)
 }
 
-/// (heading, line) of every taught line in `text`: bullets under a taught heading, and any line that
-/// carries a `(taught ...)` or `(confirmed by ...)` provenance mark.
+/// (heading, line) of every taught line in `text` (`is_rule`) with words enough to look for.
 pub(crate) fn taught_lines(text: &str) -> Vec<(String, String)> {
     let mut out = vec![];
     let (mut heading, mut fence) = (String::new(), false);
@@ -421,7 +432,7 @@ pub(crate) fn taught_lines(text: &str) -> Vec<(String, String)> {
             heading = t.to_string();
             continue;
         }
-        if (marked(t) || (is_bullet(t) && is_taught_heading(&heading))) && tokens(t).len() >= 3 {
+        if is_rule(&heading, t) && tokens(t).len() >= 3 {
             out.push((heading.clone(), t.to_string()));
         }
     }
@@ -561,9 +572,14 @@ fn latest(s: &str) -> Option<chrono::NaiveDate> {
     dates(s).into_iter().max()
 }
 
-/// The taught lines of the family in `snap`, leaving out notes and files that are not markdown.
+/// The texts of `snap` that hold an employee's rules, leaving out notes and files that are not markdown.
+fn rule_texts(snap: &Snapshot) -> impl Iterator<Item = &String> {
+    snap.iter().filter(|((skill, file), _)| skill != own_skills::NOTES && file.ends_with(".md")).map(|(_, text)| text)
+}
+
+/// The taught lines of the family in `snap`.
 fn taught_in(snap: &Snapshot) -> Vec<String> {
-    snap.iter().filter(|((skill, file), _)| skill != own_skills::NOTES && file.ends_with(".md")).flat_map(|(_, t)| taught_lines(t)).map(|(_, l)| l).collect()
+    rule_texts(snap).flat_map(|t| taught_lines(t)).map(|(_, l)| l).collect()
 }
 
 /// Whether the person's newer word `by` lets a tidy replace the taught `rule`. `before` is the family as the tidy
@@ -613,6 +629,41 @@ pub fn supersede(rule: &str, by: &str, before: &Snapshot, told: &[(Ts, String)],
     Ok(rules)
 }
 
+/// The lines of a proposed `plan` after a label ending in `label`, such as `Now:`, each with where it is. Pure.
+fn labelled<'a>(plan: &'a str, label: &'a str) -> impl Iterator<Item = (usize, &'a str)> {
+    let at = plan.lines().enumerate().filter_map(|(n, l)| Some((n, l.split_once(':')?)));
+    at.filter(move |(_, (head, _))| words(head).last() == Some(&label)).map(|(n, (_, line))| (n, line.trim_matches([' ', '*'])))
+}
+
+/// The lines `plan` would reword or remove, as it quotes them after `Now:`. Pure.
+fn quoted(plan: &str) -> impl Iterator<Item = &str> {
+    labelled(plan, "Now").map(|(_, line)| line)
+}
+
+/// The taught lines of `snap` that `plan` quotes in full to reword or remove. Pure.
+pub fn quoted_rules(plan: &str, snap: &Snapshot) -> Vec<String> {
+    taught_in(snap).into_iter().filter(|rule| quoted(plan).any(|q| in_order(q) == in_order(rule))).collect()
+}
+
+/// Whether a line of `texts` says `line`, word for word in order. Never for a line with no words. Pure.
+fn say<'a>(texts: impl Iterator<Item = &'a String>, line: &str) -> bool {
+    let want = in_order(line);
+    !want.is_empty() && texts.flat_map(|t| t.lines()).any(|l| in_order(l) == want)
+}
+
+/// The taught lines of `before` that your yes to `plan` lets go: it quotes them in full, and the line it gives after the
+/// next `Would read:` is among the rules in `after` word for word, or says the rule goes. Pure.
+pub fn let_go(plan: &str, before: &Snapshot, after: &Snapshot) -> Vec<String> {
+    let done = |new: &str| in_order(new).join(" ").starts_with("nothing it goes") || say(rule_texts(after), new);
+    let made: Vec<&str> = labelled(plan, "Now").filter(|(n, _)| labelled(plan, "read").find(|(m, _)| m > n).is_some_and(|(_, new)| done(new))).map(|(_, q)| q).collect();
+    taught_in(before).into_iter().filter(|rule| made.iter().any(|q| in_order(q) == in_order(rule))).collect()
+}
+
+/// The first line `plan` quotes that no skill in `snap` holds, so approving it could not let that line go. Pure.
+pub fn misquoted<'a>(plan: &'a str, snap: &Snapshot) -> Option<&'a str> {
+    quoted(plan).find(|q| !say(snap.values(), q))
+}
+
 /// A rule line as a run wrote it, in the skill and file it wrote it to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
@@ -622,10 +673,10 @@ pub struct Written {
 }
 
 /// Taught lines of `before` that no longer appear in `after`, anywhere in the family, leaving out the lines the tidy
-/// may remove: the ones the person's newer word replaced (`superseded`, word for word, wherever they are), and
-/// unmarked rules runs wrote with nobody watching that it was handed (`unattended`), only in the file the run wrote
-/// them to, so a copy a run made never lets the person's own line go.
-pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String], unattended: &[Written]) -> Vec<Taught> {
+/// may remove: the ones the person's newer word replaced or a plan they approved quotes (`replaced`, word for word,
+/// wherever they are), and unmarked rules runs wrote with nobody watching that it was handed (`unattended`), only in
+/// the file the run wrote them to, so a copy a run made never lets the person's own line go.
+pub fn dropped(before: &Snapshot, after: &Snapshot, replaced: &[String], unattended: &[Written]) -> Vec<Taught> {
     let family = Family::new(after);
     let mut out = vec![];
     for ((skill, file), text) in before {
@@ -634,7 +685,7 @@ pub fn dropped(before: &Snapshot, after: &Snapshot, superseded: &[String], unatt
         }
         for (heading, line) in taught_lines(text) {
             let written_here = unattended.iter().any(|w| w.skill == *skill && w.file == *file && w.line == line);
-            if !family.keeps(&line) && !family.near(&line) && !superseded.contains(&line) && !written_here {
+            if !family.keeps(&line) && !family.near(&line) && !replaced.contains(&line) && !written_here {
                 out.push(Taught { skill: skill.clone(), file: file.clone(), heading, line });
             }
         }
@@ -729,6 +780,32 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_lets_go_only_the_taught_lines_it_quotes_whole() {
+        let (long, near) = ("- Say café, never cafe, on every menu (taught 2026-03-04)", "- Say café on every menu (taught 2026-03-04)");
+        let s = snap(&[("ada", "SKILL.md", &format!("## Rules\n\n{long}\n{near}\n"))]);
+        for plan in [format!("- Now: {long}\n- Would read: nothing, it goes"), "1. **Now:** Say café, never cafe, on every menu (taught 2026-03-04)".to_string(), "- `ada`, now: x\n- Line now: x\n- Now: `Say café, never cafe, on every menu`".to_string()] {
+            assert_eq!((quoted_rules(&plan, &s), misquoted(&plan, &s)), (vec![long.to_string()], None), "{plan}");
+        }
+        for (plan, wrong) in [("- Now: Say café, never cafe", "Say café, never cafe"), ("- Now:", ""), ("- Now: Say café, never cafe, on every menu, please", "Say café, never cafe, on every menu, please")] {
+            assert_eq!((quoted_rules(plan, &s), misquoted(plan, &s)), (vec![], Some(wrong)), "{plan}");
+        }
+        assert_eq!(misquoted("Merge `ada` into `bo`. Drop the café rule.", &s), None);
+        let after = snap(&[("ada", "SKILL.md", &format!("## Rules\n\n{near}\n- Spell it café everywhere (taught 2026-03-04)\n"))]);
+        for would in ["- Would read: Spell it café everywhere (taught 2026-03-04)", "- Would read: nothing, it goes"] {
+            assert_eq!(let_go(&format!("- Now: {long}\n{would}"), &s, &after), [long], "{would}");
+        }
+        // Its new line never came: not written at all, blank, too short to say much, or only like a line that was there.
+        for would in ["", "- Would read:", "- Would read:\n  Spell it café everywhere", "- Would read: Café, always", "- Would read: Spell it café everywhere, on signs too"] {
+            assert!(let_go(&format!("- Now: {long}\n{would}"), &s, &after).is_empty(), "{would}");
+        }
+        // Nor is it kept anywhere the employee reads its rules.
+        for (skill, file) in [(own_skills::NOTES, "state.md"), ("ada", "scripts/menu.py")] {
+            let elsewhere = snap(&[("ada", "SKILL.md", near), (skill, file, "Spell it café everywhere")]);
+            assert!(let_go(&format!("- Now: {long}\n- Would read: Spell it café everywhere"), &s, &elsewhere).is_empty(), "{file}");
+        }
+    }
+
+    #[test]
     fn reworded_and_moved_lines_are_kept() {
         let before = snap(&[("ada", "SKILL.md", ROLE)]);
         // Seven of the ten words stay: under a clause's bar, over a near-duplicate's.
@@ -779,13 +856,12 @@ mod tests {
         let lost = dropped(&before, &snap(&[("ada", "SKILL.md", &gone)]), &[], &[]);
         assert_eq!(lines(&lost), vec!["- Send the weekly supplier summary to finance every Friday morning (taught 2026-10-01)"]);
 
-        let dir = std::env::temp_dir().join(format!("omegastar-tidy-{}", uuid::Uuid::new_v4()));
+        let dir = crate::fixtures::temp_path("tidy");
         fs::create_dir_all(dir.join("ada")).unwrap();
         fs::write(dir.join("ada/SKILL.md"), &gone).unwrap();
         assert_eq!(restore(&dir, "ada", &lost, |_| ()).unwrap().len(), 1);
         let back = fs::read_to_string(dir.join("ada/SKILL.md")).unwrap();
         assert!(back.contains("## Standing preferences\n\n- Route receipts to Bo (confirmed by Ada 2026-10-03)\n- Keep every reply to a customer under five sentences\n- Send the weekly supplier"), "{back}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -937,9 +1013,9 @@ mod tests {
         assert_eq!(at(8, 0, &used, true).as_deref(), Some("the shared reference menu-words.md you use changed since your last tidy"), "a changed reference is said first");
     }
 
-    /// An employee folder holding `files` as (path inside it, characters). Returns the folder, which the caller removes.
-    fn folder(files: &[(&str, usize)]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("omegastar-sizes-{}", uuid::Uuid::new_v4()));
+    /// An employee folder holding `files` as (path inside it, characters).
+    fn folder(files: &[(&str, usize)]) -> crate::fixtures::TempFolder {
+        let dir = crate::fixtures::temp_path("sizes");
         for (rel, n) in files {
             fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
             fs::write(dir.join(rel), "x".repeat(*n)).unwrap();
@@ -981,7 +1057,6 @@ mod tests {
         let unrecorded = ["TooLong|ada|SKILL.md".to_string()];
         let early = due(&Situation { now, findings: &role, last: Some((yesterday, &unrecorded[..])), taught: 0, backlog: 0, unattended: 0, slug: "ada", sizes: &measured, references: &[], page_changed: false });
         assert_eq!(early, None, "a tidy that recorded no sizes, or failed, starts nothing early");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1010,12 +1085,11 @@ mod tests {
         assert_eq!(at(), None, "half as much again is not more than half");
         old("downloads/notes.zip", 1);
         assert_eq!(at().as_deref(), Some("`workspace/` grew by more than half since your last tidy"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn snapshots_leave_out_dependencies_and_data() {
-        let dir = std::env::temp_dir().join(format!("omegastar-snapshot-{}", uuid::Uuid::new_v4()));
+        let dir = crate::fixtures::temp_path("snapshot");
         let skill = dir.join("ada-reports");
         for (rel, text) in [("SKILL.md", "# Reports"), ("node_modules/x.js", "x"), ("data/pull.json", "{}"), ("log.jsonl", "{}"), ("out.csv", "a,b"), ("Rates.CSV", "a,b")] {
             fs::create_dir_all(skill.join(rel).parent().unwrap()).unwrap();
@@ -1023,7 +1097,6 @@ mod tests {
         }
         let files: Vec<String> = own_skills::snapshot(&dir).into_keys().map(|(_, f)| f).collect();
         assert_eq!(files, vec!["SKILL.md"]);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

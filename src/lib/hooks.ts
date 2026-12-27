@@ -1,37 +1,56 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call, errorMessage, listening, subscribe } from "../api/client";
-import type { Conversations, EventName, Harness, HireProposal, ModelOption, OrgSnapshot, Run, UsageLimits } from "../api/types";
+import type { Conversations, Employee, EventName, Events, Harness, HireProposal, ModelOption, OrgSnapshot, Run, UsageLimits } from "../api/types";
 import { createStore, useStore } from "./store";
 import { applyEvents, liveRunOf, loadTurns, updateTurn, type LiveRun } from "./runs";
 import { heldLabel } from "./format";
+import { inOrder } from "./inOrder";
 import { toast } from "./toasts";
 
 export type Query<T> = { data: T | undefined; error: string | null; loading: boolean; reload: () => void; set: (v: T) => void };
 
-/** Fetch with `fn` whenever `deps` (plain values) change, refetching (debounced, keeping stale data) when any of `events` fires. */
-export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], events: EventName[] = []): Query<T> {
+/** Which of an event's firings a query refetches for; every one of an event left out. */
+export type Only = { [E in EventName]?: (payload: Events[E]) => boolean };
+
+/** The last answer of each query that asked to `keep` it. */
+const kept = new Map<string, unknown>();
+
+/** Fetch with `fn` whenever `deps` (plain values) change, refetching (debounced, keeping stale data) when any of `events`
+ *  fires, or only for the firings `only` picks. With `keep`, the query's name, its last answer shows at once the next
+ *  time a screen asks, while a new one loads. */
+export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], events: EventName[] = [], { only = {}, keep }: { only?: Only; keep?: string } = {}): Query<T> {
   const depKey = JSON.stringify(deps);
+  const keepKey = keep && `${keep}:${depKey}`;
+  const last = keepKey ? kept.get(keepKey) as T | undefined : undefined;
   const [result, setResult] = useState<{ key: string; data?: T; error: string | null; loading: boolean }>({
-    key: depKey, error: null, loading: true,
+    key: depKey, data: last, error: null, loading: true,
   });
-  const latest = useRef({ fn, depKey });
-  latest.current = { fn, depKey };
-  const seq = useRef(0);
+  const latest = useRef({ fn, depKey, only });
+  latest.current = { fn, depKey, only };
+  const [reads] = useState(inOrder);
   const load = useCallback(() => {
     if (latest.current.depKey !== depKey) return;
-    const n = ++seq.current;
-    setResult((r) => r.key === depKey ? { ...r, loading: true } : { key: depKey, loading: true, error: null });
+    const n = reads.ask();
+    const mine = () => latest.current.depKey === depKey;
+    setResult((r) => r.key === depKey ? { ...r, loading: true } : { key: depKey, data: keepKey ? kept.get(keepKey) as T | undefined : undefined, loading: true, error: null });
     latest.current.fn().then(
-      (data) => { if (n === seq.current) setResult({ key: depKey, data, error: null, loading: false }); },
-      (e) => { if (n === seq.current) setResult((r) => ({ ...r, error: errorMessage(e), loading: false })); },
+      (data) => {
+        if (!mine() || !reads.take(n)) return;
+        if (keepKey) kept.set(keepKey, data);
+        setResult({ key: depKey, data, error: null, loading: !reads.newest(n) });
+      },
+      (e) => { if (mine() && reads.fail(n)) setResult((r) => ({ ...r, error: errorMessage(e), loading: false })); },
     );
-  }, [depKey]);
+  }, [depKey, keepKey, reads]);
+  const reload = useCallback(() => { reads.drop(); load(); }, [load, reads]);
   const set = useCallback((data: T) => {
     // A delayed save from a previous selection must not cancel the new read.
     if (latest.current.depKey !== depKey) return;
-    seq.current++;
+    reads.ask();
+    reads.drop();
+    if (keepKey) kept.set(keepKey, data);
     setResult({ key: depKey, data, error: null, loading: false });
-  }, [depKey]);
+  }, [depKey, keepKey, reads]);
 
   useEffect(load, [load]);
 
@@ -40,12 +59,13 @@ export function useQuery<T>(fn: () => Promise<T>, deps: unknown[], events: Event
     if (!evKey) return;
     let t: number | undefined;
     const kick = () => { window.clearTimeout(t); t = window.setTimeout(load, 120); };
-    const offs = evKey.split(",").map((e) => subscribe(e as EventName, kick));
+    const on = <E extends EventName>(e: E) => subscribe(e, (payload) => { if (latest.current.only[e]?.(payload) ?? true) kick(); });
+    const offs = evKey.split(",").map((e) => on(e as EventName));
     return () => { window.clearTimeout(t); offs.forEach((o) => o()); };
   }, [evKey, load]);
 
   const current = result.key === depKey;
-  return { data: current ? result.data : undefined, error: current ? result.error : null, loading: !current || result.loading, reload: load, set };
+  return { data: current ? result.data : last, error: current ? result.error : null, loading: !current || result.loading, reload, set };
 }
 
 // ---------------------------------------------------------------- models
@@ -70,20 +90,26 @@ export function useOfficeHarness(): Harness {
 type OrgState = { snap: OrgSnapshot | null; error: string | null };
 const org = createStore<OrgState>({ snap: null, error: null });
 let orgWired = false;
-let orgSeq = 0;
+const orgReads = inOrder();
 
-export function refreshOrg() {
-  const n = ++orgSeq;
+function readOrg() {
+  const n = orgReads.ask();
   call("org").then(
-    (snap) => { if (n === orgSeq) org.set({ snap, error: null }); },
-    (e) => { if (n === orgSeq) org.set({ snap: org.get().snap, error: errorMessage(e) }); },
+    (snap) => { if (orgReads.take(n)) org.set({ snap, error: null }); },
+    (e) => { if (orgReads.fail(n)) org.set({ snap: org.get().snap, error: errorMessage(e) }); },
   );
+}
+
+/** Rereads the team, dropping the reads already on their way, which may predate a change of yours. */
+export function refreshOrg() {
+  orgReads.drop();
+  readOrg();
 }
 function wireOrg() {
   if (orgWired) return;
   orgWired = true;
   let t: number | undefined;
-  const kick = () => { window.clearTimeout(t); t = window.setTimeout(refreshOrg, 80); };
+  const kick = () => { window.clearTimeout(t); t = window.setTimeout(readOrg, 80); };
   subscribe("org:changed", kick);
   subscribe("run:updated", kick);
   subscribe("request:updated", kick);
@@ -95,35 +121,62 @@ export function useOrg(): OrgState {
   return useStore(org);
 }
 
+/** The employee as the office last had them, for a save that waits its turn outside any component. */
+export const employeeNow = (id: string) => org.get().snap?.employees.find((e) => e.id === id);
+
+/** Shows a saved employee everywhere at once, ahead of the reread that confirms it. */
+export function employeeSaved(saved: Employee) {
+  const { snap, error } = org.get();
+  if (snap) org.set({ snap: { ...snap, employees: snap.employees.map((e) => (e.id === saved.id ? { ...e, ...saved } : e)) }, error });
+  refreshOrg();
+}
+
 // ---------------------------------------------------------------- conversations (shared)
 
 type ConversationsState = { data: Conversations | null; error: string | null };
 const conversations = createStore<ConversationsState>({ data: null, error: null });
 let conversationsWired = false;
-let conversationsSeq = 0;
+const conversationReads = inOrder();
 
-/** Takes a thread you just marked done out of every conversation at once, ahead of the reread that confirms it.
- *  A reread already on its way is dropped, so it cannot bring the thread back. */
-export function dropConversation(rootId: string) {
+/** The threads you marked done that the office is still filing. */
+const filing = new Set<string>();
+
+const withoutFiling = (data: Conversations): Conversations => filing.size
+  ? { ...data, threads: data.threads.filter((t) => !filing.has(t.root.id)), inbox: data.inbox.filter((id) => !filing.has(id)) }
+  : data;
+
+/** Takes the threads you marked done out of every conversation at once, while `file` has the office file them. Nothing
+ *  read meanwhile brings one back; the reread at the end does, if it could not be filed. */
+export async function fileConversations<T>(rootIds: string[], file: () => Promise<T>): Promise<T> {
+  rootIds.forEach((id) => filing.add(id));
   const { data } = conversations.get();
-  if (!data) return;
-  conversationsSeq++;
-  conversations.set({ data: { ...data, threads: data.threads.filter((t) => t.root.id !== rootId), inbox: data.inbox.filter((id) => id !== rootId) }, error: null });
+  if (data) conversations.set({ data: withoutFiling(data), error: null });
+  try {
+    return await file();
+  } finally {
+    rootIds.forEach((id) => filing.delete(id));
+    refreshConversations();
+  }
 }
 
-/** Rereads every conversation. */
-export function refreshConversations() {
-  const n = ++conversationsSeq;
+function readConversations() {
+  const n = conversationReads.ask();
   call("conversations").then(
-    (data) => { if (n === conversationsSeq) conversations.set({ data, error: null }); },
-    (e) => { if (n === conversationsSeq) conversations.set({ data: conversations.get().data, error: errorMessage(e) }); },
+    (data) => { if (conversationReads.take(n)) conversations.set({ data: withoutFiling(data), error: null }); },
+    (e) => { if (conversationReads.fail(n)) conversations.set({ data: conversations.get().data, error: errorMessage(e) }); },
   );
+}
+
+/** Rereads every conversation, dropping the reads already on their way, which may predate a change of yours. */
+export function refreshConversations() {
+  conversationReads.drop();
+  readConversations();
 }
 function wireConversations() {
   if (conversationsWired) return;
   conversationsWired = true;
   let t: number | undefined;
-  const kick = () => { window.clearTimeout(t); t = window.setTimeout(refreshConversations, 120); };
+  const kick = () => { window.clearTimeout(t); t = window.setTimeout(readConversations, 120); };
   subscribe("run:updated", kick);
   subscribe("org:changed", kick);
   refreshConversations();
@@ -208,13 +261,28 @@ export type Conversation = { turns: LiveRun[] | null; error: string | null; relo
 
 const detail = (runId: string) => call("run_detail", { runId }).then(liveRunOf);
 
+/** The conversations you left last, newest last, as they stood. */
+const left = new Map<string, LiveRun[]>();
+/** How many of them are kept. */
+const LEFT = 8;
+
+/** Keeps a conversation as you leave it, without the words still being typed, which its next read starts again. */
+function leave(rootId: string, turns: LiveRun[]) {
+  left.delete(rootId);
+  left.set(rootId, turns.map((t) => (t.live ? { ...t, live: "" } : t)));
+  if (left.size > LEFT) left.delete(left.keys().next().value!);
+}
+
 /** Subscribe before reading the thread. If streaming overlaps a snapshot, read
  *  just the affected turns again once quiet. Replaying the same event batch on
- *  top of a transcript can duplicate tool calls and messages. */
+ *  top of a transcript can duplicate tool calls and messages. One you come back
+ *  to shows as you left it until it is read. */
 export function useThread(rootId: string): Conversation {
   const [snapshot, setSnapshot] = useState<{ root: string; turns: LiveRun[] | null; error: string | null }>({
-    root: rootId, turns: null, error: null,
+    root: rootId, turns: left.get(rootId) ?? null, error: null,
   });
+  const latest = useRef(snapshot);
+  latest.current = snapshot;
   const [attempt, setAttempt] = useState(0);
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
   const appendRun = useCallback((run: Run) => {
@@ -308,11 +376,15 @@ export function useThread(rootId: string): Conversation {
     const stop = () => { active = false; offRun(); offEv(); window.clearTimeout(timer); };
     // Stop buffering office events if the initial snapshot failed. Reload resubscribes.
     void read().catch((e) => { fail(e); stop(); });
-    return stop;
+    return () => {
+      stop();
+      const { root, turns } = latest.current;
+      if (root === rootId && turns) leave(rootId, turns);
+    };
   }, [rootId, attempt]);
 
   const current = snapshot.root === rootId;
-  return { turns: current ? snapshot.turns : null, error: current ? snapshot.error : null, reload, appendRun };
+  return { turns: current ? snapshot.turns : left.get(rootId) ?? null, error: current ? snapshot.error : null, reload, appendRun };
 }
 
 // ---------------------------------------------------------------- forms

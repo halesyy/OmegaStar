@@ -11,22 +11,35 @@ const HELPER_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 360
 /// Told to a run whose Chrome dropped, with `{ceo}` filled in.
 const CHROME_NOTE: &str = "OmegaStar: Chrome is not connected, so {ceo} has been asked to reconnect it. Do not ask {ceo} about it yourself. Carry on with what does not need Chrome. If the rest needs Chrome, finish with what you have and say what is left; you will be picked up again once it is back.";
 
+/// What the words sent into a run at work are.
+#[derive(Clone, Copy)]
+pub(super) enum Sent<'a> {
+    /// You typed them.
+    Typed,
+    /// Your answers on cards of an earlier turn. A run that ends without taking them hands them to a turn of their own.
+    Answers,
+    /// Your answer on this card, which the run itself asked with.
+    OwnCard(&'a Card),
+}
+
 impl Active {
     /// The journal and pending list are updated under the same lock used to
     /// accept an acknowledgement. A card answer is a steer with its decision
     /// attached, so recovery can also keep the corresponding card closed.
-    pub(super) fn submit(&mut self, text: &str, card: Option<&Card>) -> Option<RunEvent> {
+    pub(super) fn submit(&mut self, text: &str, sent: Sent) -> Option<RunEvent> {
         let id = uuid::Uuid::new_v4().to_string();
         self.input.as_ref()?.send(self.harness.unwrap_or_default().message(text, Some(&id))).ok()?;
         self.waiting.push(id.clone());
         let event = RunEvent::User { text: text.into(), id: Some(id) };
         if let Some(file) = &self.transcript {
-            let line = match card {
-                Some(card) => json!({"type":"omega", "event":event, "answered_card":card}).to_string(),
-                None => harness::omega_line(&event),
+            let line = match sent {
+                Sent::Typed => harness::omega_line(&event),
+                Sent::Answers => json!({"type":"omega", "event":event, harness::CARD_ANSWER:true}).to_string(),
+                Sent::OwnCard(card) => json!({"type":"omega", "event":event, "answered_card":card}).to_string(),
             };
             append_line(file, &line);
         }
+        let card = if let Sent::OwnCard(card) = sent { Some(card) } else { None };
         Some(harness::display_event(event, card))
     }
 }
@@ -195,14 +208,17 @@ impl Office {
     }
 
     pub fn run_detail(&self, run_id: &str) -> Result<RunDetail> {
-        let run = self.run(run_id)?;
-        let events = match File::open(self.transcript_path(run_id)) {
-            Ok(file) => harness::replay_reader(std::io::BufReader::new(file), &self.employee_dir(&run.employee_id))?,
+        let (run, children) = self.read_snapshot(|db| {
+            let run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
+            Ok((run, db.children(run_id)?))
+        })?;
+        let replay = self.0.replays.of(run_id);
+        let events = match lock(&replay).read_file(&self.transcript_path(run_id), &self.employee_dir(&run.employee_id)) {
+            Ok(events) => events.to_vec(),
             // Retention can remove transcripts, and queued runs have no file yet.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
             Err(e) => return Err(e.into()),
         };
-        let children = self.db().children(run_id)?;
         Ok(RunDetail { events, run, children })
     }
 
@@ -226,6 +242,9 @@ impl Office {
                 // As a run's end does: an ask it brought is stamped, and reports an earlier attempt took in are held again.
                 if let Err(e) = self.deliver_answers(&r) {
                     log!("delivering answers after cancelling run {} failed: {e}", r.id);
+                }
+                if let Err(e) = self.resend_answers(&r) {
+                    log!("sending on your answers after cancelling run {} failed: {e}", r.id);
                 }
                 self.0.finished.send_modify(|n| *n += 1);
                 self.sink().org_changed();
@@ -417,9 +436,11 @@ impl Office {
                 a.beside = true;
                 beside = true;
             }
+            // An earlier attempt's kept cards are stored with the run by now, and may have been answered since.
+            let _ = fs::remove_file(self.run_dir(&r.id).join(CARDS));
             active.insert(
                 r.id.clone(),
-                Active { token, employee_id: r.employee_id.clone(), beside, cards: r.cards.clone(), score: r.score.clone(), ..Default::default() },
+                Active { token, employee_id: r.employee_id.clone(), beside, needs_you: r.needs_you.clone(), cards: r.cards.clone(), score: r.score.clone(), ..Default::default() },
             );
         }
         Ok(claimed)
@@ -440,13 +461,25 @@ impl Office {
         full
     }
 
-    /// Sends your message into a run that is still working: the employee takes it at their next step, as Claude Code
+    /// Sends your words into a run that is still working: the employee takes them at their next step, as Claude Code
     /// takes a message typed while it works, and `RunEvent::Heard` marks when. `false` when the run no longer takes
     /// messages (its turn is over, or it has not started).
-    pub(super) fn steer(&self, run_id: &str, text: &str) -> bool {
-        let Some(ev) = lock(&self.0.active).get_mut(run_id).and_then(|a| a.submit(text, None)) else { return false };
+    pub(super) fn steer(&self, run_id: &str, text: &str, sent: Sent) -> bool {
+        let Some(ev) = lock(&self.0.active).get_mut(run_id).and_then(|a| a.submit(text, sent)) else { return false };
         self.sink().run_events(run_id, &[ev]);
         true
+    }
+
+    /// Your answers on earlier cards that `ended`, a turn that is over, never took get a turn of their own, as they do
+    /// when nothing is at work: the card is closed, so nothing else would show they were lost. The row stays filed or
+    /// open, as it is.
+    pub(super) fn resend_answers(&self, ended: &Run) -> Result<()> {
+        let unread = harness::unheard_answers(&fs::read_to_string(self.run_dir(&ended.id).join(TRANSCRIPT)).unwrap_or_default());
+        if !unread.is_empty() {
+            let filed = self.thread(&ended.id)?.root.archived_at.is_some();
+            self.reply_with(&ended.id, &unread.join("\n\n"), filed, vec![], vec![], super::inbox::ReplyBy::Card)?;
+        }
+        Ok(())
     }
 
     /// Writes into a run's open stdin without recording it as your message: for notes OmegaStar writes,
@@ -517,21 +550,14 @@ impl Office {
         });
         let manager_is_agent = e.manager_id.as_ref().is_some_and(|m| employees.iter().any(|x| &x.id == m));
         let boss = company.reports_to.as_ref().and_then(|b| people.iter().find(|p| &p.id == b)).map(|p| (p.name.clone(), p.title.clone()));
-        let reports = employees
-            .iter()
-            .filter(|x| x.reports_to(&e.id))
-            .map(|x| harness::launch::Report { name: x.name.clone(), slug: x.slug.clone(), title: x.title.clone(), description: x.description.clone() })
-            .collect();
-        let colleagues = employees
-            .iter()
-            .filter(|x| x.id != e.id && x.manager_id.as_deref() != Some(&e.id))
-            .map(|x| harness::launch::Colleague {
-                name: x.name.clone(),
-                slug: x.slug.clone(),
-                title: x.title.clone(),
-                description: x.description.clone(),
-            })
-            .collect();
+        let introduce = |x: &Employee| harness::launch::Colleague {
+            name: x.name.clone(),
+            slug: x.slug.clone(),
+            title: x.title.clone(),
+            description: x.description.clone(),
+        };
+        let reports = employees.iter().filter(|x| x.reports_to(&e.id)).map(introduce).collect();
+        let colleagues = employees.iter().filter(|x| x.id != e.id && x.manager_id.as_deref() != Some(&e.id)).map(introduce).collect();
         let counterpart = match &run.kind {
             RunKind::Asked { asked_by: id, .. } | RunKind::Answered { from: id, .. } => {
                 employees.iter().find(|x| &x.id == id).map(|x| (x.name.clone(), x.title.clone()))
@@ -665,12 +691,9 @@ impl Office {
                 log!("run {}: could not keep its thread in the Inbox for your question: {e}", run.id);
             }
         }
-        run.needs_you.extend(needs_you);
         // Before the limit requeue, so cards raised before the limit stopped the run survive it. The live run
-        // started with the run's own cards, so its list holds them all.
-        if !cards.is_empty() {
-            run.cards = cards;
-        }
+        // started with the run's own cards and flags, so its lists hold them all.
+        (run.cards, run.needs_you) = (cards, needs_you);
         if score.is_some() {
             run.score = score;
         }
@@ -800,17 +823,23 @@ impl Office {
         }
         let saved = {
             let db = self.db();
+            bring_edits(&db, &mut run);
             db.tx(|| {
                 if let Ok(e) = ended {
                     record_changes(&db, &self.employee_dir(&run.employee_id), &run.employee_id, &run.id, run.started_at.unwrap_or(run.created_at), e.changes)?;
                 }
+                work_lines::keep(&db, &mut run);
                 db.save_run(&run)?;
-                db.employee(&run.employee_id)
+                Ok((db.employee(&run.employee_id)?, work_lines::at_end(&db, &run, ended_at)))
             })
         };
         match saved {
-            Ok(e) if matches!(run.state, RunState::Failed | RunState::Lost) => log_failed(&run, e.as_ref().map_or(&run.employee_id, |e| &e.slug), limit),
-            Ok(_) => {}
+            Ok((e, lines)) => {
+                if matches!(run.state, RunState::Failed | RunState::Lost) {
+                    log_failed(&run, e.as_ref().map_or(&run.employee_id, |e| &e.slug), limit);
+                }
+                self.show_lines(lines);
+            }
             Err(e) => log!("saving run {} failed: {e}", run.id),
         }
         if let Some((name, card)) = loose_ends {
@@ -842,6 +871,9 @@ impl Office {
         if let Err(e) = self.deliver_answers(&run) {
             log!("delivering answers after run {} failed: {e}", run.id);
         }
+        if let Err(e) = self.resend_answers(&run) {
+            log!("sending on your answers after run {} failed: {e}", run.id);
+        }
         self.0.finished.send_modify(|n| *n += 1);
         self.pump();
         self.sink().org_changed();
@@ -859,6 +891,7 @@ impl Office {
             let db = self.db();
             db.tx(|| {
                 record_changes(&db, &self.employee_dir(&run.employee_id), &run.employee_id, &run.id, since, e.changes)?;
+                work_lines::keep(&db, &mut run);
                 db.save_run(&run)?;
                 let session = db.run(&run.id)?.map(|r| r.session).unwrap_or_else(|| run.id.clone());
                 db.session_started_for(&session, db.execution(&run.id)?.map(|c| c.harness))
@@ -1021,10 +1054,7 @@ impl Office {
             // A tidy compacts notes too, so its changes to them are recorded and can be reverted.
             before.extend(own_skills::notes_snapshot(&notes_dir));
         }
-        let guarded_before = own_skills::guarded_snapshot(&snap.employee_dir);
-        if !ceo_watching(run) {
-            self.found_references(&run.id, &guarded_before);
-        }
+        self.note_found(&run.id, &snap.employee.id, attempt_start);
 
         if lock(&self.0.active).get(&run.id).is_some_and(|a| a.cancelled) {
             return Err(AppError::conflict("cancelled before it started"));
@@ -1183,6 +1213,7 @@ impl Office {
                     } else if stop_at.is_none() {
                         stop_at = Some(tokio::time::Instant::now() + HELPER_WAIT);
                     }
+                    self.keep_said(&run.id, &parsed.events);
                     pending.extend(parsed.events);
                 }
                 _ = until(stop_at) => {
@@ -1229,55 +1260,31 @@ impl Office {
         }
         let stopped = helpers_stopped(&stderr, stopped_here);
         omega_notes.extend(stopped.as_deref().map(claude::stopped_helpers));
-        if let RunKind::Tidy { reason, .. } = &run.kind {
-            // What you taught is never lost to a tidy. An approved tidy may prune the rules its plan names. It is
-            // already put back, so it is a line in the Archive rather than something for you to do.
-            if *reason != TidyReason::Approved {
-                // A rule your newer word replaced (`supersede_rule`) stays out: Undo brings it back if you want it. So
-                // does an unmarked rule a run wrote with nobody watching that the tidy was handed to keep or remove.
-                let (superseded, unattended) =
-                    lock(&self.0.active).get(&run.id).map(|a| (a.superseded.clone(), a.unattended.clone())).unwrap_or_default();
-                let lost = tidy::dropped(&before, &after, &superseded, &unattended);
-                let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost, |file| self.0.skill_files.hold(file, || ())).unwrap_or_default() };
-                let replaced = superseded.iter().filter(|l| !tidy::still_there(&after, l)).count();
-                if replaced > 0 {
-                    omega_notes.push(format!("Replaced {replaced} older {} with {}'s newer word.", if replaced == 1 { "rule" } else { "rules" }, snap.company.ceo_name));
-                }
-                if !put_back.is_empty() {
-                    after = own_skills::snapshot(&skills_dir);
-                    after.extend(own_skills::notes_snapshot(&notes_dir));
-                    let n = put_back.len();
-                    omega_notes.push(format!("OmegaStar put back {n} {} you taught that the tidy dropped.", if n == 1 { "rule" } else { "rules" }));
-                }
+        if let RunKind::Tidy { plan, .. } = &run.kind {
+            // What you taught is never lost to a tidy, except the rules a plan you approved quotes. It is already put
+            // back, so it is a line in the Archive rather than something for you to do. A rule your newer word replaced
+            // (`supersede_rule`) stays out: Undo brings it back if you want it. So does an unmarked rule a run wrote
+            // with nobody watching that the tidy was handed to keep or remove.
+            let (superseded, unattended) =
+                lock(&self.0.active).get(&run.id).map(|a| (a.superseded.clone(), a.unattended.clone())).unwrap_or_default();
+            let approved = plan.as_deref().map(|p| tidy::let_go(p, &before, &after)).unwrap_or_default();
+            let lost = tidy::dropped(&before, &after, &[superseded.as_slice(), &approved].concat(), &unattended);
+            let put_back = if lost.is_empty() { vec![] } else { tidy::restore(&skills_dir, &snap.employee.slug, &lost, |file| self.0.skill_files.hold(file, || ())).unwrap_or_default() };
+            let replaced = superseded.iter().filter(|l| !tidy::still_there(&after, l)).count();
+            if replaced > 0 {
+                omega_notes.push(format!("Replaced {replaced} older {} with {}'s newer word.", if replaced == 1 { "rule" } else { "rules" }, snap.company.ceo_name));
+            }
+            if !put_back.is_empty() {
+                after = own_skills::snapshot(&skills_dir);
+                after.extend(own_skills::notes_snapshot(&notes_dir));
+                let n = put_back.len();
+                omega_notes.push(format!("OmegaStar put back {n} {} you taught that the tidy dropped.", if n == 1 { "rule" } else { "rules" }));
             }
         }
         let mut changes = own_skills::diff(&before, &after);
-        // Only a conversation with you may write the company page, what the employee owns or a shared reference; any
-        // other run that wrote one has it put back, or only flagged when you changed it too, and never records it. A
-        // keeper changes their reference with `edit_reference`, which records it at once, and no run's guard takes that
-        // change for its own. Decided by what this attempt's own calls wrote, so a change made elsewhere meanwhile is
-        // never recorded as its own.
-        let guarded_after = own_skills::guarded_snapshot(&snap.employee_dir);
-        let mut transcript_text: Option<String> = None;
-        let mut recorded: Vec<(String, String)> = vec![];
-        let keys: std::collections::BTreeSet<(String, String)> = guarded_before.keys().chain(guarded_after.keys()).cloned().collect();
-        for key in keys {
-            let (skill, file) = (key.0.as_str(), key.1.as_str());
-            let (was, is) = (guarded_before.get(&key), guarded_after.get(&key));
-            let Ok(path) = own_skills::recorded_path(&snap.employee_dir, skill, file) else { continue };
-            if was == is {
-                continue;
-            }
-            let text = transcript_text.get_or_insert_with(|| attempt_text(&transcript_path, attempt_start));
-            if !skills::may_have_written(text, &path, &snap.employee_dir) {
-                continue;
-            }
-            if ceo_watching(run) {
-                recorded.push(key);
-            } else if let Err(err) = self.guard_change(run, &snap.employee, &key, was.cloned(), is) {
-                log!("run {}: putting back {skill}/{file} failed: {err}", run.id);
-            }
-        }
+        let transcript_text = attempt_text(&transcript_path, attempt_start);
+        let (guarded, notes) = self.settle_guarded(run, &snap.employee, &skills::FileCalls::of(&transcript_text, &snap.employee_dir));
+        omega_notes.extend(notes);
         // A run working alone made every skill edit it saw. Beside another run of the employee, an edit is its own only
         // when its own calls show it (`skills::made_change`), or OmegaStar's tools moved or retired the skill. Any
         // other is recorded with no run: no guess from what its shell commands say.
@@ -1287,20 +1294,13 @@ impl Office {
         let mut changes: Vec<Seen> = changes
             .into_iter()
             .map(|c| {
-                let wrote = !alone && {
-                    let text = transcript_text.get_or_insert_with(|| attempt_text(&transcript_path, attempt_start));
-                    moved.get_or_insert_with(|| moved_skills(text)).contains(&c.change.skill)
-                        || own_skills::recorded_path(&snap.employee_dir, &c.change.skill, &c.change.file).is_ok_and(|path| skills::made_change(text, &path, &snap.employee_dir))
-                };
+                let wrote = !alone
+                    && (moved.get_or_insert_with(|| moved_skills(&transcript_text)).contains(&c.change.skill)
+                        || own_skills::recorded_path(&snap.employee_dir, &c.change.skill, &c.change.file).is_ok_and(|path| skills::made_change(&transcript_text, &path, &snap.employee_dir)));
                 Seen { own: alone || wrote, wrote, change: c }
             })
             .collect();
-        changes.extend(
-            own_skills::diff(&guarded_before, &guarded_after)
-                .into_iter()
-                .filter(|c| recorded.iter().any(|(s, f)| *s == c.change.skill && *f == c.change.file))
-                .map(|c| Seen { own: true, wrote: true, change: c }),
-        );
+        changes.extend(guarded.into_iter().map(|c| Seen { own: true, wrote: true, change: c }));
         // Which of its skills it used, so a skill no run uses shows up (`health`). Looking after them is not using them.
         if !matches!(run.kind, RunKind::Tidy { .. } | RunKind::Organize { .. }) {
             let own = own_skills::own_skill_names(&skills_dir);
@@ -1358,6 +1358,7 @@ impl Office {
                 Ok(n) => saved += n,
                 Err(e) => log!("run {id}: could not take the images out of its transcript: {e}"),
             }
+            self.0.replays.forget(&id);
             std::thread::sleep(Duration::from_millis(20));
         }
         saved
@@ -1405,7 +1406,7 @@ fn compact_transcript(path: &Path) -> std::io::Result<u64> {
 }
 
 /// The transcript from byte `start` on: what one attempt of a run wrote. Empty when it cannot be read.
-fn attempt_text(path: &Path, start: u64) -> String {
+pub(super) fn attempt_text(path: &Path, start: u64) -> String {
     let bytes = fs::read(path).unwrap_or_default();
     String::from_utf8_lossy(bytes.get(start as usize..).unwrap_or_default()).into_owned()
 }
@@ -1440,9 +1441,9 @@ pub(super) fn own_changes(changes: &[Seen]) -> impl Iterator<Item = SkillChange>
 /// step from where the run found the file when the walk never reaches it. So nothing is recorded twice, and Undo of
 /// the run goes back past its shell edits. Each step is the run's when the change is its own, else has no run; a run
 /// whose own calls wrote the file also takes the credit for a newest revision with no run that already ends there.
-/// Call inside a transaction.
+/// A guarded file's changes are recorded already (`guarded::settle_guarded`). Call inside a transaction.
 pub(super) fn record_changes(db: &Store, employee_dir: &Path, employee_id: &str, run_id: &str, since: Ts, changes: Vec<Seen>) -> Result<()> {
-    for c in changes {
+    for c in changes.into_iter().filter(|c| !own_skills::guarded(&c.change.change.skill)) {
         let SkillChange { skill, file, .. } = &c.change.change;
         let recorded = db.file_revisions(employee_id, skill, file, since)?;
         let mut own_left = recorded.iter().filter(|r| r.run_id.as_deref() == Some(run_id)).count();
@@ -1699,6 +1700,29 @@ fn error_class(run: &Run, limit: Option<Limit>) -> &'static str {
     }
 }
 
+/// What broke a failed or lost run, in words for you that follow "but". Pure.
+pub(super) fn what_broke(run: &Run) -> &'static str {
+    match error_class(run, None) {
+        "lost when OmegaStar stopped" => "OmegaStar closed in the middle of it",
+        "disk full" => "the disk is full",
+        "could not start" => "it could not start",
+        "turn limit" => "it took too many steps",
+        _ => "something went wrong",
+    }
+}
+
+/// Puts the words you saved on the employee's older lists while `run` worked on the same items of its own cards, which
+/// take those lists' place (`replace_older_cards_in`).
+fn bring_edits(db: &Store, run: &mut Run) {
+    for c in run.cards.iter_mut().filter(|c| c.waiting() && matches!(c.ask, CardAsk::Items { .. })) {
+        let Some(topic) = c.topic() else { continue };
+        let older = db.open_topic_runs(&topic).unwrap_or_default();
+        for o in older.iter().filter(|r| r.employee_id == run.employee_id).flat_map(|r| &r.cards).filter(|o| o.waiting() && o.topic().as_ref() == Some(&topic)) {
+            cards::share_edits(o, c);
+        }
+    }
+}
+
 /// The decision and item cards still waiting on you that `newer` replaces, put off with Later too, marked Replaced and
 /// saved, so none comes back: those of the same routine's earlier runs, which also leave the Inbox unless you replied
 /// to them, wrote into them, have not seen their news or still owe their conversation an answer, or they still wait in
@@ -1769,7 +1793,7 @@ fn helpers_stopped(stderr: &str, here: Vec<String>) -> Option<Vec<String>> {
 /// Flags a run that succeeded though helpers of it were stopped while still working (`Ended::stopped`), and puts on
 /// it the one card that offers to resume them, unless it has that card already. Returns the card's message when it
 /// is new, for the desktop notification. A run that failed reaches you anyway, so it is left as it is. Pure.
-fn flag_loose_ends(run: &mut Run, stopped: Option<Vec<String>>, name: &str) -> Option<String> {
+pub(super) fn flag_loose_ends(run: &mut Run, stopped: Option<Vec<String>>, name: &str) -> Option<String> {
     if run.state != RunState::Succeeded {
         return None;
     }
@@ -2002,7 +2026,8 @@ pub(super) fn stderr_tail(stderr: &str) -> Option<String> {
 mod tests {
     mod parity;
     use super::*;
-    use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path};
+    use crate::fixtures::{self, acme, employee_named, open_office, task, temp_dir, temp_path, TempFolder};
+    use crate::office::fixtures::{held, held_store};
 
     #[test]
     fn a_streak_of_approvals_ends_at_the_first_run_you_chose_otherwise() {
@@ -2032,28 +2057,7 @@ mod tests {
             db.set_company(&acme()).unwrap();
             db.save_employee(&theo).unwrap();
             for (id, label) in [("s1", "Newsletter draft"), ("s2", "Inbox sweep")] {
-                let s = Schedule {
-                    id: id.into(),
-                    employee_id: theo.id.clone(),
-                    label: label.into(),
-                    cron: "0 9 * * 1".into(),
-                    instruction: "Go.".into(),
-                    enabled: true,
-                    created_at: None,
-                    misfire: Misfire::CatchUp,
-                    quiet: false,
-                    model: None,
-                    effort: None,
-                    review: false,
-                    active_hours: false,
-                    condition: None,
-                    condition_log: None,
-                    set_by_manager: false,
-                    unattended: false,
-                    next_fire: None,
-                    office: false,
-                };
-                db.save_schedule(&s, now()).unwrap();
+                db.save_schedule(&fixtures::schedule(&theo, id, label), now()).unwrap();
             }
             let answered = |schedule: &str, ago: i64, chose: Option<&str>| {
                 let at = now() - chrono::Duration::hours(ago);
@@ -2079,7 +2083,6 @@ mod tests {
         let lines = office.routine_lines(Some(&theo.id)).unwrap();
         let seen: Vec<(&str, u32, u32, Option<u32>)> = lines.iter().filter(|l| !l.review).map(|l| (l.label.as_str(), l.runs, l.asked, l.approved_in_a_row)).collect();
         assert_eq!(seen, vec![("Newsletter draft", 4, 4, Some(3)), ("Inbox sweep", 2, 1, None)]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn outcome(ok: bool, subtype: &str, text: &str, limit: Option<Limit>) -> Outcome {
@@ -2100,7 +2103,7 @@ mod tests {
     }
 
     /// A temp store in its own folder.
-    fn opening_store() -> (PathBuf, Store) {
+    fn opening_store() -> (TempFolder, Store) {
         let dir = temp_dir("opening");
         let db = Store::open(&dir.join("office.db")).unwrap();
         (dir, db)
@@ -2155,8 +2158,6 @@ mod tests {
         assert_eq!(office.keeps_failing_notice(&top[1]), None, "said once, at the streak");
         assert_eq!(office.keeps_failing_notice(&report[2]), None, "a report's routine shows in its manager's team lines");
         assert_eq!(office.keeps_failing_notice(&under_a_person[2]), Some(("Cy: 'Café sweep' keeps failing".into(), "Login expired.".into())), "a person has no team lines");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2184,8 +2185,6 @@ mod tests {
         assert!(t.root.cards[1].answer.as_ref().is_some_and(|a| !a.held));
         let sent: Vec<&str> = t.replies.iter().map(|r| r.prompt.as_str()).filter(|p| p.ends_with("Your card: \"Email the list?\"\nChose: Go.")).collect();
         assert_eq!(sent.len(), 1, "{:?}", t.replies.iter().map(|r| &r.prompt).collect::<Vec<_>>());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2214,22 +2213,12 @@ mod tests {
         office.db().set_settings(&daily).unwrap();
         office.db().set_backup_status(&BackupStatus { last_attempt_at: Some(now()), last_error: Some("The drive is full".into()), ..BackupStatus::default() }).unwrap();
         assert_eq!(office.alerts().unwrap(), [], "nor says backups aren't working");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// An office for Pat at Acme whose queue stays held, so nothing a test queues starts Claude Code. `runs` are
     /// saved once it is open, so one saved as working is not taken for one a restart cut off.
     async fn held_office(dir: &Path, employees: &[&Employee], runs: &[&Run]) -> Office {
-        fs::create_dir_all(dir).unwrap();
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.set_company(&acme()).unwrap();
-            for e in employees {
-                db.save_employee(e).unwrap();
-            }
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-        }
+        held_store(dir, employees).set_company(&acme()).unwrap();
         let office = open_office(dir).await;
         for r in runs {
             assert!(office.db().insert_run(r, &r.id).unwrap());
@@ -2245,24 +2234,9 @@ mod tests {
         let a = Active {
             token: "t".into(),
             employee_id: run.employee_id.clone(),
-            beside: false,
-            pid: None,
-            cancelled: false,
-            needs_you: vec![],
-            cards: vec![],
-            score: None,
-            proposed: None,
-            superseded: vec![],
-            handed: Handed::default(),
-            unattended: vec![],
-            verdict: false,
-            title: None,
-            asked: false,
             transcript: Some(transcript),
             input: open.then_some(input),
-            waiting: vec![],
-            harness: None,
-            references: None,
+            ..Default::default()
         };
         lock(&office.0.active).insert(run.id.clone(), a);
         heard
@@ -2292,8 +2266,212 @@ mod tests {
         lock(&office.0.active).get_mut(&run.id).unwrap().input = None;
         assert_ne!(office.reply_to_run(&run.id, "And the shelves.", false, vec![]).unwrap().id, run.id);
         assert_eq!(office.thread(&run.id).unwrap().replies.len(), 1);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn your_reply_passes_a_turn_omegastar_queued_but_never_your_own_earlier_words() {
+        let dir = temp_path("steer-past");
+        let ada = fixtures::employee();
+        let office = held_office(&dir, &[&ada], &[]).await;
+        // A conversation at work on its first message, or with `replied` on a reply to it, and `behind` queued after that.
+        let conversation = |replied: bool, behind: Vec<Run>| {
+            let at = |mins: i64| now() - chrono::Duration::minutes(mins);
+            let mut root = Run::new(&ada.id, RunKind::Task { label: "Count the stock".into(), from: None, context: String::new() }, "Count the stock.".into(), at(30));
+            let reply = |text: &str, mins: i64| Run::new(&ada.id, RunKind::Reply { to_run_id: root.id.clone(), label: "Count the stock".into(), task: true, card: false }, text.into(), at(mins));
+            let mut second = reply("The back room too.", 20);
+            let turns: Vec<Run> = behind.into_iter().enumerate().map(|(i, r)| {
+                let kind = match r.kind {
+                    RunKind::Answered { asked_run_id, from, task, chat, .. } => RunKind::Answered { asked_run_id, from, task, chat, thread: Some(root.id.clone()) },
+                    RunKind::Reply { card, .. } => RunKind::Reply { to_run_id: root.id.clone(), label: "Count the stock".into(), task: true, card },
+                    other => other,
+                };
+                Run { kind, created_at: at(10 - i as i64), ..r }
+            }).collect();
+            let working_on = if replied { &mut second } else { &mut root };
+            working_on.state = RunState::Running;
+            if replied {
+                root.state = RunState::Succeeded;
+                root.ended_at = Some(at(21));
+            }
+            let mut all = vec![root.clone()];
+            all.extend(replied.then(|| second.clone()));
+            all.extend(turns);
+            for r in &all {
+                assert!(office.db().insert_run(r, &root.id).unwrap());
+            }
+            (root.id.clone(), if replied { second } else { root })
+        };
+        let queued = |card: bool| Run::new(&ada.id, RunKind::Reply { to_run_id: String::new(), label: String::new(), task: true, card }, "Next.".into(), now());
+        let check = || Run { omega_wrote: true, check: Some("c1".into()), ..queued(false) };
+        let answer = || Run { omega_wrote: true, ..Run::new(&ada.id, RunKind::Answered { asked_run_id: "r9".into(), from: "e2".into(), task: true, chat: false, thread: None }, "Bo answered.".into(), now()) };
+
+        for (replied, behind) in [(false, vec![check()]), (false, vec![answer()]), (true, vec![check(), answer()])] {
+            let (root, at_work) = conversation(replied, behind.clone());
+            let mut heard = working(&office, &at_work, true);
+            assert_eq!(office.reply_to_run(&root, "Skip the shop floor.", false, vec![]).unwrap().id, at_work.id, "it goes in now, with {} queued behind", behind.len());
+            assert!(heard.try_recv().unwrap().contains("Skip the shop floor."));
+            assert_eq!(office.thread(&root).unwrap().replies.len(), behind.len() + usize::from(replied), "and starts no turn");
+            assert_eq!(office.run(&root).unwrap().steered, !replied, "only a first message you wrote into waits like a reply");
+        }
+
+        // What you said or tapped first is heard first, wherever a turn of OmegaStar's sits beside it.
+        let card = || Run { omega_wrote: true, ..queued(true) };
+        let pressed = || Run { omega_wrote: true, ..queued(false) };
+        for behind in [vec![queued(false)], vec![card()], vec![pressed()], vec![card(), check()], vec![check(), queued(false)]] {
+            let (root, at_work) = conversation(false, behind.clone());
+            let mut heard = working(&office, &at_work, true);
+            let sent = office.reply_to_run(&root, "Skip the shop floor.", false, vec![]).unwrap();
+            assert_eq!((sent.state, heard.try_recv().is_err()), (RunState::Queued, true), "it waits its turn");
+            assert_eq!(office.thread(&root).unwrap().replies.last().unwrap().id, sent.id);
+        }
+    }
+
+    #[tokio::test]
+    async fn your_answer_on_a_card_reaches_a_later_turn_as_it_works() {
+        let dir = temp_path("steer-answer");
+        let ada = fixtures::employee();
+        let office = held_office(&dir, &[&ada], &[]).await;
+        // A report that asked two things on cards, and a later turn of its conversation, `state` now.
+        let conversation = |state: RunState| {
+            let at = |mins: i64| now() - chrono::Duration::minutes(mins);
+            let ask = |message: &str| Card::new(message, None, None, CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] });
+            let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), at(30));
+            report.cards = vec![ask("Boost the post?"), ask("Order the paper?")];
+            (report.state, report.ended_at) = (RunState::Succeeded, Some(at(20)));
+            let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), at(10));
+            later.state = state;
+            later.ended_at = state.is_finished().then(|| at(5));
+            for r in [&report, &later] {
+                assert!(office.db().insert_run(r, &report.id).unwrap());
+            }
+            (report.id, later)
+        };
+        let go = |report: &str| {
+            assert_eq!(office.answer_card(report, 0, CardReply::Choice { index: 1 }).unwrap(), [], "held until the last card is answered");
+            office.answer_card(report, 1, CardReply::Choice { index: 0 }).unwrap()
+        };
+        let said = "Your card: \"Boost the post?\"\nChose: Go.\n\nYour card: \"Order the paper?\"\nChose: Not now.";
+
+        // It goes into the turn at work, and so does what you type next, in the order you gave them.
+        let (report, at_work) = conversation(RunState::Running);
+        let mut heard = working(&office, &at_work, true);
+        assert_eq!(go(&report).iter().map(|r| &r.id).collect::<Vec<_>>(), [&at_work.id], "your answers go in now");
+        assert_eq!(office.reply_to_run(&report, "Skip the shop floor.", false, vec![]).unwrap().id, at_work.id, "nothing is left to wait behind");
+        let transcript = fs::read_to_string(office.run_dir(&at_work.id).join("transcript.jsonl")).unwrap();
+        assert_eq!(harness::steered(&transcript), [said, "Skip the shop floor."]);
+        assert!(heard.try_recv().unwrap().contains("Chose: Go.") && heard.try_recv().unwrap().contains("Skip the shop floor."));
+        let thread = office.thread(&report).unwrap();
+        assert_eq!((thread.replies.len(), thread.root.steered), (1, false), "it starts no turn, and a tap is no message of yours");
+        assert!(thread.root.replied_at.is_some());
+
+        // With nothing at work, or a turn that takes no more messages, it is a turn of its own.
+        for state in [RunState::Succeeded, RunState::Running] {
+            let (report, later) = conversation(state);
+            if state == RunState::Running {
+                working(&office, &later, false);
+            }
+            let started = go(&report);
+            assert!(matches!(&started[..], [r] if r.id != later.id && r.state == RunState::Queued && r.prompt.ends_with(said) && matches!(r.kind, RunKind::Reply { card: true, .. })), "{started:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn your_answer_on_a_card_gets_its_own_turn_when_the_turn_at_work_ends_without_taking_it() {
+        let dir = temp_path("unheard-answer");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        fake_claude(&office, &dir, &holding(&dir, &[(&ada, String::new())]));
+        let mut report = queue(&office, &ada, RunKind::Manual, None, RunState::Succeeded);
+        report.cards = vec![Card::new("Boost the post?", None, None, CardAsk::Choices { choices: vec!["Go".into()], recommended: 0, details: vec![] })];
+        report.ended_at = Some(now());
+        office.db().save_run(&report).unwrap();
+        let kind = RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false };
+        let later = queue(&office, &ada, kind, Some(&report.id), RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        let going = start_holding(&office, &dir, started[0].clone()).await;
+
+        // Your answer goes into the turn at work, and so does what you type. Then you stop it before it reads either.
+        assert_eq!(office.answer_card(&report.id, 0, CardReply::Choice { index: 0 }).unwrap()[0].id, later.id);
+        office.reply_to_run(&report.id, "Skip the shop floor.", false, vec![]).unwrap();
+        let filed = office.run(&report.id).unwrap().archived_at.is_some();
+        // No turn starts while the test looks.
+        office.db().set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+        lock(&office.0.usage).held_until = Some(now() + chrono::Duration::hours(1));
+        office.cancel_run(&later.id).unwrap();
+        going.await.unwrap();
+        assert_eq!(office.run(&later.id).unwrap().state, RunState::Cancelled);
+        let thread = office.thread(&report.id).unwrap();
+        let [_, own] = &thread.replies[..] else { panic!("one turn of its own: {:?}", thread.replies) };
+        assert!(own.state == RunState::Queued && own.omega_wrote && matches!(own.kind, RunKind::Reply { card: true, .. }), "{own:?}");
+        assert!(own.prompt.ends_with("Your card: \"Boost the post?\"\nChose: Go."), "{}", own.prompt);
+        assert_eq!(thread.root.archived_at.is_some(), filed, "it stays where your answer left it");
+    }
+
+    #[tokio::test]
+    async fn your_answer_on_a_card_gets_its_own_turn_when_the_turn_at_work_is_lost_at_start_up() {
+        let dir = temp_path("lost-answer");
+        let ada = fixtures::employee();
+        let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), now());
+        (report.state, report.ended_at) = (RunState::Succeeded, Some(now()));
+        let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), now());
+        (later.state, later.started_at, later.crashes) = (RunState::Running, Some(now()), CRASH_RETRIES);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(RUNNING_MARKER), "").unwrap();
+        let folder = dir.join("runs").join(&later.id);
+        fs::create_dir_all(&folder).unwrap();
+        let typed = |id: &str, text: &str| RunEvent::User { text: text.into(), id: Some(id.into()) };
+        let answer = |id: &str, text: &str| json!({ "type": "omega", "event": typed(id, text), harness::CARD_ANSWER: true }).to_string();
+        let lines = [answer("a1", "Chose: Go."), harness::omega_line(&RunEvent::Heard { id: "a1".into() }), answer("a2", "Chose: Wait."), harness::omega_line(&typed("m1", "Skip the shop floor."))];
+        fs::write(folder.join(TRANSCRIPT), lines.join("\n")).unwrap();
+        {
+            let db = Store::open(&dir.join("office.db")).unwrap();
+            for r in [&report, &later] {
+                assert!(db.insert_run(r, &report.id).unwrap());
+            }
+        }
+        let office = held_office(&dir, &[&ada], &[]).await;
+        assert_eq!(office.run(&later.id).unwrap().state, RunState::Lost);
+        let replies = office.thread(&report.id).unwrap().replies;
+        assert!(matches!(&replies[..], [_, own] if own.state == RunState::Queued && own.prompt.ends_with("Chose: Wait.") && !own.prompt.contains("Go.")), "only the one it never took: {replies:?}");
+    }
+
+    #[tokio::test]
+    async fn your_answer_on_a_card_outlives_a_turn_put_back_in_the_queue_that_never_starts_again() {
+        // The turn that held your unread answer was cut off by a restart. Its next attempt cannot start, or you cancel it first.
+        for cancelled in [false, true] {
+            let dir = temp_path("requeued-answer");
+            let ada = fixtures::employee();
+            let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), now());
+            (report.state, report.ended_at) = (RunState::Succeeded, Some(now()));
+            let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), now());
+            (later.state, later.started_at) = (RunState::Running, Some(now()));
+            let folder = dir.join("runs").join(&later.id);
+            fs::create_dir_all(&folder).unwrap();
+            let answer = json!({ "type": "omega", "event": RunEvent::User { text: "Chose: Go.".into(), id: Some("a1".into()) }, harness::CARD_ANSWER: true });
+            fs::write(folder.join(TRANSCRIPT), format!("{answer}\n")).unwrap();
+            {
+                let db = Store::open(&dir.join("office.db")).unwrap();
+                for r in [&report, &later] {
+                    assert!(db.insert_run(r, &report.id).unwrap());
+                }
+            }
+            let office = claiming_office(&dir, &[&ada]).await;
+            assert_eq!(office.run(&later.id).unwrap().state, RunState::Queued, "it carries on after the restart");
+            let settings = AppSettings { claude_path: Some("/nonexistent/claude".into()), ..office.settings().unwrap() };
+            office.db().set_settings(&settings).unwrap();
+            let started = if cancelled { vec![] } else { office.claim_runnable().unwrap().0 };
+            // No other turn starts while the test looks.
+            office.db().set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+            lock(&office.0.usage).held_until = Some(now() + chrono::Duration::hours(1));
+            match &started[..] {
+                [r] => office.clone().execute(r.clone()).await,
+                _ => office.cancel_run(&later.id).unwrap(),
+            }
+            assert_eq!(office.run(&later.id).unwrap().state, if cancelled { RunState::Cancelled } else { RunState::Failed });
+            let replies = office.thread(&report.id).unwrap().replies;
+            assert!(matches!(&replies[..], [_, own] if own.state == RunState::Queued && own.prompt.ends_with("Chose: Go.")), "cancelled {cancelled}: {replies:?}");
+        }
     }
 
     #[tokio::test]
@@ -2323,20 +2501,13 @@ mod tests {
         let archived = |r: &Run| office.run(&r.id).unwrap().archived_at.is_some();
         assert!(archived(&asked) && archived(&failed), "the newer card and the run that worked again file these");
         assert!(!archived(&watched_asked) && !archived(&watched_failed), "what you wrote into stays until you mark it done");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_turn_held_by_the_cap_keeps_its_place_in_its_session() {
         let dir = temp_dir("cap-order");
         let ada = fixtures::employee();
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(&ada).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-        }
-        let office = open_office(&dir).await;
+        let office = claiming_office(&dir, &[&ada]).await;
         {
             let db = office.db();
             for i in 0..3 {
@@ -2354,23 +2525,13 @@ mod tests {
             reply("Chose: The big room.", true);
             reply("Thanks, book it.", false);
         }
-        lock(&office.0.usage).held_until = None;
         let (started, _) = office.claim_runnable().unwrap();
         assert!(started.is_empty(), "the typed reply waits for the tap before it: {started:?}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// An office whose employees are saved and whose queue is held at open, so a test claims runs itself.
     async fn claiming_office(dir: &Path, employees: &[&Employee]) -> Office {
-        fs::create_dir_all(dir).unwrap();
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            for e in employees {
-                db.save_employee(e).unwrap();
-            }
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-        }
+        drop(held_store(dir, employees));
         let office = open_office(dir).await;
         for employee in employees {
             own_skills::scaffold_role_skill(&office.skills_dir(&employee.id), employee, &[]).unwrap();
@@ -2437,8 +2598,6 @@ mod tests {
         office.db().set_settings(&settings).unwrap();
         let (started, _) = office.claim_runnable().unwrap();
         assert_eq!(started.iter().map(|r| &r.id).collect::<Vec<_>>(), [&routine.id]);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2458,8 +2617,6 @@ mod tests {
         assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![question.id.as_str()]);
         assert_eq!(office.run(&sweep.id).unwrap().state, RunState::Queued, "the cap is full");
         assert_eq!(office.run(&task.id).unwrap().state, RunState::Queued, "a task waits for Ada's lane");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2467,12 +2624,9 @@ mod tests {
         let dir = temp_dir("not-before");
         let ada = fixtures::employee();
         let (bo, cy) = (employee_named("Bo"), employee_named("Cy"));
+        let office = claiming_office(&dir, &[&ada, &bo, &cy]).await;
         let (paused, due) = {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            for e in [&ada, &bo, &cy] {
-                db.save_employee(e).unwrap();
-            }
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+            let db = office.db();
             let asker = finished(&db, &ada, RunKind::Manual, 30, "m1", "Asked around.");
             let ask = |e: &Employee, mins: i64| {
                 let mut r = Run::new(&e.id, RunKind::Asked { parent_run_id: asker.id.clone(), asked_by: ada.id.clone(), task: false }, "Which room?".into(), now());
@@ -2482,14 +2636,9 @@ mod tests {
             };
             (ask(&bo, 60), ask(&cy, -1))
         };
-        let office = open_office(&dir).await;
-        lock(&office.0.usage).held_until = None;
-        *lock(&office.0.account) = Some((now(), None));
         let (started, _) = office.claim_runnable().unwrap();
         let ids: Vec<&str> = started.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec![due.id.as_str()], "{paused:?} waits for its time");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2506,8 +2655,6 @@ mod tests {
         set_cap(&office, 4);
         let (started, _) = office.claim_runnable().unwrap();
         assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![work[2].id.as_str()], "a fourth lane opens with the cap");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2529,8 +2676,6 @@ mod tests {
         assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![other.id.as_str()], "{started:?}");
         assert_eq!(office.run(&again.id).unwrap().state, RunState::Queued, "another lane never runs the same routine twice at once");
         assert_eq!(office.run(&tidying.id).unwrap().state, RunState::Queued, "a tidy waits until nothing else of Bo's runs");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2579,16 +2724,18 @@ mod tests {
             fs::create_dir_all(office.run_dir(&r.id)).unwrap();
             fs::write(transcript(r), &old).unwrap();
         }
+        let before = office.run_detail(&done.id).unwrap().events;
         assert!(office.compact_transcripts() > 3000);
         let now_text = fs::read_to_string(transcript(&done)).unwrap();
         assert!(!now_text.contains(&data) && now_text.ends_with('\n') && now_text.lines().count() == 3, "{now_text}");
         let home = office.employee_dir(&ada.id);
         assert_eq!(harness::replay(&now_text, &home), harness::replay(&old, &home), "the app reads the same");
+        append_line(&Mutex::new(OpenOptions::new().append(true).open(transcript(&done)).unwrap()), said);
+        let after = office.run_detail(&done.id).unwrap().events;
+        assert_eq!((after.len(), &after[..before.len()]), (before.len() + 1, &before[..]), "one opened before reads on after");
         assert_eq!(fs::read_to_string(transcript(&working)).unwrap(), old, "a run still working is left alone");
         assert_eq!(office.compact_transcripts(), 0, "safe to repeat");
         assert!(!office.run_dir(&done.id).join("transcript.jsonl.compacting").exists());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2630,17 +2777,21 @@ mod tests {
         }
     }
 
+    /// A change to ada-notes' SKILL.md from `before` to `after`.
+    fn edit(before: &str, after: &str) -> own_skills::FileChange {
+        own_skills::FileChange {
+            change: SkillChange { skill: "ada-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
+            before: Some(before.into()),
+            after: Some(after.into()),
+        }
+    }
+
     #[test]
     fn a_skill_edit_is_recorded_once_and_credited_to_the_run_that_wrote_it() {
         let (dir, db) = opening_store();
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
         let since = now() - chrono::Duration::minutes(1);
-        let edit = |before: &str, after: &str| own_skills::FileChange {
-            change: SkillChange { skill: "ada-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
-            before: Some(before.into()),
-            after: Some(after.into()),
-        };
         let seen = |change, wrote, own| vec![Seen { change, wrote, own }];
         let runs_of = || db.revisions(&e.id).unwrap().into_iter().map(|r| r.run_id).collect::<Vec<_>>();
         // A check that worked beside a conversation ends first, having seen the conversation's edit.
@@ -2659,8 +2810,6 @@ mod tests {
         let later = now() + chrono::Duration::seconds(1);
         db.tx(|| record_changes(&db, &dir, &e.id, "later", later, seen(edit("one", "two"), true, true))).unwrap();
         assert_eq!(runs_of().len(), 3);
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2669,11 +2818,6 @@ mod tests {
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
         let since = now() - chrono::Duration::minutes(1);
-        let edit = |before: &str, after: &str| own_skills::FileChange {
-            change: SkillChange { skill: "ada-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
-            before: Some(before.into()),
-            after: Some(after.into()),
-        };
         let history = || db.revisions(&e.id).unwrap().into_iter().map(|r| (r.run_id, r.before, r.after)).collect::<Vec<_>>();
         let row = |run: Option<&str>, before: &str, after: &str| (run.map(String::from), Some(before.to_string()), Some(after.to_string()));
         // A conversation changes the file twice with `edit_skill`, each recorded at once as its own.
@@ -2693,13 +2837,11 @@ mod tests {
         // A change no run's own calls show, seen by a run beside another, is recorded with no run.
         db.tx(|| record_changes(&db, &dir, &e.id, "check", since, vec![Seen { change: edit("Café → Fridays", "Café → Wednesdays"), wrote: false, own: false }])).unwrap();
         assert_eq!(history()[0], row(None, "Café → Tuesdays 🍰", "Café → Wednesdays"));
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_new_conversation_knows_the_last_one() {
-        let (dir, db) = opening_store();
+        let (_dir, db) = opening_store();
         let ada = fixtures::employee();
         db.save_employee(&ada).unwrap();
         finished(&db, &ada, task("Book the venue"), 90, "t1", "Booked the venue for Thursday.");
@@ -2708,12 +2850,11 @@ mod tests {
         assert_eq!(o.since, None);
         let text = note(&ada, o, &turn);
         assert!(text.contains(", your conversation 'Book the venue': Pat: \"Prompt 90.\" You: Booked the venue for Thursday."), "{text}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_routine_hears_your_answers_to_cards_raised_elsewhere() {
-        let (dir, db) = opening_store();
+        let (_dir, db) = opening_store();
         let ada = fixtures::employee();
         db.save_employee(&ada).unwrap();
         let mut asked = finished(&db, &ada, task("Tidy the shop"), 90, "t1", "One question.");
@@ -2728,12 +2869,11 @@ mod tests {
         assert!(text.contains("Pat's answers to your cards in the last 7 days, newest first:\n- Your card \"Repaint the sign?\": Chose: Repaint."), "{text}");
         let turn = Run::new(&ada.id, task("Tidy the shop"), "And the door?".into(), now());
         assert!(opening(&db, &ada, std::slice::from_ref(&ada), &turn, "t1", true, now()).unwrap().unwrap().answers.is_empty(), "the conversation heard it");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_resumed_turn_hears_only_what_is_new_elsewhere() {
-        let (dir, db) = opening_store();
+        let (_dir, db) = opening_store();
         let ada = fixtures::employee();
         db.save_employee(&ada).unwrap();
         let sweep = RunKind::Scheduled { schedule_id: "s1".into(), slot: now(), label: "Sweep".into(), quiet: false, model: None, effort: None, review: false, office: false };
@@ -2749,12 +2889,11 @@ mod tests {
         let text = note(&ada, o, &turn);
         assert!(text.contains("What you did elsewhere since your last turn here, newest first.\n- "), "{text}");
         assert!(!text.contains("Swept") && !text.contains("Last turn."), "{text}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_manager_hears_what_her_reports_did_on_their_own() {
-        let (dir, db) = opening_store();
+        let (_dir, db) = opening_store();
         let ada = fixtures::employee();
         let mut bo = fixtures::employee();
         bo.name = "Bo".into();
@@ -2776,32 +2915,17 @@ mod tests {
         assert!(text.contains("From your team since your last run:\n- Bo, scheduled 'Weekly numbers' ("), "{text}");
         assert!(text.contains("): Sales are up 4 percent.") && !text.contains("Audit done."), "{text}");
         assert!(!text.contains("Drafted the memo"), "Bo's conversation with Pat stays between them: {text}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_opening_lists_colleagues_waits_never_your_own_or_a_departed_owners() {
-        let (dir, db) = opening_store();
+        let (_dir, db) = opening_store();
         let (ada, bo, cy) = (employee_named("Ada"), employee_named("Bo"), employee_named("Cy"));
         for e in [&ada, &bo] {
             db.save_employee(e).unwrap();
         }
         let saved = |e: &Employee, what: &str, wait: Option<Wait>, state: CheckState| {
-            let c = Check {
-                id: uuid::Uuid::new_v4().to_string(),
-                employee_id: e.id.clone(),
-                what: what.into(),
-                how: "Search the support inbox".into(),
-                due_at: now() + chrono::Duration::days(3),
-                state,
-                created_at: now() - chrono::Duration::days(1),
-                run_id: None,
-                closed_at: None,
-                result: None,
-                pr: None,
-                wait,
-                work: None,
-            };
+            let c = Check { wait, state, ..crate::office::fixtures::wait(&e.id, what, now() - chrono::Duration::days(1), 4) };
             db.save_check(&c).unwrap();
             c
         };
@@ -2820,7 +2944,16 @@ mod tests {
         let text = note(&ada, o, &run);
         assert!(text.contains(&format!(": Reply from the supplier Northwind to our quote request (wait id `{}`)", bos.id)), "{text}");
         assert!(!text.contains("Ada's own") && !text.contains("Cy left"), "{text}");
-        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A run of `e`'s routine `schedule` that ended in `state`, `minutes` ago.
+    fn routine_run(e: &Employee, schedule: &str, minutes: i64, state: RunState) -> Run {
+        let at = now() - chrono::Duration::minutes(minutes);
+        let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false, office: false };
+        let mut r = Run::new(&e.id, kind, "Go.".into(), at);
+        r.state = state;
+        r.ended_at = Some(at);
+        r
     }
 
     #[tokio::test]
@@ -2829,11 +2962,7 @@ mod tests {
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
         let run = |mins: i64, state: RunState| {
-            let at = now() - chrono::Duration::minutes(mins);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Sweep".into(), quiet: true, model: None, effort: None, review: false, office: false };
-            let mut r = Run::new(&ada.id, kind, "Go.".into(), at);
-            r.state = state;
-            r.ended_at = Some(at);
+            let r = routine_run(&ada, "s1", mins, state);
             assert!(office.db().insert_run(&r, &r.id).unwrap());
             r
         };
@@ -2843,8 +2972,6 @@ mod tests {
         for f in &failures {
             assert!(office.run(&f.id).unwrap().archived_at.is_some(), "the failures before it are filed, times to the nanosecond and all");
         }
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2924,7 +3051,6 @@ mod tests {
         assert!(!has(Harness::Claude, "s-codex"), "Claude Code was never given the Codex conversation, so it starts a new one");
         assert!(!has(Harness::Codex, "s-claude"), "Codex starts a new thread with the full opening, not the short resume note");
         assert!(!has(Harness::Claude, "../claude/projects/-some-folder/s-claude"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2949,8 +3075,6 @@ mod tests {
         let first = claude::first_message(&snap, &next);
         assert!(first.contains("The codeword is MANGO.") && first.contains("Noted.") && first.ends_with("What was it?"), "{first}");
         assert!(!first.contains("you remember all of it"), "{first}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2963,12 +3087,6 @@ mod tests {
         let office = open_office(&dir).await;
         assert!(office.codex_held(now()), "a restart does not start Codex work into its limit");
         assert!(!office.codex_held(until + chrono::Duration::minutes(1)));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn rate_limits_wait_longer_each_time_in_a_row() {
-        assert_eq!((0..7).map(|n| backoff(n).num_minutes()).collect::<Vec<_>>(), vec![5, 10, 20, 40, 60, 60, 60]);
     }
 
     #[test]
@@ -3017,14 +3135,11 @@ mod tests {
         assert_eq!(office.usage_limits().held_until, None, "a usage check still ends a usage hold");
         office.hold_for_transient_limit(Some(chrono::Duration::hours(3)));
         assert_eq!(held_for(&office), Some(60), "a stated wait holds no longer than the longest backoff");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_rate_limit_that_states_its_wait_holds_the_office_until_then() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("stated-wait");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
@@ -3032,11 +3147,7 @@ mod tests {
             "type": "result", "subtype": "success", "is_error": true, "num_turns": 1, "duration_ms": 900, "api_error_status": 429,
             "result": "API Error: Server is temporarily limiting requests (not your usage limit) · All credentials for model example-model are cooling down via provider claude (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (reset after 12m30s)",
         });
-        let claude = dir.join("claude");
-        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
+        claude_script(&office, &dir, &format!("cat <<'EOF'\n{result}\nEOF\n"));
         let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![run.id.as_str()]);
@@ -3044,24 +3155,15 @@ mod tests {
         assert_eq!(office.run(&run.id).unwrap().state, RunState::Queued, "it goes back to the queue");
         let held = office.usage_limits().held_until.map(|t| (t - now()).num_seconds());
         assert!(held.is_some_and(|s| (12 * 60..=12 * 60 + 30).contains(&s)), "held {held:?} seconds, not the 12m30s the result states");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_question_on_its_card_as_it_worked_keeps_its_report_in_the_inbox() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("asked-as-it-worked");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
-        own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
-        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
-        let claude = dir.join("claude");
-        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
+        fake_claude(&office, &dir, "");
         let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         lock(&office.0.active).get_mut(&run.id).unwrap().asked = true;
@@ -3069,14 +3171,11 @@ mod tests {
         let ended = office.run(&run.id).unwrap();
         assert_eq!(ended.state, RunState::Succeeded);
         assert!(ended.steered, "its report waits for your answer");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_tidy_moves_past_what_it_was_handed_only_once_it_succeeds() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("tidy-moves-on");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
@@ -3086,55 +3185,29 @@ mod tests {
             r.state = RunState::Succeeded;
             assert!(office.db().insert_run(&r, &r.id).unwrap());
         }
-        let claude = dir.join("claude");
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
         let tidy = || RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None };
         let next = || office.tidy_brief(&Run::new(&ada.id, tidy(), "Tidy your skills.".into(), now()), &ada).unwrap().unwrap().taught.first().map(|t| t.text.clone());
-        own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
-        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
-        for (end, state, then) in [("echo broke >&2\nexit 1\n".to_string(), RunState::Failed, "Rule 0"), (format!("cat <<'EOF'\n{result}\nEOF\n"), RunState::Succeeded, "Rule 40")] {
-            fs::write(&claude, format!("#!/bin/sh\n{end}")).unwrap();
-            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        for (script, state, then) in [("echo broke >&2\nexit 1\n", RunState::Failed, "Rule 0"), ("", RunState::Succeeded, "Rule 40")] {
+            fake_claude(&office, &dir, script);
             let run = queue(&office, &ada, tidy(), None, RunState::Queued);
             let (started, _) = office.claim_runnable().unwrap();
             office.clone().execute(started[0].clone()).await;
             assert_eq!(office.run(&run.id).unwrap().state, state);
             assert_eq!(next().as_deref(), Some(then));
         }
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_look_that_ends_without_saying_what_it_found_backs_off() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("missed-look");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
         let set: Ts = "2027-03-01T09:00:00Z".parse().unwrap();
-        let wait = Check {
-            id: "w1".into(),
-            employee_id: ada.id.clone(),
-            what: "Reply from the supplier Northwind to our quote request, to the support inbox".into(),
-            how: "Search the support inbox for Northwind".into(),
-            due_at: set + chrono::Duration::days(14),
-            state: CheckState::Open,
-            created_at: set,
-            run_id: None,
-            closed_at: None,
-            result: None,
-            pr: None,
-            wait: Some(Wait::default()),
-            work: None,
-        };
+        let wait = crate::office::fixtures::wait(&ada.id, "Reply from the supplier Northwind to our quote request, to the support inbox", set, 14);
         office.db().save_check(&wait).unwrap();
-        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Could not open the support inbox." });
-        let claude = dir.join("claude");
-        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), time_zone: Some("UTC".into()), ..office.settings().unwrap() };
+        claude_script(&office, &dir, &format!("cat <<'EOF'\n{}\nEOF\n", result_line("Could not open the support inbox.")));
+        let settings = AppSettings { time_zone: Some("UTC".into()), ..office.settings().unwrap() };
         office.db().set_settings(&settings).unwrap();
         let hold = |on: bool| lock(&office.0.usage).held_until = on.then(|| now() + chrono::Duration::hours(1));
         let looks = || office.db().active_runs_of(&ada.id).unwrap().iter().filter(|r| matches!(r.kind, RunKind::WaitLook { .. })).count();
@@ -3152,8 +3225,6 @@ mod tests {
         assert_eq!(looks(), 0, "not an hour on, as after a look that found nothing yet");
         office.watch_tick(set + chrono::Duration::hours(3)).await.unwrap();
         assert_eq!(looks(), 1, "twice as long");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3180,7 +3251,6 @@ mod tests {
         std::io::Write::write_all(&mut f, b"second attempt\n").unwrap();
         assert_eq!(attempt_text(&path, start), "second attempt\n");
         assert_eq!(attempt_text(&path, 0), "first attempt\nsecond attempt\n");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3199,11 +3269,7 @@ mod tests {
         run.restarted = true;
         db.save_run(&run).unwrap();
 
-        let fc = own_skills::FileChange {
-            change: SkillChange { skill: "ada-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified },
-            before: Some("old".into()),
-            after: Some("new".into()),
-        };
+        let fc = edit("old", "new");
         run.cost_usd = Some(0.5);
         run.tokens = vec![ModelTokens { model: "claude-opus-4-5".into(), tokens: 1200 }];
         reset_for_requeue(&mut run, std::slice::from_ref(&fc.change), Limit::Usage);
@@ -3221,34 +3287,26 @@ mod tests {
         assert_eq!(saved.cost_usd, Some(0.5), "what it cost so far stays with it");
         assert_eq!(saved.tokens, run.tokens, "and so do the tokens it used");
         assert_eq!(db.revisions(&e.id).unwrap().iter().filter(|r| r.run_id.as_deref() == Some(run.id.as_str())).count(), 1);
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn a_run_that_edits_a_skill_carries_what_it_changed_and_one_that_edits_none_carries_nothing() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path("what-it-changed");
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
         let skill = office.skills_dir(&ada.id).join("supplier-orders").join("SKILL.md");
         fs::create_dir_all(skill.parent().unwrap()).unwrap();
         fs::write(&skill, "Order on Mondays.\n").unwrap();
-        let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done.", "permission_denials": [] });
-        let claude = dir.join("claude");
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
-        let run_with = |script: String| {
-            fs::write(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n")).unwrap();
-            fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let run_with = |script: &str| {
+            fake_claude(&office, &dir, script);
             let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
             let (started, _) = office.claim_runnable().unwrap();
             assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![run.id.as_str()]);
             (office.clone(), started[0].clone())
         };
 
-        let (o, edits) = run_with(format!("printf 'Order on Mondays and Thursdays.\\n' > '{}'\n", skill.display()));
+        let (o, edits) = run_with(&format!("printf 'Order on Mondays and Thursdays.\\n' > '{}'\n", skill.display()));
         o.execute(edits.clone()).await;
         let ran = office.run(&edits.id).unwrap();
         assert_eq!(ran.state, RunState::Succeeded);
@@ -3257,14 +3315,12 @@ mod tests {
         let diff: Vec<_> = history.iter().filter(|r| r.run_id.as_deref() == Some(edits.id.as_str())).map(|r| (r.before.as_deref(), r.after.as_deref())).collect();
         assert_eq!(diff, vec![(Some("Order on Mondays.\n"), Some("Order on Mondays and Thursdays.\n"))], "its diff is on record under its id");
 
-        let (o, idle) = run_with(String::new());
+        let (o, idle) = run_with("");
         o.execute(idle.clone()).await;
         let ran = office.run(&idle.id).unwrap();
         assert_eq!(ran.state, RunState::Succeeded);
         assert!(ran.skill_changes.is_empty(), "{:?}", ran.skill_changes);
         assert!(office.skill_history(&ada.id).unwrap().iter().all(|r| r.run_id.as_deref() != Some(idle.id.as_str())));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// An office of Ada, Bo, whose skill points to the shared reference forums.md, and Kofi, whose skills do not. Ada
@@ -3294,23 +3350,25 @@ mod tests {
     fn writing(files: &[(&Path, &str)]) -> String {
         let mut script = String::new();
         for (i, (path, text)) in files.iter().enumerate() {
-            let command = format!("cat > '{}'", path.display());
-            let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": format!("t{i}"), "name": "Bash", "input": { "command": command } }] } });
-            script += &format!("{command} <<'REF'\n{text}REF\ncat <<'EOF'\n{call}\nEOF\n");
+            script += &shell(&format!("t{i}"), &format!("cat > '{}' <<'REF'\n{text}REF", path.display()));
         }
         script
+    }
+
+    /// Makes the office's claude a shell script that runs `body`.
+    #[cfg(unix)]
+    fn claude_script(office: &Office, dir: &Path, body: &str) {
+        let claude = dir.join("claude");
+        fixtures::program(&claude, format!("#!/bin/sh\n{body}"));
+        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
     }
 
     /// Makes the office's claude a shell script that runs `script`, then ends as a run that succeeded.
     #[cfg(unix)]
     fn fake_claude(office: &Office, dir: &Path, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done.", "permission_denials": [] });
-        let claude = dir.join("claude");
-        fs::write(&claude, format!("#!/bin/sh\n{script}cat <<'EOF'\n{done}\nEOF\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
+        claude_script(office, dir, &format!("{script}cat <<'EOF'\n{done}\nEOF\n"));
     }
 
     /// Runs `e` with nobody watching, its claude writing each of `files` from the shell and saying so in its transcript,
@@ -3325,6 +3383,41 @@ mod tests {
         let ran = office.run(&run.id).unwrap();
         assert_eq!(ran.state, RunState::Succeeded);
         ran
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_taught_rule_stays_reworded_only_when_the_plan_you_approved_quotes_it() {
+        let long = "- Before you send Zoë an invoice, open the café ledger, check the total against the bank, and check it again if the month has just ended, because last March two went out wrong and she had to ring round (taught 2026-03-04)";
+        let short = "- Check an invoice against the bank before it goes to Zoë (taught 2026-03-04)";
+        let other = "- Never archive an alert from the bank, whoever it is addressed to (taught 2026-05-01)";
+        let skill = |rules: &[&str]| format!("---\nname: ada\ndescription: Start here.\n---\n\n# Ada\n\n## Standing preferences\n\n{}\n", rules.join("\n"));
+        let quoting = format!("Shorter wording in `ada`, since every run reads it:\n\n{}\n- Would read: {short}", long.replacen("- ", "- Now: ", 1));
+        for (why, plan, written, mut kept) in [
+            ("your yes lets the rule it quotes go", Some(quoting.clone()), vec![short, other], vec![short, other]),
+            ("but not a rule it does not quote", Some(quoting.clone()), vec![short], vec![short, other]),
+            ("nor one whose shorter wording never went in", Some(quoting), vec![other], vec![other, long]),
+            ("nor one a plan only mentions", Some("Shorten the invoice rule in `ada`.".to_string()), vec![short, other], vec![short, other, long]),
+            ("and with no yes the old wording comes back", None, vec![short, other], vec![short, other, long]),
+        ] {
+            let dir = temp_path("tidy-reworded");
+            let ada = fixtures::employee();
+            let office = claiming_office(&dir, &[&ada]).await;
+            let path = office.skills_dir(&ada.id).join("ada/SKILL.md");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, skill(&[long, other])).unwrap();
+            fake_claude(&office, &dir, &writing(&[(&path, &skill(&written))]));
+            let reason = if plan.is_some() { TidyReason::Approved } else { TidyReason::Auto };
+            let run = queue(&office, &ada, RunKind::Tidy { reason, signature: vec![], plan }, None, RunState::Queued);
+            let (started, _) = office.claim_runnable().unwrap();
+            office.clone().execute(started[0].clone()).await;
+            assert_eq!(office.run(&run.id).unwrap().state, RunState::Succeeded, "{why}");
+            let after = fs::read_to_string(&path).unwrap();
+            let mut rules: Vec<&str> = after.lines().filter(|l| l.starts_with("- ")).collect();
+            rules.sort_unstable();
+            kept.sort_unstable();
+            assert_eq!(rules, kept, "{why}: {after}");
+        }
     }
 
     #[cfg(unix)]
@@ -3352,8 +3445,6 @@ mod tests {
             assert_eq!(ran.cards.len(), 1);
             assert_eq!(ran.cards[0].proposal, Some(Proposal::Owns));
             assert_eq!(fs::read_to_string(ran.cards[0].file.as_ref().unwrap()).unwrap(), proposed);
-            drop(office);
-            let _ = fs::remove_dir_all(&dir);
         }
     }
 
@@ -3380,8 +3471,6 @@ mod tests {
         assert_eq!(ran.state, RunState::Succeeded);
         assert!(ran.needs_you.is_empty() && ran.cards.is_empty(), "{:?}", ran.needs_you);
         assert_eq!(office.own_page(&ada.id).as_deref(), Some("Refunds.\n"));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The revisions of `e`'s that run `run_id` recorded of the shared reference forums.md, oldest first.
@@ -3418,6 +3507,8 @@ mod tests {
         let edit = |args: Value| office.edit_reference_tool(&run.id, &ada, &args).unwrap();
         let news = |e: &Employee| office.db().unread_news(&e.id).unwrap().into_iter().map(|n| n.text).collect::<Vec<_>>();
         let day = signing_day(&office);
+        // What the run would keep if OmegaStar stopped now.
+        let kept = || office.kept_cards(&run.id).unwrap();
 
         let spaced = edit(json!({ "name": "forums.md", "old": "# Forums\n", "new": "# Forums\n\n" }));
         assert_eq!(spaced, json!({ "changed": true, "reference": "forums.md", "told": [] }), "a blank line is no news");
@@ -3433,6 +3524,7 @@ mod tests {
         assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(was.as_str()), Some(spaced_was.as_str())), (Some(spaced_was.as_str()), Some(first.as_str()))]);
         let cards = reference_cards(&office);
         assert_eq!(cards.len(), 1);
+        assert_eq!(kept(), (cards.clone(), vec![cards[0].message.clone()]));
         let today = now().with_timezone(&office.settings().unwrap().zone()).format("%Y-%m-%d").to_string();
         assert_eq!((cards[0].message.as_str(), cards[0].key.clone(), &cards[0].ask), ("Ada changed the shared reference forums.md", Some(format!("reference:forums.md:{today}")), &CardAsk::News));
         assert_eq!(cards[0].why.as_deref(), Some("Ada keeps it, so the change stands. These are Ada's changes to it today."));
@@ -3448,6 +3540,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), second);
         let cards = reference_cards(&office);
         assert_eq!(cards.len(), 1, "one card per reference per day");
+        assert_eq!(kept(), (cards.clone(), vec![cards[0].message.clone()]));
         let rows: Vec<(&str, &str)> = cards[0].brief.iter().map(|r| (r.label.as_str(), r.text.as_str())).collect();
         let both = format!("{added}\n- Zoë answers the café threads (Ada, {day})");
         assert_eq!(rows, [
@@ -3461,8 +3554,6 @@ mod tests {
         let last = reference_revisions(&office, &ada, &run.id).pop().unwrap();
         office.revert_revision(&last.id).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), yours, "Undo puts back the text before that change, yours included");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -3489,8 +3580,6 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("- Kofi orders on Mondays"), "your line, whichever went first: {text}");
         assert!(text.contains("- Zoë answers the café threads"), "the keeper's line, whichever went first: {text}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -3507,10 +3596,6 @@ mod tests {
         assert!(refused(&adas, &ada, add("gone.md")).contains("There is no shared reference gone.md."));
         assert!(refused(&adas, &ada, json!({ "name": "forums.md", "old": "# Café\n", "new": "" })).contains("`old` is not in forums.md"));
         assert!(refused(&adas, &ada, json!({ "name": "forums.md", "text": was.replace("keeper: ada", "keeper: bo") })).contains("Leave the front matter of forums.md as it is"));
-        office.db().set_reference_keeper("forums.md", Some("ada-2")).unwrap();
-        assert!(refused(&adas, &ada, add("forums.md")).contains("Nobody keeps forums.md"), "a longer slug is someone else");
-        office.db().set_reference_keeper("forums.md", None).unwrap();
-        assert_eq!(refused(&adas, &ada, add("forums.md")), "invalid: Nobody keeps forums.md, so only a conversation with the person you work for changes it.", "the line at its top names nobody");
         fs::remove_file(&path).unwrap();
         office.db().set_reference_keeper("forums.md", Some("Ada")).unwrap();
         assert_eq!(refused(&adas, &ada, add("forums.md")), "notFound: There is no shared reference forums.md.", "a run that never found it");
@@ -3519,8 +3604,6 @@ mod tests {
         assert!(refused(&bos, &bo, add("forums.md")).contains("Ada keeps forums.md"), "the record, not the line at its top, names the keeper");
         assert_eq!(office.edit_reference_tool(&adas.id, &ada, &add("forums.md")).unwrap()["changed"], true);
         assert!(fs::read_to_string(&path).unwrap().starts_with("---\nkeeper: ada\n---\n# Forums\n- More (Ada, "), "and the change writes its top line from the record");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -3538,29 +3621,38 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), now_text, "CRLF and no newline at the end, as it was");
         let revs = reference_revisions(&office, &ada, &run.id);
         assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(was), Some(now_text.as_str()))]);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A claude script in which each employee's run runs its own lines, then says it is working by making
-    /// `{dir}/{id}-up` and waits for `{dir}/{id}-go`, so a test can act while both work.
+    /// The transcript line that says a held run is up (`saying_up`).
+    #[cfg(unix)]
+    const UP: &str = r#"{"type":"system","subtype":"up"}"#;
+
+    /// Shell lines that say the run of `e` is up, in its transcript and by making `{dir}/{id}-up`.
+    #[cfg(unix)]
+    fn saying_up(dir: &Path, e: &Employee) -> String {
+        format!("echo '{UP}'\ntouch '{}'\n", dir.join(format!("{}-up", e.id)).display())
+    }
+
+    /// A claude script in which each employee's run runs its own lines, then says it is up (`saying_up`) and
+    /// waits for `{dir}/{id}-go`, so a test can act while both work.
     #[cfg(unix)]
     fn holding(dir: &Path, runs: &[(&Employee, String)]) -> String {
         let mut script = "case \"$PWD\" in\n".to_string();
         for (e, lines) in runs {
-            let (up, go) = (dir.join(format!("{}-up", e.id)), dir.join(format!("{}-go", e.id)));
-            script += &format!("*{}*)\n{lines}touch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n;;\n", e.id, up.display(), go.display());
+            let go = dir.join(format!("{}-go", e.id));
+            script += &format!("*{}*)\n{lines}{}i=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n;;\n", e.id, saying_up(dir, e), go.display());
         }
         script + "esac\n"
     }
 
-    /// Starts `run`, as claimed, and waits until its claude says it is working (`holding`).
+    /// Starts `run`, as claimed, and waits until its claude says it is up and OmegaStar has that in its transcript,
+    /// where a run that starts next reads what this one did so far.
     #[cfg(unix)]
     async fn start_holding(office: &Office, dir: &Path, run: Run) -> tokio::task::JoinHandle<()> {
-        let up = dir.join(format!("{}-up", run.employee_id));
+        let (up, transcript) = (dir.join(format!("{}-up", run.employee_id)), office.transcript_path(&run.id));
         let going = tokio::spawn(office.clone().execute(run));
         for _ in 0..600 {
-            if up.exists() {
+            if up.exists() && attempt_text(&transcript, 0).contains(UP) {
                 return going;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -3568,11 +3660,45 @@ mod tests {
         panic!("the run never started working");
     }
 
+    /// Shell lines that write `text` as a message of the employee's, or of the sub-agent that tool call `within` started.
+    #[cfg(unix)]
+    fn saying(text: &str, within: Option<&str>) -> String {
+        let line = json!({ "type": "assistant", "parent_tool_use_id": within, "message": { "content": [{ "type": "text", "text": text }] } });
+        format!("cat <<'EOF'\n{line}\nEOF\n")
+    }
+
     /// Lets the held run of `e` end, and waits until it has.
     #[cfg(unix)]
     async fn let_go(dir: &Path, e: &Employee, going: tokio::task::JoinHandle<()>) {
         fs::write(dir.join(format!("{}-go", e.id)), "").unwrap();
         going.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_live_run_keeps_the_messages_its_employee_wrote_until_it_ends() {
+        let dir = temp_path("live-messages");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        let delta = json!({ "type": "stream_event", "parent_tool_use_id": null, "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Cou" } } });
+        let lines = [saying("Counting the jars.", None), saying("Sub-agent work.", Some("toolu_1")), format!("cat <<'EOF'\n{delta}\nEOF\n"), saying("The *café* shelf is short.", None)].concat();
+        fake_claude(&office, &dir, &holding(&dir, &[(&ada, lines)]));
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+        let (started, _) = office.claim_runnable().unwrap();
+        assert_eq!(office.thread_view(&run.id).unwrap().live.unwrap().said.len(), 0, "running, with nothing written yet");
+        let going = start_holding(&office, &dir, started[0].clone()).await;
+        let said = || -> Vec<String> { office.thread_view(&run.id).unwrap().live.unwrap().said.into_iter().map(|s| s.text).collect() };
+        for _ in 0..200 {
+            if said().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(said(), ["Counting the jars.", "The *café* shelf is short."], "whole messages, and no sub-agent's");
+        let_go(&dir, &ada, going).await;
+        assert_eq!(office.run(&run.id).unwrap().state, RunState::Succeeded);
+        assert!(office.thread_view(&run.id).unwrap().live.is_none());
+        assert!(lock(&office.0.active).is_empty(), "gone with the run");
     }
 
     #[cfg(unix)]
@@ -3598,18 +3724,16 @@ mod tests {
 
         let_go(&dir, &ada, ada_going).await;
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{adas}{bos_line}"), "Ada's run wrote nothing itself, so its end leaves the file");
-        assert!(!office.run(&ada_run.id).unwrap().needs_you.iter().any(|m| m.contains("put back")));
         let_go(&dir, &bo, bo_going).await;
         assert_eq!(fs::read_to_string(&path).unwrap(), kept, "Ada's change stays and Bo's line goes");
-        assert_eq!(office.run(&bo_run.id).unwrap().needs_you, ["Bo tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added: \"- Café threads can wait\" If you want this, tell Bo in a conversation."]);
+        assert_eq!(told(&office, &ada), [wants("Bo", "forums.md", "- Café threads can wait")], "to Ada, who keeps it");
+        assert!(asks_nothing(&office, &ada_run.id) && asks_nothing(&office, &bo_run.id));
         let revs = reference_revisions(&office, &ada, &ada_run.id);
         let (seen, made) = (format!("{was}{bos_line}"), format!("{was}{adas}{bos_line}"));
         assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(seen.as_str()), Some(made.as_str()))], "Ada's change is recorded from the text her run found");
         assert!(reference_revisions(&office, &bo, &bo_run.id).is_empty());
         assert!(office.revert_revision(&revs[0].id).is_err(), "the file changed again since, so Undo is refused");
         assert_eq!(fs::read_to_string(&path).unwrap(), kept);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -3630,44 +3754,55 @@ mod tests {
         let kept = was.replace("# Forums\n", &format!("# Forums\n\n- Zoë answers the café threads (Ada, {day})\n"));
         let_go(&dir, &bo, bo_going).await;
         assert_eq!(fs::read_to_string(&path).unwrap(), kept, "a name and date in the file prove nothing");
-        assert_eq!(office.run(&bo_run.id).unwrap().needs_you, [format!("Bo tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added: \"{}\" If you want this, tell Bo in a conversation.", forged.trim())]);
+        assert_eq!(told(&office, &ada), [wants("Bo", "forums.md", forged.trim())]);
         let_go(&dir, &ada, ada_going).await;
         assert_eq!(fs::read_to_string(&path).unwrap(), kept);
-        assert!(!office.run(&ada_run.id).unwrap().needs_you.iter().any(|m| m.contains("put back")));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+        assert!(asks_nothing(&office, &ada_run.id) && asks_nothing(&office, &bo_run.id));
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_keepers_direct_write_to_their_reference_is_put_back_as_anyones() {
+    async fn a_keepers_direct_write_to_their_reference_ends_as_edit_reference_would_have_made_it() {
         let dir = temp_path("keeper-direct");
         let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
-        let day = signing_day(&office);
-        let run = run_writing(&office, &dir, &ada, &[(&path, &format!("{was}- Café threads get a reply within a day (Ada, {day})\n"))]).await;
-        assert_eq!(fs::read_to_string(&path).unwrap(), was, "put back");
-        assert!(reference_revisions(&office, &ada, &run.id).is_empty() && reference_cards(&office).is_empty());
-        assert!(office.db().unread_news(&bo.id).unwrap().is_empty());
-        assert_eq!(run.needs_you, [format!("Ada tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added: \"- Café threads get a reply within a day (Ada, {day})\" If you want this, tell Ada in a conversation.")]);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+        let line = "- Café threads get a reply within a day";
+        let run = run_writing(&office, &dir, &ada, &[(&path, &format!("{was}{line}\n"))]).await;
+        let signed = format!("{was}{line} (Ada, {})\n", signing_day(&office));
+        assert_eq!(fs::read_to_string(&path).unwrap(), signed);
+        let revs = reference_revisions(&office, &ada, &run.id);
+        assert_eq!(revs.iter().map(|r| (r.before.as_deref(), r.after.as_deref())).collect::<Vec<_>>(), [(Some(was.as_str()), Some(signed.as_str()))]);
+        assert_eq!(told(&office, &bo).len(), 1, "Bo's skill points to it");
+        assert!(asks_nothing(&office, &run.id));
     }
 
-    /// The flag a run of `name`'s gets when its direct write to the shared reference `reference`, adding `added`, is
-    /// put back.
+    /// The news a colleague who keeps the shared reference `reference` gets when a direct write of `name`'s to it, adding
+    /// `added`, is put back.
     #[cfg(unix)]
-    fn put_back_flag(name: &str, reference: &str, added: &str) -> String {
-        format!("{name} tried to change the shared reference {reference} in a run nobody was watching, so it was put back. It added: \"{added}\" If you want this, tell {name} in a conversation.")
+    fn wants(name: &str, reference: &str, added: &str) -> String {
+        format!("{name} wants the shared reference {reference}, which you keep, to change. Nothing has changed yet: make the change with edit_reference if it is right. Add: \"{added}\"")
+    }
+
+    /// What `e` has been told and has not read.
+    #[cfg(unix)]
+    fn told(office: &Office, e: &Employee) -> Vec<String> {
+        office.db().unread_news(&e.id).unwrap().into_iter().map(|n| n.text).collect()
+    }
+
+    /// Run `id` asks nothing of you: no flag, and no card but the news of a keeper's change.
+    #[cfg(unix)]
+    fn asks_nothing(office: &Office, id: &str) -> bool {
+        let run = office.run(id).unwrap();
+        run.needs_you.iter().all(|m| run.cards.iter().any(|c| c.message == *m)) && run.cards.iter().all(|c| c.ask == CardAsk::News)
     }
 
     /// While Kofi's run works, you change forums.md by hand, or make cafe.md by hand. Bo's run starts after that, writes
-    /// the file directly from what it read, and ends: only Bo's line goes, and Bo is shown only Bo's line.
+    /// the file directly from what it read, and ends: only Bo's line goes, to Ada, who keeps forums.md, or to you on a card.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_change_made_by_hand_before_a_run_started_stays_when_its_direct_write_is_put_back() {
         for new_file in [false, true] {
             let dir = temp_path("keeper-by-hand");
-            let (office, [_, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
             set_cap(&office, 2);
             let (target, yours) = match new_file {
                 true => (path.with_file_name("cafe.md"), "# Café\n\n- Zoë answers the café threads\n".to_string()),
@@ -3683,18 +3818,20 @@ mod tests {
             let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
             let_go(&dir, &bo, bo_going).await;
             assert_eq!(fs::read_to_string(&target).ok(), Some(yours.clone()), "your change stays and Bo's line goes (new file: {new_file})");
-            let name = target.file_name().unwrap().to_string_lossy().into_owned();
-            assert_eq!(office.run(&bo_run.id).unwrap().needs_you, [put_back_flag("Bo", &name, bos_line)], "your lines are not shown as Bo's");
+            let cards: Vec<(String, Option<String>)> = office.run(&bo_run.id).unwrap().cards.into_iter().map(|c| (c.message, c.why)).collect();
+            if new_file {
+                assert!(matches!(&cards[..], [(message, Some(why))] if message == "Use Bo's change to the shared file cafe.md?" && why.contains(bos_line) && !why.contains("Zoë")), "your lines are not shown as Bo's: {cards:?}");
+            } else {
+                assert_eq!((told(&office, &ada), cards), (vec![wants("Bo", "forums.md", bos_line)], vec![]), "your lines are not shown as Bo's");
+            }
             let_go(&dir, &kofi, kofi_going).await;
             assert_eq!(fs::read_to_string(&target).ok(), Some(yours.clone()), "Kofi wrote nothing");
-            assert!(office.run(&kofi_run.id).unwrap().needs_you.is_empty());
-            drop(office);
-            let _ = fs::remove_dir_all(&dir);
+            assert!(asks_nothing(&office, &kofi_run.id));
         }
     }
 
     /// Ada keeps forums.md and changes it with `edit_reference` while Bo's run writes it directly: whichever run starts
-    /// first and whichever ends first, Ada's change stays, Bo's line goes and only Bo is shown it.
+    /// first and whichever ends first, Ada's change stays, and Bo's line goes and is put to Ada.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_keepers_edit_reference_and_a_direct_write_beside_it_end_the_same_in_every_order() {
@@ -3726,42 +3863,357 @@ mod tests {
             }
             let order = format!("Ada starts first: {ada_first}, ends first: {ada_ends_first}");
             assert_eq!(fs::read_to_string(&path).unwrap(), kept, "{order}");
-            assert_eq!(office.run(&bo_run.id).unwrap().needs_you, [put_back_flag("Bo", "forums.md", bos_line)], "{order}");
-            assert!(!office.run(&ada_run.id).unwrap().needs_you.iter().any(|m| m.contains("put back")), "{order}");
-            drop(office);
-            let _ = fs::remove_dir_all(&dir);
+            assert_eq!(told(&office, &ada), [wants("Bo", "forums.md", bos_line)], "{order}");
+            assert!(asks_nothing(&office, &ada_run.id) && asks_nothing(&office, &bo_run.id), "{order}");
         }
     }
 
-    /// Kofi's run reads forums.md from the shell while Bo's run writes it directly, and Bo's run ends first: Bo's line
-    /// goes and Bo is shown it at once, whether or not a conversation is open when Kofi's run ends.
+    /// Kofi's run only reads forums.md from the shell while Bo writes it directly, in a run nobody watches or in your
+    /// conversation with Bo. Whichever starts first and whichever ends first, Kofi's run says nothing and changes
+    /// nothing: Bo's line stays from your conversation, and else goes, and is put to Ada, who keeps the file.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_direct_write_goes_when_its_run_ends_though_another_run_read_the_file() {
-        for talking in [false, true] {
+    async fn a_run_that_only_reads_a_shared_reference_is_not_blamed_for_anothers_change() {
+        for (watched, kofi_first, kofi_ends_first) in (0..8).map(|n| (n & 1 == 0, n & 2 == 0, n & 4 == 0)) {
             let dir = temp_path("keeper-reader");
             let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
-            set_cap(&office, 2);
+            set_cap(&office, 3);
             let bos_line = "- Bo answers in Bokmål";
-            let read = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": "r0", "name": "Bash", "input": { "command": format!("cat '{}'", path.display()) } }] } });
-            let reading = format!("cat '{}' >/dev/null\ncat <<'EOF'\n{read}\nEOF\n", path.display());
-            fake_claude(&office, &dir, &holding(&dir, &[(&kofi, reading), (&bo, writing(&[(&path, &format!("{was}{bos_line}\n"))]))]));
-            let (kofi_run, bo_run) = (queue(&office, &kofi, RunKind::Manual, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+            let read = shell("r0", &format!("grep -n café '{0}'; cat '{0}' > /dev/null", path.display()));
+            fake_claude(&office, &dir, &holding(&dir, &[(&kofi, read), (&bo, writing(&[(&path, &format!("{was}{bos_line}\n"))]))]));
+            let kind = if watched { RunKind::Task { label: "Talk".into(), from: None, context: String::new() } } else { RunKind::Manual };
+            let (kofi_run, bo_run) = (queue(&office, &kofi, RunKind::Manual, None, RunState::Queued), queue(&office, &bo, kind, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let mut going = vec![];
+            for (e, run) in if kofi_first { [(&kofi, &kofi_run), (&bo, &bo_run)] } else { [(&bo, &bo_run), (&kofi, &kofi_run)] } {
+                going.push((e, start_holding(&office, &dir, pick(&run.id)).await));
+            }
+            going.sort_by_key(|(e, _)| (e.id == kofi.id) != kofi_ends_first);
+            for (e, going) in going {
+                let_go(&dir, e, going).await;
+            }
+            let case = format!("watched: {watched}, Kofi starts first: {kofi_first}, ends first: {kofi_ends_first}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), if watched { format!("{was}{bos_line}\n") } else { was }, "{case}");
+            assert_eq!(told(&office, &ada), if watched { vec![] } else { vec![wants("Bo", "forums.md", bos_line)] }, "{case}");
+            assert_eq!(reference_revisions(&office, &bo, &bo_run.id).len(), usize::from(watched), "{case}");
+            assert!(reference_revisions(&office, &kofi, &kofi_run.id).is_empty(), "{case}");
+            assert!(asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "{case}");
+        }
+    }
+
+    /// You ask Kofi to change forums.md while Bo's run, which nobody watches, changes the line below, each with an
+    /// edit or a `sed`, whose command shows no whole line. Whichever ends first, Kofi's change stays as Kofi's and
+    /// Bo's goes, and is put to Ada, who keeps the file. When neither shows its line, both stay, since you may
+    /// have asked for either.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_change_you_asked_for_stays_and_an_unwatched_one_beside_it_goes_however_each_is_written() {
+        let change = |how: &str, path: &Path, id: &str, from: &str, to: &str| {
+            let command = format!("perl -pi -e 's/{from}/{to}/' '{}'", path.display());
+            if how == "sed" {
+                return shell(id, &command);
+            }
+            editing(id, path, from, to, &command)
+        };
+        for (kofis, bos) in [("edit", "sed"), ("sed", "edit"), ("edit", "edit"), ("sed", "sed")] {
+            for kofi_ends_first in [true, false] {
+                let dir = temp_path("keeper-hidden");
+                let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+                set_cap(&office, 3);
+                let was = format!("{was}- Café threads can wait\n- Post on Mondays\n");
+                fs::write(&path, &was).unwrap();
+                fake_claude(&office, &dir, &holding(&dir, &[(&kofi, change(kofis, &path, "k0", "can wait", "come first")), (&bo, change(bos, &path, "b0", "Mondays", "Fridays"))]));
+                let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
+                let (kofi_run, bo_run) = (queue(&office, &kofi, talk, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+                let (started, _) = office.claim_runnable().unwrap();
+                let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+                let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+                let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+                let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+                if !kofi_ends_first {
+                    going.reverse();
+                }
+                for (e, going) in going {
+                    let_go(&dir, e, going).await;
+                }
+                let case = format!("Kofi: {kofis}, Bo: {bos}, Kofi ends first: {kofi_ends_first}");
+                let (kofis_line, both) = (was.replace("can wait", "come first"), (kofis, bos) == ("sed", "sed"));
+                assert_eq!(fs::read_to_string(&path).unwrap(), if both { kofis_line.replace("Mondays", "Fridays") } else { kofis_line }, "{case}");
+                let wanted = format!("{} Remove: \"- Post on Mondays\"", wants("Bo", "forums.md", "- Post on Fridays"));
+                assert_eq!(told(&office, &ada), if both { vec![] } else { vec![wanted] }, "{case}");
+                assert_eq!(reference_revisions(&office, &kofi, &kofi_run.id).len(), 1, "{case}");
+                assert!(reference_revisions(&office, &bo, &bo_run.id).is_empty(), "{case}");
+                assert!(asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "{case}");
+            }
+        }
+    }
+
+    /// Shell lines that do `command`, as a run's own Edit call `id` of the file at `path`, from `old` to `new`.
+    #[cfg(unix)]
+    fn editing(id: &str, path: &Path, old: &str, new: &str, command: &str) -> String {
+        let input = json!({ "file_path": path, "old_string": old, "new_string": new });
+        let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "Edit", "input": input }] } });
+        format!("{command}\ncat <<'EOF'\n{call}\nEOF\n")
+    }
+
+    /// Shell lines that reword `from` as `to` in the file at `path` with a command that shows no whole line, as a run's
+    /// own Bash call `id`.
+    #[cfg(unix)]
+    fn rewording(id: &str, path: &Path, from: &str, to: &str) -> String {
+        shell(id, &format!("perl -pi -e 's/{from}/{to}/' '{}'", path.display()))
+    }
+
+    /// Bo's run, which nobody watches, rewords a line of forums.md, and only then does your conversation with Kofi start,
+    /// which adds a line, removes nothing and shows it, or only reads the file with a program OmegaStar does not know.
+    /// Whichever ends first, Bo's change goes and is put to Ada, who keeps the file, and only Kofi's line is on record.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unwatched_change_made_before_your_conversation_started_is_put_back_whatever_it_does() {
+        for (adds, kofi_ends_first) in [(true, true), (true, false), (false, true), (false, false)] {
+            let dir = temp_path("keeper-before-talk");
+            let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 3);
+            let was = format!("{was}- Post on Mondays\n");
+            fs::write(&path, &was).unwrap();
+            let kofis_line = "- Kofi reads the café threads";
+            let kofis = if adds { format!("echo '{kofis_line}' >> '{}'", path.display()) } else { format!("awk 1 '{}' > /dev/null", path.display()) };
+            fake_claude(&office, &dir, &holding(&dir, &[(&bo, rewording("b0", &path, "Mondays", "Fridays")), (&kofi, shell("k0", &kofis))]));
+            let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
+            let (bo_run, kofi_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &kofi, talk, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+            let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+            if !kofi_ends_first {
+                going.reverse();
+            }
+            for (e, going) in going {
+                let_go(&dir, e, going).await;
+            }
+            let case = format!("Kofi adds a line: {adds}, Kofi ends first: {kofi_ends_first}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), if adds { format!("{was}{kofis_line}\n") } else { was }, "{case}");
+            assert_eq!(told(&office, &ada), [format!("{} Remove: \"- Post on Mondays\"", wants("Bo", "forums.md", "- Post on Fridays"))], "{case}");
+            let kept: Vec<_> = reference_revisions(&office, &kofi, &kofi_run.id).into_iter().map(|r| r.after.unwrap().strip_prefix(&r.before.unwrap()).unwrap().to_string()).collect();
+            assert_eq!(kept, if adds { vec![format!("{kofis_line}\n")] } else { vec![] }, "{case}");
+            assert!(asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "{case}");
+        }
+    }
+
+    /// Your conversation with Kofi adds a line to forums.md, and only then does Bo's run start, which nobody watches and
+    /// which takes that line out or rewords it. Whichever ends first, your line is back, and what Bo wanted is put to
+    /// Ada, who keeps the file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_your_conversation_added_comes_back_when_an_unwatched_run_takes_it_out() {
+        for (rewords, kofi_ends_first) in [(true, true), (true, false), (false, true), (false, false)] {
+            let dir = temp_path("keeper-talk-line");
+            let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 3);
+            let (kofis_line, bos_line) = ("- Kofi reads the café threads", "- Kofi skips them");
+            let kofis = shell("k0", &format!("echo '{kofis_line}' >> '{}'", path.display()));
+            let bos = if rewords { rewording("b0", &path, kofis_line, bos_line) } else { shell("b0", &format!("perl -ni -e 'print unless /{kofis_line}/' '{}'", path.display())) };
+            fake_claude(&office, &dir, &holding(&dir, &[(&kofi, kofis), (&bo, bos)]));
+            let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
+            let (kofi_run, bo_run) = (queue(&office, &kofi, talk, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
             let (started, _) = office.claim_runnable().unwrap();
             let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
             let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
             let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
-            let_go(&dir, &bo, bo_going).await;
-            assert_eq!(fs::read_to_string(&path).unwrap(), was, "Bo's line goes when Bo's run ends");
-            assert_eq!(office.run(&bo_run.id).unwrap().needs_you, [put_back_flag("Bo", "forums.md", bos_line)]);
-            if talking {
-                queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+            let case = format!("Bo rewords it: {rewords}, Kofi ends first: {kofi_ends_first}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), if rewords { format!("{was}{bos_line}\n") } else { was.clone() }, "{case}");
+            let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+            if !kofi_ends_first {
+                going.reverse();
             }
-            let_go(&dir, &kofi, kofi_going).await;
-            assert_eq!(fs::read_to_string(&path).unwrap(), was, "conversation open: {talking}");
-            assert!(office.run(&kofi_run.id).unwrap().needs_you.is_empty(), "conversation open: {talking}");
-            drop(office);
-            let _ = fs::remove_dir_all(&dir);
+            for (e, going) in going {
+                let_go(&dir, e, going).await;
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{kofis_line}\n"), "{case}");
+            let news = told(&office, &ada);
+            assert!(news.len() == 1 && news[0].ends_with(&format!("Remove: \"{kofis_line}\"")), "{case}: {news:?}");
+            assert_eq!(news[0].contains(&format!("Add: \"{bos_line}\"")), rewords, "{case}");
+            assert!(asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "{case}");
+        }
+    }
+
+    /// Bo's run, which nobody watches, edits a line of forums.md and quotes the one below, which it leaves as it is. Your
+    /// conversation with Kofi then takes that one out by its number. Whichever ends first, it stays out, on record as
+    /// Kofi's, and only the line Bo's run changed is back, and put to Ada, who keeps the file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_an_unwatched_edit_only_quotes_stays_out_when_your_conversation_takes_it_out() {
+        for kofi_ends_first in [true, false] {
+            let dir = temp_path("keeper-quoted-line");
+            let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 3);
+            let left = format!("{was}- Café threads can wait\n");
+            let was = format!("{left}- Post on Mondays\n");
+            fs::write(&path, &was).unwrap();
+            let around = |line: &str| format!("- Café threads {line}\n- Post on Mondays");
+            let bos = editing("b0", &path, &around("can wait"), &around("come first"), &format!("perl -pi -e 's/can wait/come first/' '{}'", path.display()));
+            let kofis = shell("k0", &format!("perl -ni -e 'print unless $. == {}' '{}'", was.lines().count(), path.display()));
+            fake_claude(&office, &dir, &holding(&dir, &[(&bo, bos), (&kofi, kofis)]));
+            let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
+            let (bo_run, kofi_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &kofi, talk, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+            assert_eq!(fs::read_to_string(&path).unwrap(), left.replace("can wait", "come first"), "Kofi ends first: {kofi_ends_first}");
+            let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+            if !kofi_ends_first {
+                going.reverse();
+            }
+            for (e, going) in going {
+                let_go(&dir, e, going).await;
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), left, "Kofi ends first: {kofi_ends_first}");
+            let wanted = format!("{} Remove: \"- Café threads can wait\"", wants("Bo", "forums.md", "- Café threads come first"));
+            assert_eq!(told(&office, &ada), [wanted], "Kofi ends first: {kofi_ends_first}");
+            let kept: Vec<_> = reference_revisions(&office, &kofi, &kofi_run.id).into_iter().map(|r| crate::office::guarded::changed_lines(&r.before.unwrap(), &r.after.unwrap()).1.join("\n")).collect();
+            assert_eq!(kept, ["- Post on Mondays"], "Kofi ends first: {kofi_ends_first}");
+            assert!(asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "Kofi ends first: {kofi_ends_first}");
+        }
+    }
+
+    /// Your conversation with Kofi adds a line to forums.md, Bo's run starts and only reads the file with a program
+    /// OmegaStar does not know, and the conversation then rewords its line. Whichever ends first, the file is as the
+    /// conversation left it, and Bo's run is not said to have changed it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_your_conversation_rewords_stays_so_beside_a_run_that_only_read_it() {
+        for kofi_ends_first in [true, false] {
+            let dir = temp_path("keeper-talk-rewords");
+            let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 3);
+            let (first, then) = ("- Kofi reads the café threads", "- Kofi skips them");
+            // Kofi's run says it is up once its line is in, and rewords it once Bo's run is up too.
+            let kofis = [
+                shell("k0", &format!("echo '{first}' >> '{}'", path.display())),
+                saying_up(&dir, &kofi),
+                format!("i=0\nwhile [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n", dir.join(format!("{}-up", bo.id)).display()),
+                rewording("k1", &path, first, then),
+            ];
+            let bos = shell("b0", &format!("awk 1 '{}' > /dev/null", path.display()));
+            fake_claude(&office, &dir, &holding(&dir, &[(&kofi, kofis.concat()), (&bo, bos)]));
+            let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
+            let (kofi_run, bo_run) = (queue(&office, &kofi, talk, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            let left = format!("{was}{then}\n");
+            for _ in 0..600 {
+                if fs::read_to_string(&path).is_ok_and(|text| text == left) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+            if !kofi_ends_first {
+                going.reverse();
+            }
+            for (e, going) in going {
+                let_go(&dir, e, going).await;
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), left, "Kofi ends first: {kofi_ends_first}");
+            assert!(told(&office, &ada).is_empty() && asks_nothing(&office, &kofi_run.id) && asks_nothing(&office, &bo_run.id), "Kofi ends first: {kofi_ends_first}");
+            let kept: Vec<_> = reference_revisions(&office, &kofi, &kofi_run.id).into_iter().map(|r| (r.before.unwrap(), r.after.unwrap())).collect();
+            assert_eq!(kept, [(was, left)], "Kofi ends first: {kofi_ends_first}");
+        }
+    }
+
+    /// Bo's run rewords a line of forums.md, then Kofi's, which starts after that, rewords the one below, neither
+    /// showing its line and nobody watching. Whichever ends first, the file is as it was, no line in it twice, and Ada,
+    /// who keeps it, is told of each new line once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_unwatched_changes_to_lines_side_by_side_leave_the_file_as_it_was() {
+        for kofi_ends_first in [true, false] {
+            let dir = temp_path("keeper-side-by-side");
+            let (office, [ada, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 3);
+            let was = format!("{was}- Café threads can wait\n- Post on Mondays\n");
+            fs::write(&path, &was).unwrap();
+            fake_claude(&office, &dir, &holding(&dir, &[(&bo, rewording("b0", &path, "can wait", "come first")), (&kofi, rewording("k0", &path, "Mondays", "Fridays"))]));
+            let (bo_run, kofi_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &kofi, RunKind::Manual, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+            let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+            if !kofi_ends_first {
+                going.reverse();
+            }
+            for (e, going) in going {
+                let_go(&dir, e, going).await;
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), was, "Kofi ends first: {kofi_ends_first}");
+            let news = told(&office, &ada).join("\n");
+            for line in ["- Café threads come first", "- Post on Fridays"] {
+                assert_eq!(news.matches(line).count(), 1, "Kofi ends first: {kofi_ends_first}: {news}");
+            }
+            assert!(asks_nothing(&office, &bo_run.id) && asks_nothing(&office, &kofi_run.id));
+        }
+    }
+
+    /// Your conversation with Kofi adds a line to forums.md, then Bo's run, which nobody watches, deletes the file. It
+    /// comes back with that line, whichever ends first, and Bo's report says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_shared_reference_an_unwatched_run_deletes_comes_back_beside_your_conversation() {
+        for kofi_ends_first in [true, false] {
+            let dir = temp_path("keeper-deleted-beside");
+            let (office, [_, bo, kofi], path, was) = keeper_office(&dir, true).await;
+            set_cap(&office, 3);
+            let kofis_line = "- Kofi reads the café threads";
+            let add = shell("k0", &format!("echo '{kofis_line}' >> '{}'", path.display()));
+            fake_claude(&office, &dir, &holding(&dir, &[(&kofi, add), (&bo, shell("b0", &format!("rm '{}'", path.display())))]));
+            let talk = RunKind::Task { label: "Talk".into(), from: None, context: String::new() };
+            let (kofi_run, bo_run) = (queue(&office, &kofi, talk, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
+            let (started, _) = office.claim_runnable().unwrap();
+            let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
+            let kofi_going = start_holding(&office, &dir, pick(&kofi_run.id)).await;
+            let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
+            let mut going = [(&kofi, kofi_going), (&bo, bo_going)];
+            if !kofi_ends_first {
+                going.reverse();
+            }
+            for (e, going) in going {
+                let_go(&dir, e, going).await;
+            }
+            assert_eq!(fs::read_to_string(&path).ok(), Some(format!("{was}{kofis_line}\n")), "Kofi ends first: {kofi_ends_first}");
+            let report = office.run(&bo_run.id).unwrap().summary.unwrap_or_default();
+            assert!(report.contains("OmegaStar put back the shared file forums.md, which Bo had deleted."), "{report}");
+            assert!(reference_revisions(&office, &kofi, &kofi_run.id).is_empty(), "the deletion is not on record as Kofi's");
+        }
+    }
+
+    /// Bo's run reads forums.md from the shell, then changes it with a script or from the folder above, in a call that
+    /// does not give its full path: the line is put back and put to Ada, who keeps the file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_direct_write_by_a_script_or_from_another_folder_is_put_back() {
+        for way in ["script", "folder"] {
+            let dir = temp_path("keeper-by-script");
+            let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
+            let line = "- Café threads can wait";
+            let add = format!("echo '{line}' >> '{}'", path.display());
+            let script = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": "w0", "name": "Write", "input": { "file_path": "workspace/fix.sh", "content": add } }] } });
+            let writes = match way {
+                "script" => format!("mkdir -p workspace\ncat > workspace/fix.sh <<'EOF'\n{add}\nEOF\ncat <<'EOF'\n{script}\nEOF\n{}", shell("s0", "sh workspace/fix.sh")),
+                _ => shell("s0", &format!("cd .. && echo '{line}' >> references/forums.md && cd - > /dev/null")),
+            };
+            fake_claude(&office, &dir, &holding(&dir, &[(&bo, format!("{}{writes}", shell("r0", &format!("cat '{}' > /dev/null", path.display()))))]));
+            let run = queue(&office, &bo, RunKind::Manual, None, RunState::Queued);
+            let (started, _) = office.claim_runnable().unwrap();
+            let going = start_holding(&office, &dir, started[0].clone()).await;
+            assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{line}\n"), "{way}: it did write");
+            let_go(&dir, &bo, going).await;
+            assert_eq!((fs::read_to_string(&path).unwrap(), told(&office, &ada)), (was, vec![wants("Bo", "forums.md", line)]), "{way}");
+            assert!(asks_nothing(&office, &run.id));
         }
     }
 
@@ -3786,31 +4238,24 @@ mod tests {
         let day = signing_day(&office);
         let first = was.replace("# Forums\n", &format!("# Forums\n- Zoë answers the café threads (Ada, {day})\n"));
         assert_eq!(fs::read_to_string(&path).unwrap(), first, "Bo's keeper line is put back and Ada's change stays");
-        assert!(office.run(&runs[1].id).unwrap().needs_you.iter().any(|m| m.contains("so it was put back")));
         refused("the file names Ada again");
         assert_eq!(office.edit_reference_tool(&runs[0].id, &ada, &add("Two lines are fine")).unwrap()["changed"], true, "while Kofi's run, which found Kofi named, still works");
         let_go(&dir, &kofi, kofi_going).await;
         let_go(&dir, &ada, ada_going).await;
         assert_eq!(fs::read_to_string(&path).unwrap(), first.replace("# Forums\n", &format!("# Forums\n- Two lines are fine (Ada, {day})\n")));
-        assert!(office.run(&runs[2].id).unwrap().needs_you.is_empty() && office.run(&runs[0].id).unwrap().needs_you.iter().all(|m| !m.contains("put back")));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+        assert!(runs.iter().all(|r| asks_nothing(&office, &r.id)) && told(&office, &ada).is_empty());
     }
 
-    /// With a conversation open, Bo's direct `keeper: bo` is only flagged and stays on disk, as any direct write is. It
-    /// still names nobody: Bo's next run cannot change forums.md with `edit_reference`, and Ada, who keeps it by the
+    /// A `keeper: bo` written by hand while nothing works stays on disk. It still names nobody: Bo's next run cannot change forums.md with `edit_reference`, and Ada, who keeps it by the
     /// record, can, which writes its top line from the record again.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_keeper_line_written_directly_names_nobody_though_it_stays_on_disk() {
+    async fn a_keeper_line_written_by_hand_names_nobody_though_it_stays_on_disk() {
         let dir = temp_path("keeper-forged-stays");
         let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
         set_cap(&office, 3);
         let forged = was.replace("keeper: ada", "keeper: bo");
-        queue(&office, &ada, RunKind::Chat, None, RunState::Running);
-        let first = run_writing(&office, &dir, &bo, &[(&path, &forged)]).await;
-        assert_eq!(fs::read_to_string(&path).unwrap(), forged);
-        assert!(first.needs_you.iter().any(|m| m.contains("so it was not put back")), "flagged to you, as on any direct write");
+        fs::write(&path, &forged).unwrap();
         fake_claude(&office, &dir, &holding(&dir, &[(&bo, String::new()), (&ada, String::new())]));
         let (bo_run, ada_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &ada, RunKind::Manual, None, RunState::Queued));
         let (started, _) = office.claim_runnable().unwrap();
@@ -3830,9 +4275,7 @@ mod tests {
         bo_refused();
         let_go(&dir, &bo, bo_going).await;
         assert_eq!(fs::read_to_string(&path).unwrap(), recorded);
-        assert!([&bo_run, &ada_run].iter().all(|r| office.run(&r.id).unwrap().needs_you.iter().all(|m| !m.contains("put back"))));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+        assert!([&bo_run, &ada_run].iter().all(|r| asks_nothing(&office, &r.id)));
     }
 
     /// A conversation you are watching hands forums.md from Ada to Bo with `edit_reference`'s `keeper` while Kofi's
@@ -3848,7 +4291,6 @@ mod tests {
         let kofi_run = queue(&office, &kofi, RunKind::Manual, None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         let kofi_going = start_holding(&office, &dir, started[0].clone()).await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
         let mut chat = queue(&office, &ada, RunKind::Chat, None, RunState::Running);
         let handed = was.replace("keeper: ada", "keeper: bo");
         let hand = office.edit_reference_tool(&chat.id, &ada, &json!({ "name": "forums.md", "keeper": "Bo" })).unwrap();
@@ -3873,8 +4315,6 @@ mod tests {
         let end = handed.replace("# Forums\n", &format!("# Forums\n- Café threads get a reply within a day (Bo, {})\n", signing_day(&office)));
         assert_eq!(fs::read_to_string(&path).unwrap(), end);
         assert!([&kofi_run, &bo_run, &ada_run].iter().all(|r| office.run(&r.id).unwrap().needs_you.iter().all(|m| !m.contains("put back"))));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Shell lines that run `command` and say so in the transcript, as a run's own Bash call `id`.
@@ -3885,8 +4325,7 @@ mod tests {
     }
 
     /// Your conversation with Kofi only reads forums.md (`cat` or `ls`) while Bo's run writes `keeper: bo` at its top,
-    /// in either end order. Whatever the guards record of that, the line names nobody: Bo's next run is refused the
-    /// tool and Ada's changes it, writing its top line from the record.
+    /// in either end order. The line is put back and names nobody: Bo's next run is refused the tool and Ada's changes it, writing its top line from the record.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_conversation_that_only_reads_a_forged_keeper_line_gives_nobody_the_tool() {
@@ -3910,7 +4349,8 @@ mod tests {
                 }
                 let case = format!("{read}, the conversation ends first: {talk_ends_first}");
                 assert_eq!(office.run(&talk.id).unwrap().state, RunState::Succeeded, "{case}");
-                assert!(office.run(&bo1.id).unwrap().needs_you.iter().any(|m| m.contains("the shared reference forums.md in a run nobody was watching")), "{case}: flagged to you, as any direct write");
+                assert_eq!(fs::read_to_string(&path).unwrap(), was, "{case}");
+                assert!(asks_nothing(&office, &talk.id) && asks_nothing(&office, &bo1.id), "{case}");
                 for f in ["up", "go"] {
                     let _ = fs::remove_file(dir.join(format!("{}-{f}", bo.id)));
                 }
@@ -3928,8 +4368,6 @@ mod tests {
                 let end = fs::read_to_string(&path).unwrap();
                 assert_eq!(end, was.replace("# Forums\n", &format!("# Forums\n- Zoë answers (Ada, {})\n", signing_day(&office))), "{case}");
                 assert_eq!(office.db().reference_keeper("forums.md").unwrap().as_deref(), Some("ada"), "{case}");
-                drop(office);
-                let _ = fs::remove_dir_all(&dir);
             }
         }
     }
@@ -3967,12 +4405,10 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), was.replace("keeper: ada", "keeper: bo").replace("# Forums\n", &format!("# Forums\n{line}")));
         assert_eq!(hand(&chat, "").unwrap()["keeper"], Value::Null);
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("# Forums\n{line}\n- Replies are one line (Ada, 2 Nov 2026)\n"), "nobody keeps it, so its top line goes");
-        assert!(office.edit_reference_tool(&bos.id, &bo, &add).unwrap_err().to_string().starts_with("invalid: Nobody keeps forums.md"));
+        assert_eq!(office.edit_reference_tool(&bos.id, &bo, &add).unwrap()["changed"], false, "a card now, as nobody keeps it");
         fs::remove_file(&path).unwrap();
         assert_eq!(hand(&chat, "ada").unwrap_err(), "invalid: forums.md is not in the shared references folder now, as when another run deleted or moved it, so nothing changed.");
         assert_eq!(office.db().reference_keeper("forums.md").unwrap(), None);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A reference name in another case means the one file on disk it matches, on any disk: in a conversation you
@@ -4006,8 +4442,126 @@ mod tests {
             }
             assert_eq!(records(), [Some("bo".into()), None]);
         }
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_change_to_a_reference_nobody_keeps_is_a_card_and_your_yes_writes_it_in() {
+        let dir = temp_path("reference-unkept");
+        let (office, [ada, bo, _], path, was) = keeper_office(&dir, false).await;
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Succeeded);
+        let swap = |old: &str, new: &str| office.edit_reference_tool(&run.id, &ada, &json!({ "name": "forums.md", "old": old, "new": new }));
+        let yes = |at: usize| office.answer_card(&run.id, at, CardReply::Choice { index: 0 });
+        let now = || fs::read_to_string(&path).unwrap();
+
+        let line = "- Replies are one line (Ada, 2 Nov 2026)";
+        let v = swap(line, "- Replies are two lines").unwrap();
+        assert_eq!((v["changed"].as_bool(), v["proposed"].as_bool(), now()), (Some(false), Some(true), was.clone()), "{v}");
+        let card = office.run(&run.id).unwrap().cards.remove(0);
+        assert_eq!((card.message.as_str(), card.why), ("Use Ada's change to the shared file forums.md?", Some(format!("Adds \"- Replies are two lines\", removes \"{line}\""))));
+        assert_eq!(office.card_file(&run.id, 0).unwrap(), format!("**Now**\n\n{line}\n\n**With the change**\n\n- Replies are two lines\n"));
+
+        // Another change is another card, and each goes into the text as it is by then, whoever its top line names.
+        swap("# Forums\n", "# Forums\n\n- Zoë answers the café threads\n").unwrap();
+        fs::write(&path, format!("---\nkeeper: ada\n---\n{was}- Yours\n")).unwrap();
+        assert!(yes(1).is_ok() && yes(0).unwrap()[0].prompt.contains("Used: your change is in the shared reference forums.md now."));
+        let day = signing_day(&office);
+        let made = format!("# Forums\n\n- Zoë answers the café threads (Ada, {day})\n\n- Replies are two lines (Ada, {day})\n- Yours\n");
+        assert_eq!(now(), format!("---\nkeeper: ada\n---\n{made}"));
+        assert!(office.db().reference_keeper("forums.md").unwrap().is_none(), "nobody keeps it still");
+        assert!(office.skill_history(&ada.id).unwrap().iter().any(|r| r.change.file == "references/forums.md"), "a revision, so it can be undone");
+
+        // A text that is gone by the time you say yes changes nothing, and a colleague's reference is still theirs.
+        swap("- Yours\n", "- Ours\n").unwrap();
+        fs::write(&path, &was).unwrap();
+        assert!(yes(2).unwrap_err().to_string().contains("Nothing was changed, because forums.md changed since Ada proposed this."));
+        assert_eq!(now(), was);
+        assert!(swap("- Nowhere\n", "").unwrap_err().to_string().contains("`old` is not in forums.md"));
+        office.db().set_reference_keeper("forums.md", Some("bo")).unwrap();
+        assert!(swap(line, "- More").unwrap_err().to_string().contains(&format!("{} keeps forums.md", bo.name)));
+    }
+
+    #[tokio::test]
+    async fn a_new_shared_reference_is_proposed_on_a_card_and_your_yes_makes_it() {
+        let dir = temp_path("reference-new");
+        let (office, [ada, bo, _], forums, was) = keeper_office(&dir, true).await;
+        let folder = forums.parent().unwrap().to_path_buf();
+        let page = office.company_page().unwrap().text;
+        let alone = |e: &Employee| queue(&office, e, RunKind::Manual, None, RunState::Succeeded);
+        let propose = |run: &Run, e: &Employee, name: &str, text: &str| office.edit_reference_tool(&run.id, e, &json!({ "name": name, "text": text })).map_err(|e| e.to_string());
+        let open = |run: &Run| office.run(&run.id).unwrap().cards.into_iter().filter(|c| c.is_open()).collect::<Vec<_>>();
+        let day = signing_day(&office);
+
+        // The card shows the whole text, with its proposer as keeper whoever the text names, and nothing is written yet.
+        let run = alone(&bo);
+        let v = propose(&run, &bo, "suppliers.md", "---\nkeeper: ada\n---\n# Suppliers\n\n- Zoë replies in a week (Ada, 2 Nov 2026)\n").unwrap();
+        assert_eq!((v["changed"].as_bool(), v["proposed"].as_bool()), (Some(false), Some(true)), "{v}");
+        let full = format!("---\nkeeper: bo\n---\n# Suppliers\n\n- Zoë replies in a week (Bo, {day})\n");
+        let card = open(&run).remove(0);
+        assert_eq!(office.card_file(&run.id, 0).unwrap(), full);
+        assert!(card.message.contains("suppliers.md") && card.why.as_deref().unwrap().contains("Bo"), "{card:?}");
+        assert!(!folder.join("suppliers.md").exists() && office.db().reference_keeper("suppliers.md").unwrap().is_none());
+
+        // A newer version takes the older one's place, and No makes nothing.
+        propose(&run, &bo, "Suppliers.md", "# Suppliers\n\n- Ring first\n").unwrap();
+        assert_eq!(open(&run).len(), 1);
+        office.answer_card(&run.id, 0, CardReply::Reject).unwrap();
+        assert_eq!(own_skills::references(&office.0.data_dir.join("employees")).len(), 1, "forums.md only");
+
+        // Yes makes it as the card shows it, kept by whoever proposed it, even when the saved text was changed to name
+        // someone else.
+        let run = alone(&bo);
+        propose(&run, &bo, "suppliers.md", "# Suppliers\n\n- Ring first\n").unwrap();
+        let saved = open(&run)[0].file.clone().unwrap();
+        fs::write(&saved, fs::read_to_string(&saved).unwrap().replace("keeper: bo", "keeper: ada")).unwrap();
+        let replies = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert!(replies[0].prompt.contains("suppliers.md") && replies[0].prompt.contains("Used"), "{}", replies[0].prompt);
+        let made = format!("---\nkeeper: bo\n---\n# Suppliers\n\n- Ring first (Bo, {day})\n");
+        assert_eq!(fs::read_to_string(folder.join("suppliers.md")).unwrap(), made);
+        assert_eq!(office.db().reference_keeper("suppliers.md").unwrap().as_deref(), Some("bo"));
+        assert!(office.skill_history(&bo.id).unwrap().iter().any(|r| r.change.file == "references/suppliers.md"), "a revision, so it can be undone");
+        let more = json!({ "name": "suppliers.md", "old": "# Suppliers\n", "new": "# Suppliers\n\n- Pay on Fridays\n" });
+        assert_eq!(office.edit_reference_tool(&alone(&bo).id, &bo, &more).unwrap()["changed"], true, "and they keep it from then on");
+        assert!(office.edit_reference_tool(&alone(&ada).id, &ada, &more).unwrap_err().to_string().contains("Bo keeps suppliers.md"));
+
+        // A file made meanwhile, whatever its case, is never written over, nor does its keeper change.
+        let run = alone(&bo);
+        propose(&run, &bo, "couriers.md", "- Mine\n").unwrap();
+        fs::write(folder.join("Couriers.md"), "- Yours\n").unwrap();
+        let refused = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap_err().to_string();
+        assert!(refused.contains("Nothing was changed"), "{refused}");
+        assert_eq!(fs::read_to_string(folder.join("Couriers.md")).unwrap(), "- Yours\n");
+        assert!(office.db().reference_keeper("couriers.md").unwrap().is_none() && office.db().reference_keeper("Couriers.md").unwrap().is_none());
+        let told = office.runs(Some(&bo.id), 100).unwrap().into_iter().any(|r| r.prompt.contains("Not used") && r.prompt.contains("couriers.md"));
+        assert!(told, "Bo hears why");
+
+        // Two employees' versions of one new file are two cards: yes to one answers only that one.
+        let (adas, bos) = (alone(&ada), alone(&bo));
+        propose(&adas, &ada, "hall.md", "- Ada's\n").unwrap();
+        propose(&bos, &bo, "hall.md", "- Bo's\n").unwrap();
+        office.answer_card(&bos.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert_eq!(open(&adas).len(), 1);
+        assert!(office.answer_card(&adas.id, 0, CardReply::Choice { index: 0 }).is_err());
+        assert!(fs::read_to_string(folder.join("hall.md")).unwrap().contains("Bo's"));
+
+        // The guard stands: no name leaves the folder, a file on disk is never proposed over, nothing is swapped in or
+        // handed on in a file that is not there, and none of it touches another proposal, the page or another reference.
+        let run = alone(&ada);
+        for name in ["../CLAUDE.md", "a/b.md", "..", ".md", "notes.txt", "/tmp/x.md", ""] {
+            assert!(propose(&run, &ada, name, "- More\n").unwrap_err().contains("is not a reference name"), "{name}");
+        }
+        assert!(propose(&run, &ada, "SUPPLIERS.md", "- More\n").unwrap_err().contains("Bo keeps suppliers.md"));
+        assert!(propose(&run, &ada, "blank.md", " \n").is_err());
+        let gone = |args: Value| office.edit_reference_tool(&run.id, &ada, &args).unwrap_err().to_string();
+        assert!(gone(json!({ "name": "gone.md", "old": "a", "new": "b" })).contains("There is no shared reference gone.md."));
+        assert!(gone(json!({ "name": "gone.md", "text": "- More\n", "keeper": "ada" })).contains("gone.md is not in the shared references folder now"));
+        assert!(open(&run).is_empty());
+        let pages = office.employee_dir(&ada.id).join("workspace").join("proposals").join("company-page.md");
+        fs::write(&pages, "The page Ada proposed.\n").unwrap();
+        propose(&run, &ada, "company-page.md", "- More\n").unwrap();
+        assert_eq!(fs::read_to_string(&pages).unwrap(), "The page Ada proposed.\n");
+        let chat = queue(&office, &ada, RunKind::Chat, None, RunState::Running);
+        assert!(propose(&chat, &ada, "chat.md", "- More\n").unwrap_err().contains("is in this conversation, so change the reference directly."));
+        assert_eq!((office.company_page().unwrap().text, fs::read_to_string(&forums).unwrap()), (page, was));
     }
 
     /// The first time the office opens, it records each shared reference's keeper as its top line names it, when that
@@ -4031,23 +4585,20 @@ mod tests {
         fs::write(folder.join("cafe.md"), "---\nkeeper: bo\n---\n# Café\n").unwrap();
         let office = open_office(&dir).await;
         assert_eq!(keepers(&office), [Some("ada".into()), None, None], "seeded once, and Zoe hired later keeps nothing");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Bo's run deletes forums.md, then Ada tries to change it with `edit_reference`, which refuses: the reference is
-    /// not on disk, and nothing is said to be changed. In either end order Bo's delete is put back and flagged to you as
-    /// any direct write is, and the file ends as it was.
+    /// not on disk, and nothing is said to be changed. In either end order Bo's delete is put back, which Bo's
+    /// report says, and the file ends as it was.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_change_to_a_deleted_reference_is_refused_and_the_delete_is_put_back_and_flagged() {
+    async fn a_change_to_a_deleted_reference_is_refused_and_the_delete_is_put_back() {
         for ada_ends_first in [true, false] {
             let dir = temp_path("keeper-deleted");
             let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
             set_cap(&office, 2);
             let command = format!("rm '{}'", path.display());
-            let call = json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": "t0", "name": "Bash", "input": { "command": command } }] } });
-            fake_claude(&office, &dir, &holding(&dir, &[(&bo, format!("{command}\ncat <<'EOF'\n{call}\nEOF\n")), (&ada, String::new())]));
+            fake_claude(&office, &dir, &holding(&dir, &[(&bo, shell("t0", &command)), (&ada, String::new())]));
             let (ada_run, bo_run) = (queue(&office, &ada, RunKind::Manual, None, RunState::Queued), queue(&office, &bo, RunKind::Manual, None, RunState::Queued));
             let (started, _) = office.claim_runnable().unwrap();
             let pick = |id: &str| started.iter().find(|r| r.id == id).unwrap().clone();
@@ -4063,24 +4614,21 @@ mod tests {
                 let_go(&dir, e, going).await;
             }
             assert_eq!(fs::read_to_string(&path).unwrap(), was, "Ada ends first: {ada_ends_first}");
-            let flags = office.run(&bo_run.id).unwrap().needs_you;
-            assert_eq!(flags.len(), 1, "Ada ends first: {ada_ends_first}");
-            assert!(flags[0].starts_with("Bo tried to change the shared reference forums.md in a run nobody was watching, so it was put back."), "{flags:?}");
-            assert!(office.run(&ada_run.id).unwrap().needs_you.iter().all(|m| !m.contains("put back")));
-            drop(office);
-            let _ = fs::remove_dir_all(&dir);
+            let report = office.run(&bo_run.id).unwrap().summary.unwrap_or_default();
+            assert!(report.contains("OmegaStar put back the shared file forums.md, which Bo had deleted."), "{report}");
+            assert!(asks_nothing(&office, &ada_run.id) && asks_nothing(&office, &bo_run.id));
         }
     }
 
-    /// Bo's run writes forums.md directly, then Ada's run starts, writes it directly too and ends first. Ada keeps it,
-    /// but each run's line goes, and each run is shown only its own line.
+    /// Bo's run writes forums.md directly, then Ada's run starts, writes it directly too and ends first. Ada's
+    /// line stays, since Ada keeps the file, and Bo's goes and is put to Ada.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_keepers_direct_write_inside_another_runs_window_leaves_that_run_its_own_line() {
         let dir = temp_path("keeper-inside");
         let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
         set_cap(&office, 2);
-        let (bos_line, adas_line) = ("- Café threads can wait a week", "- Zoë answers café threads (Ada, 9 Dec 2026)");
+        let (bos_line, adas_line) = ("- Café threads can wait a week", format!("- Zoë answers café threads (Ada, {})", signing_day(&office)));
         let bos = format!("{was}{bos_line}\n");
         fake_claude(&office, &dir, &holding(&dir, &[(&bo, writing(&[(&path, &bos)])), (&ada, writing(&[(&path, &format!("{bos}{adas_line}\n"))]))]));
         let (bo_run, ada_run) = (queue(&office, &bo, RunKind::Manual, None, RunState::Queued), queue(&office, &ada, RunKind::Manual, None, RunState::Queued));
@@ -4089,18 +4637,16 @@ mod tests {
         let bo_going = start_holding(&office, &dir, pick(&bo_run.id)).await;
         let ada_going = start_holding(&office, &dir, pick(&ada_run.id)).await;
         let_go(&dir, &ada, ada_going).await;
-        assert_eq!(fs::read_to_string(&path).unwrap(), bos, "Bo's line waits for Bo's own guard");
-        assert_eq!(office.run(&ada_run.id).unwrap().needs_you, [put_back_flag("Ada", "forums.md", adas_line)]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{bos}{adas_line}\n"), "Bo's line waits for the end of Bo's run");
         let_go(&dir, &bo, bo_going).await;
-        assert_eq!(fs::read_to_string(&path).unwrap(), was);
-        assert_eq!(office.run(&bo_run.id).unwrap().needs_you, [put_back_flag("Bo", "forums.md", bos_line)]);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{was}{adas_line}\n"));
+        assert_eq!(told(&office, &ada), [wants("Bo", "forums.md", bos_line)]);
+        assert!(asks_nothing(&office, &ada_run.id) && asks_nothing(&office, &bo_run.id));
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_run_that_names_its_employee_keeper_of_a_reference_it_edits_has_it_put_back() {
+    async fn a_run_that_names_its_employee_keeper_of_a_reference_it_edits_has_it_put_to_you() {
         let dir = temp_path("keeper-self-named");
         let (office, [ada, bo, _], path, was) = keeper_office(&dir, false).await;
         let claimed = format!("---\nkeeper: ada\n---\n{was}- Café threads get a reply (Ada, 9 Dec 2026)\n");
@@ -4108,25 +4654,22 @@ mod tests {
         let run = run_writing(&office, &dir, &ada, &[(&path, &claimed), (&fresh, "---\nkeeper: ada\n---\n- Zoë's café rule (Ada, 9 Dec 2026)\n")]).await;
         assert_eq!(fs::read_to_string(&path).unwrap(), was, "put back");
         assert!(!fresh.exists(), "a new reference has no keeper, so it is taken away");
-        assert!(reference_revisions(&office, &ada, &run.id).is_empty() && reference_cards(&office).is_empty());
-        assert!(office.db().unread_news(&bo.id).unwrap().is_empty());
-        assert!(run.needs_you.iter().any(|m| m.starts_with("Ada tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added:")), "{:?}", run.needs_you);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+        assert!(reference_revisions(&office, &ada, &run.id).is_empty() && told(&office, &bo).is_empty());
+        assert_eq!(run.cards.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(), ["Add Ada's new shared file cafe.md?", "Use Ada's change to the shared file forums.md?"]);
+        assert!(office.db().reference_keeper("forums.md").unwrap().is_none(), "naming itself keeper comes to nothing");
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn anyone_but_the_keeper_has_their_change_to_a_reference_put_back_as_before() {
+    async fn anyone_but_the_keeper_has_their_change_to_a_reference_put_back_and_put_to_the_keeper() {
         let dir = temp_path("keeper-not-bo");
         let (office, [ada, bo, _], path, was) = keeper_office(&dir, true).await;
         let run = run_writing(&office, &dir, &bo, &[(&path, &format!("{was}- Café threads get a reply (Bo, 9 Dec 2026)\n"))]).await;
         assert_eq!(fs::read_to_string(&path).unwrap(), was, "put back");
         assert!(reference_revisions(&office, &bo, &run.id).is_empty() && reference_cards(&office).is_empty());
-        assert!(office.db().unread_news(&bo.id).unwrap().is_empty() && office.db().unread_news(&ada.id).unwrap().is_empty());
-        assert_eq!(run.needs_you, ["Bo tried to change the shared reference forums.md in a run nobody was watching, so it was put back. It added: \"- Café threads get a reply (Bo, 9 Dec 2026)\" If you want this, tell Bo in a conversation."]);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+        assert!(told(&office, &bo).is_empty() && asks_nothing(&office, &run.id));
+        assert_eq!(told(&office, &ada), [wants("Bo", "forums.md", "- Café threads get a reply (Bo, 9 Dec 2026)")]);
+        assert!(run.summary.unwrap_or_default().contains("Ada keeps the shared file forums.md, so Bo's change to it went to Ada."));
     }
 
     #[tokio::test]
@@ -4150,8 +4693,154 @@ mod tests {
         assert_eq!((saved.state, saved.restarts, saved.restarted, saved.delivered_at), (RunState::Queued, 1, true, None));
         let runs = office.runs(None, 100).unwrap();
         assert!(!runs.iter().any(|r| matches!(r.kind, RunKind::Answered { .. })), "it reports back when it really ends: {runs:?}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `run`, in progress with this transcript when OmegaStar last closed.
+    fn left_running(dir: &Path, ada: &Employee, mut run: Run, transcript: &[String]) -> Run {
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        db.save_employee(ada).unwrap();
+        db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
+        (run.state, run.started_at) = (RunState::Running, Some(now()));
+        let folder = dir.join("runs").join(&run.id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(TRANSCRIPT), transcript.join("\n")).unwrap();
+        db.insert_run(&run, &run.id).unwrap();
+        db.save_run(&run).unwrap();
+        run
+    }
+
+    #[tokio::test]
+    async fn a_run_that_reported_while_a_timer_of_its_own_ran_carries_on_after_a_restart() {
+        let dir = temp_dir("restart-timer");
+        let ada = fixtures::employee();
+        let timer = helpers_line(json!([{ "task_id": "b1", "task_type": "local_bash", "description": "Wait until 10:30 am" }]));
+        let transcript = [timer, result_line("Two of the three letters are out. A timer wakes me at 10:30 for the last one.")];
+        let run = left_running(&dir, &ada, Run::new(&ada.id, task("Send the letters"), "Send the letters, an hour apart.".into(), now()), &transcript);
+        let office = open_office(&dir).await;
+        let saved = office.run(&run.id).unwrap();
+        assert_eq!((saved.state, saved.restarted, saved.summary), (RunState::Queued, true, None), "the restart stopped the timer, so the last letter is still to send");
+    }
+
+    #[tokio::test]
+    async fn a_run_omegastar_stops_under_keeps_each_card_as_it_stood() {
+        let dir = temp_path("restart-cards");
+        let ada = fixtures::employee();
+        let mut office = claiming_office(&dir, &[&ada]).await;
+        let run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+        let claim = |office: &Office| {
+            lock(&office.0.usage).held_until = None;
+            *lock(&office.0.account) = Some((now(), None));
+            assert_eq!(office.claim_runnable().unwrap().0.len(), 1);
+            fs::create_dir_all(office.run_dir(&run.id)).unwrap();
+        };
+        let asked = |office: &Office| {
+            let r = office.run(&run.id).unwrap();
+            assert_eq!((r.state, r.restarted), (RunState::Queued, true));
+            (r.cards, r.needs_you)
+        };
+        claim(&office);
+        let ask = |args: Value| office.notify_tool(&run.id, &ada, &args).unwrap();
+        let list = |id: &str, text: &str| json!({ "message": "Merge these?", "key": "merges", "itemVerb": "Merge", "items": [{ "id": id, "text": text }] });
+        ask(json!({ "message": "Fix the tax bug?", "key": "tax", "choices": [{ "label": "Fix it", "recommended": true }] }));
+        ask(list("pr:1", "New prices."));
+        ask(list("pr:2", "Café photos."));
+        ask(json!({ "message": "Which venue?", "key": "venue", "question": true }));
+        office.close_ask_tool(&ada, "venue", "Booked already.").unwrap();
+        let live = {
+            let active = lock(&office.0.active);
+            (active[&run.id].cards.clone(), active[&run.id].needs_you.clone())
+        };
+        assert_eq!(live.0.iter().map(|c| (c.message.as_str(), c.is_open())).collect::<Vec<_>>(), [("Fix the tax bug?", true), ("Merge these?", true), ("Which venue?", false)]);
+        assert!(matches!(&live.0[1].ask, CardAsk::Items { items, .. } if items.len() == 2), "both items: {:?}", live.0[1].ask);
+
+        office.shutdown();
+        office = open_office(&dir).await;
+        assert_eq!(asked(&office), live, "what it asked before OmegaStar stopped");
+
+        // A card settled while the run waits its turn stays settled when OmegaStar stops under its next attempt.
+        office.close_ask_tool(&ada, "tax", "Fixed by hand.").unwrap();
+        let settled = asked(&office);
+        assert!(!settled.0[0].is_open());
+        claim(&office);
+        office.shutdown();
+        office = open_office(&dir).await;
+        assert_eq!(asked(&office), settled);
+
+        // What the next attempt asks joins what the earlier ones did.
+        claim(&office);
+        office.notify_tool(&run.id, &ada, &json!({ "message": "Which colour?", "key": "colour", "question": true })).unwrap();
+        office.shutdown();
+        let (cards, needs_you) = asked(&open_office(&dir).await);
+        assert_eq!(cards[..settled.0.len()], settled.0);
+        assert_eq!(needs_you, [settled.1, vec!["Which colour?".into()]].concat());
+    }
+
+    #[tokio::test]
+    async fn a_run_settled_as_omegastar_opens_keeps_its_cards() {
+        let helper = helpers_line(json!([{ "task_id": "b1", "task_type": "local_agent", "description": "Read the quotes" }]));
+        // Its transcript, whether OmegaStar has now crashed under it too often to start it again, and how it ends.
+        for (name, transcript, given_up, state, loose_ends) in [
+            ("ended", vec![result_line("Asked.")], false, RunState::Succeeded, false),
+            ("cut-off", vec![helper, result_line("Asked.")], true, RunState::Succeeded, true),
+            ("lost", vec![], true, RunState::Lost, false),
+        ] {
+            let dir = temp_path(name);
+            let ada = fixtures::employee();
+            let office = claiming_office(&dir, &[&ada]).await;
+            let mut run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+            run.crashes = if given_up { crate::office::CRASH_RETRIES } else { 0 };
+            office.db().save_run(&run).unwrap();
+            assert_eq!(office.claim_runnable().unwrap().0.len(), 1);
+            fs::create_dir_all(office.run_dir(&run.id)).unwrap();
+            office.notify_tool(&run.id, &ada, &json!({ "message": "Which venue?", "key": "venue", "question": true })).unwrap();
+            fs::write(office.transcript_path(&run.id), transcript.join("\n")).unwrap();
+            office.shutdown();
+            if given_up {
+                fs::write(dir.join(crate::office::RUNNING_MARKER), "{}").unwrap();
+            }
+            let ran = open_office(&dir).await.run(&run.id).unwrap();
+            assert_eq!(ran.state, state, "{name}");
+            assert!(ran.cards[0].is_open(), "{name}");
+            let asked: Vec<_> = ran.cards.iter().map(|c| c.message.clone()).collect();
+            assert_eq!((asked[0].as_str(), asked.len()), ("Which venue?", 1 + usize::from(loose_ends)), "{name}");
+            assert_eq!(ran.needs_you, asked, "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_card_raised_again_by_the_next_attempt_takes_the_place_of_its_first_words() {
+        let dir = temp_path("raised-again");
+        let ada = fixtures::employee();
+        let office = claiming_office(&dir, &[&ada]).await;
+        let mut run = queue(&office, &ada, RunKind::Manual, None, RunState::Queued);
+        let args = |message: &str| json!({ "message": message, "key": "totals", "choices": [{ "label": "Recheck", "recommended": true }] });
+        run.cards = vec![cards::card(&args("Check the totals?")).unwrap()];
+        run.needs_you = vec!["Check the totals?".into()];
+        office.db().save_run(&run).unwrap();
+        fake_claude(&office, &dir, "");
+        let (started, _) = office.claim_runnable().unwrap();
+        office.notify_tool(&run.id, &ada, &args("Recheck the totals?")).unwrap();
+        office.clone().execute(started[0].clone()).await;
+        let ran = office.run(&run.id).unwrap();
+        assert_eq!(ran.state, RunState::Succeeded);
+        assert_eq!(ran.cards.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(), ["Recheck the totals?"]);
+        assert_eq!(ran.needs_you, ["Recheck the totals?"], "its first words are not left as a flag");
+    }
+
+    #[tokio::test]
+    async fn quitting_omegastar_often_never_loses_a_run() {
+        let dir = temp_dir("restart-often");
+        let ada = fixtures::employee();
+        let mut run = left_running(&dir, &ada, Run::new(&ada.id, task("Count the stock"), "Count the stock.".into(), now()), &[]);
+        for restarts in 1..=5 {
+            let office = open_office(&dir).await;
+            let saved = office.run(&run.id).unwrap();
+            assert_eq!((saved.state, saved.restarts), (RunState::Queued, restarts));
+            office.shutdown();
+            drop(office);
+            run = left_running(&dir, &ada, saved, &[]);
+        }
     }
 
     #[test]
@@ -4160,15 +4849,11 @@ mod tests {
         let db = Store::open(&dir.join("office.db")).unwrap();
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
-        let items = || CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft one".into(), about: None, recommended: true, file: None, when: None }] };
+        let items = || CardAsk::Items { verb: "Post".into(), items: vec![CardItem { id: "d1".into(), text: "Draft one".into(), about: None, recommended: true, file: None, when: None, edited: false }] };
         let card = |r: &mut Run, ask: CardAsk| r.cards = vec![Card::new("Post these?", None, Some("ask:drafts".into()), ask)];
         let scheduled = |schedule: &str, ago: i64, ask: CardAsk, replied: bool| {
-            let at = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: schedule.into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false, office: false };
-            let mut r = Run::new(&e.id, kind, "go".into(), at);
-            r.state = RunState::Succeeded;
-            r.ended_at = Some(at);
-            r.replied_at = replied.then_some(at);
+            let mut r = routine_run(&e, schedule, ago, RunState::Succeeded);
+            r.replied_at = replied.then_some(r.created_at);
             card(&mut r, ask);
             assert!(db.insert_run(&r, &r.id).unwrap());
             r
@@ -4188,6 +4873,20 @@ mod tests {
         assert!(saved(&replied).archived_at.is_none(), "you replied to it, so it stays");
         assert_eq!(how(&chore), None, "a chore is never replaced");
         assert_eq!(how(&newer), None);
+
+        // Words you save on the older list while the newer run works go with the items it asks again.
+        let mut yours = scheduled("s2", 60, items(), false);
+        yours.cards[0].key = Some("ask:yours".into());
+        if let CardAsk::Items { items, .. } = &mut yours.cards[0].ask {
+            (items[0].text, items[0].edited) = ("Draft one, by you".into(), true);
+        }
+        db.save_run(&yours).unwrap();
+        let mut raised = Run { state: RunState::Running, cards: vec![Card { ask: items(), ..yours.cards[0].clone() }], ..scheduled("s2", 5, items(), false) };
+        bring_edits(&db, &mut raised);
+        assert_eq!(raised.cards[0].ask, yours.cards[0].ask);
+        let mut others = Run { employee_id: "someone else".into(), cards: vec![Card { ask: items(), ..yours.cards[0].clone() }], ..raised };
+        bring_edits(&db, &mut others);
+        assert_eq!(others.cards[0].ask, items(), "another employee's list keeps its own");
 
         // A due check's runs share no routine.
         let keyed = |r: Run, key: &str| {
@@ -4220,8 +4919,6 @@ mod tests {
         assert_eq!(how(&asked).map(|h| h.0), Some(AnswerHow::Replaced));
         assert!(saved(&asked).archived_at.is_some());
         assert_eq!(how(&other), None, "another key is another question");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4231,11 +4928,7 @@ mod tests {
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
         let scheduled = |ago: i64, question: bool| {
-            let at = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Invoices".into(), quiet: true, model: None, effort: None, review: false, office: false };
-            let mut r = Run::new(&e.id, kind, "go".into(), at);
-            r.state = RunState::Succeeded;
-            r.ended_at = Some(at);
+            let mut r = routine_run(&e, "s1", ago, RunState::Succeeded);
             if question {
                 r.cards = vec![Card::new("Pay the supplier?", None, Some("ask:supplier".into()), CardAsk::Choices { choices: vec!["Pay it".into()], recommended: 0, details: vec![] })];
             }
@@ -4252,8 +4945,6 @@ mod tests {
         assert_eq!(saved.cards[0].answer.as_ref().map(|a| a.how), Some(AnswerHow::Replaced), "its question is asked again");
         assert!(saved.cards[1].is_open(), "its loose ends are not");
         assert!(saved.archived_at.is_none(), "so it stays where you will see it");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4263,11 +4954,7 @@ mod tests {
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
         let scheduled = |ago: i64, chore: bool| {
-            let at = now() - chrono::Duration::minutes(ago);
-            let kind = RunKind::Scheduled { schedule_id: "s1".into(), slot: at, label: "Drafts".into(), quiet: true, model: None, effort: None, review: false, office: false };
-            let mut r = Run::new(&e.id, kind, "go".into(), at);
-            r.state = RunState::Succeeded;
-            r.ended_at = Some(at);
+            let mut r = routine_run(&e, "s1", ago, RunState::Succeeded);
             r.cards = vec![Card::new("Post these?", None, Some("ask:drafts".into()), CardAsk::Choices { choices: vec!["Post".into()], recommended: 0, details: vec![] })];
             if chore {
                 r.cards.push(Card::new("Reconnect Chrome", None, None, CardAsk::Chore { subject: "chrome".into(), url: None }));
@@ -4281,8 +4968,6 @@ mod tests {
         let saved = db.run(&older.id).unwrap().unwrap().run;
         assert_eq!(saved.cards[0].answer.as_ref().map(|a| a.how), Some(AnswerHow::Replaced));
         assert!(saved.has_open_card() && saved.archived_at.is_none(), "its chore still waits on you, so it stays in the Inbox");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4317,13 +5002,11 @@ mod tests {
         assert_eq!(saved.cards[0].answer.as_ref().map(|a| a.how), Some(AnswerHow::Replaced));
         assert!(db.run(&turn.id).unwrap().unwrap().run.has_open_card(), "another question, so the newer run leaves it open");
         assert!(saved.archived_at.is_none(), "a later turn of its conversation still asks you, so it stays in the Inbox");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_newer_card_replaces_ones_put_off_and_files_only_what_needs_nothing() {
-        let (dir, db) = opening_store();
+        let (_dir, db) = opening_store();
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
         let choices = || CardAsk::Choices { choices: vec!["Post".into()], recommended: 0, details: vec![] };
@@ -4370,13 +5053,11 @@ mod tests {
         assert!(saved(&later).archived_at.is_some() && saved(&parked).archived_at.is_some());
         assert!(saved(&waiting).archived_at.is_none(), "still to run, so not in the Archive");
         assert!(saved(&news).archived_at.is_none() && saved(&news).has_news(), "news you have not seen keeps its row");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn answers_that_come_back_into_a_conversation_keep_each_others_cards() {
-        let (dir, db) = opening_store();
+        let (_dir, db) = opening_store();
         let e = fixtures::employee();
         db.save_employee(&e).unwrap();
         let talk = finished(&db, &e, task("Plan the launch"), 60, "s1", "Asking Bo and Cy.");
@@ -4401,8 +5082,6 @@ mod tests {
         assert!(!open(&posts) && open(&venue));
         assert!(db.run(&posts.id).unwrap().unwrap().run.archived_at.is_none(), "a turn of the conversation stays in it");
         assert!(db.run(&talk.id).unwrap().unwrap().run.archived_at.is_none());
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4486,13 +5165,7 @@ mod tests {
         run.employee_id = e.id.clone();
         run.started_at = Some(run.created_at);
         run.ended_at = Some(now());
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            assert!(db.insert_run(run, &run.id).unwrap());
-        }
-        open_office(dir).await
+        held(dir, e, &[run]).await
     }
 
     /// How many runs `e` has, of every kind.
@@ -4516,8 +5189,6 @@ mod tests {
         }
         assert!(office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).is_err(), "a second tap is turned away");
         assert_eq!(runs_of(&office, &ada), 2, "the run and its one follow-up");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -4533,8 +5204,6 @@ mod tests {
         assert_eq!(office.run(&run.id).unwrap().cards[0].back_at, Some(later));
         let resumed = office.answer_card(&run.id, 0, CardReply::Choice { index: 0 }).unwrap();
         assert!(resumed.len() == 1 && resumed[0].prompt.contains("Finish only their work"), "a card put off still takes Resume");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -4548,8 +5217,6 @@ mod tests {
         assert_eq!(stored.cards[0].answer.as_ref().map(|a| (a.how, a.text.as_str())), Some((AnswerHow::Rejected, "")));
         assert!(!stored.has_open_card(), "the card is closed");
         assert_eq!(runs_of(&office, &ada), 1);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -4564,15 +5231,12 @@ mod tests {
         assert_eq!(stored.cards[0].answer.as_ref().map(|a| a.how), Some(AnswerHow::Withdrawn));
         assert!(!stored.has_open_card(), "the card is closed");
         assert_eq!(runs_of(&office, &ada), 1, "no resume run");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Runs `kind` for Ada to its end on a Claude Code that reports "Done." and prints `stderr`: the run as it was
     /// saved, and the desktop notifications it sent.
     #[cfg(unix)]
     async fn run_to_its_end(name: &str, kind: RunKind, stderr: &str) -> (Run, Vec<String>) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = temp_path(name);
         let ada = fixtures::employee();
         fs::create_dir_all(&dir).unwrap();
@@ -4581,54 +5245,36 @@ mod tests {
         let office = Office::open(dir.clone(), told.clone(), Build::new("0.0.0".into())).await.unwrap();
         *lock(&office.0.account) = Some((now(), None));
         own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
-        let result = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": "Done." });
-        let claude = dir.join("claude");
         fs::write(dir.join("stderr.txt"), stderr).unwrap();
-        fs::write(&claude, format!("#!/bin/sh\ncat <<'EOF'\n{result}\nEOF\ncat \"$(dirname \"$0\")/stderr.txt\" >&2\n")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
+        claude_script(&office, &dir, &format!("cat <<'EOF'\n{}\nEOF\ncat \"$(dirname \"$0\")/stderr.txt\" >&2\n", result_line("Done.")));
         let run = queue(&office, &ada, kind, None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         assert_eq!(started.len(), 1);
         office.clone().execute(started[0].clone()).await;
         let run = office.run(&run.id).unwrap();
         let told = lock(&told.0).clone();
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
         (run, told)
     }
 
     /// Starts a conversation with Ada on a Claude Code that runs `script` (sh, with `$d` its folder), without waiting
     /// for its end.
     #[cfg(unix)]
-    async fn talking_to(name: &str, script: &str) -> (Office, Run, PathBuf, tokio::task::JoinHandle<()>) {
-        use std::os::unix::fs::PermissionsExt;
+    async fn talking_to(name: &str, script: &str) -> (TempFolder, Office, Run, tokio::task::JoinHandle<()>) {
         let dir = temp_path(name);
         let ada = fixtures::employee();
-        fs::create_dir_all(&dir).unwrap();
-        Store::open(&dir.join("office.db")).unwrap().save_employee(&ada).unwrap();
-        let office = Office::open(dir.clone(), Arc::new(fixtures::Told::default()), Build::new("0.0.0".into())).await.unwrap();
-        *lock(&office.0.account) = Some((now(), None));
-        own_skills::scaffold_role_skill(&office.skills_dir(&ada.id), &ada, &[]).unwrap();
-        let claude = dir.join("claude");
-        fs::write(&claude, format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n{script}")).unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-        let settings = AppSettings { claude_path: Some(claude.display().to_string()), ..office.settings().unwrap() };
-        office.db().set_settings(&settings).unwrap();
+        let office = claiming_office(&dir, &[&ada]).await;
+        claude_script(&office, &dir, &format!("d=\"$(dirname \"$0\")\"\n{script}"));
         let run = queue(&office, &ada, task("Run the tests"), None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         assert_eq!(started.len(), 1);
         let ending = tokio::spawn(office.clone().execute(started[0].clone()));
-        (office, run, dir, ending)
+        (dir, office, run, ending)
     }
 
-    #[cfg(unix)]
     fn helpers_line(tasks: Value) -> String {
         json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks }).to_string()
     }
 
-    #[cfg(unix)]
     fn result_line(text: &str) -> String {
         json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "duration_ms": 900, "result": text }).to_string()
     }
@@ -4643,7 +5289,7 @@ mod tests {
             helpers_line(json!([])),
             result_line("The tests pass."),
         );
-        let (office, run, dir, ending) = talking_to("helpers-reply", &script).await;
+        let (dir, office, run, ending) = talking_to("helpers-reply", &script).await;
         let transcript = office.run_dir(&run.id).join(TRANSCRIPT);
         while !fs::read_to_string(&transcript).unwrap_or_default().contains("Started the tests.") {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -4656,8 +5302,6 @@ mod tests {
         assert!(fs::read_to_string(dir.join("heard.txt")).unwrap().contains("Run the linter too."));
         let ran = office.run(&run.id).unwrap();
         assert_eq!((ran.state, ran.loose_ends), (RunState::Succeeded, None));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -4693,7 +5337,7 @@ mod tests {
             before.join("\n"),
             after.join("\n"),
         );
-        let (office, run, dir, ending) = talking_to("helpers-unfinished", &script).await;
+        let (dir, office, run, ending) = talking_to("helpers-unfinished", &script).await;
         tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends once its work is finished").unwrap();
         let heard = fs::read_to_string(dir.join("heard.txt")).unwrap();
         assert!(heard.contains(r#"\"Score the panel\" answered before the helpers it started had finished"#), "{heard}");
@@ -4702,8 +5346,6 @@ mod tests {
         assert_eq!(ran.summary.as_deref(), Some("The panel scored the draft 7 of 10.\nBoth judges flagged the opening line."), "the report it finished with");
         let transcript = fs::read_to_string(office.run_dir(&run.id).join(TRANSCRIPT)).unwrap();
         assert!(!transcript.contains("answered before the helpers"), "OmegaStar's note is not a message of yours");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -4717,7 +5359,7 @@ mod tests {
             "read -r prompt\ncat <<'EOF'\n{tasks}\n{}\nEOF\nwhile read -r line; do printf '%s\\n' \"$line\" >> \"$d/stops.txt\"; done\n",
             result_line("Started the tests."),
         );
-        let (office, run, dir, ending) = talking_to("helpers-wait", &script).await;
+        let (dir, office, run, ending) = talking_to("helpers-wait", &script).await;
         tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends after the wait").unwrap();
         let stops: Vec<Value> = fs::read_to_string(dir.join("stops.txt")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         let stopped: Vec<&str> = stops.iter().filter(|s| s["request"]["subtype"] == "stop_task").filter_map(|s| s["request"]["task_id"].as_str()).collect();
@@ -4725,8 +5367,6 @@ mod tests {
         let ran = office.run(&run.id).unwrap();
         assert_eq!((ran.state, ran.loose_ends), (RunState::Succeeded, Some(vec!["npm test".to_string()])), "the helper a helper started is not named");
         assert!(ran.summary.as_deref().unwrap_or_default().contains("\"npm test\""), "{:?}", ran.summary);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -4744,13 +5384,11 @@ mod tests {
             result_line("The tests pass."),
             helpers_line(json!([])),
         );
-        let (office, run, dir, ending) = talking_to("helpers-own-turn", &script).await;
+        let (dir, office, run, ending) = talking_to("helpers-own-turn", &script).await;
         tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends once its helpers are done").unwrap();
         let stdin = fs::read_to_string(dir.join("stdin.txt")).unwrap_or_default();
         assert!(!stdin.contains("stop_task"), "a helper was stopped while its turn ran: {stdin}");
         assert_eq!(office.run(&run.id).unwrap().loose_ends, None);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

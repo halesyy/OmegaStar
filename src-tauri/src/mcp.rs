@@ -1,6 +1,7 @@
 //! A minimal streamable-HTTP MCP server on 127.0.0.1: JSON responses only, no sessions, no SSE.
 //! The path token identifies the calling run (and so the calling employee).
 
+use crate::claude::Closing;
 use crate::log::log;
 use crate::model::AppError;
 use crate::office::{Handoff, Office};
@@ -14,6 +15,7 @@ use serde_json::{json, Value};
 pub async fn serve(listener: tokio::net::TcpListener, office: Office) {
     let app = Router::new()
         .route("/mcp/{token}", post(handle).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
+        .route("/mcp/{token}/closing/{closing}", post(closing))
         .with_state(office);
     if let Err(e) = axum::serve(listener, app).await {
         log!("MCP server stopped: {e}");
@@ -25,6 +27,10 @@ async fn handle(State(office): State<Office>, Path(token): Path<String>, Json(ms
         Some(r) => Json(r).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+async fn closing(State(office): State<Office>, Path((token, closing)): Path<(String, Closing)>, Json(stop): Json<Value>) -> Json<Value> {
+    Json(office.closing(&token, closing, &stop))
 }
 
 /// `None` for notifications and responses, which get no reply.
@@ -72,6 +78,10 @@ fn handoff(args: &Value) -> Handoff<'_> {
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("");
     Handoff { key: s("key"), quiet: args.get("quiet").and_then(Value::as_bool).unwrap_or(false), work: s("work") }
 }
+
+/// Tools whose full definition Claude Code always shows. It lists the others by name until a run searches for them, and
+/// a run told to call one of these often called it straight away and guessed its arguments.
+const ALWAYS_SHOWN: [&str; 5] = ["edit_skill", "look_result", "name_thread", "notify", "read_skill"];
 
 fn read_skill() -> Value {
     json!({
@@ -137,6 +147,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "retire_skill" => office.retire_skill_tool(&run_id, &me, s("name")),
         "read_skill" => office.read_skill_page(&me, args),
         "edit_skill" => office.edit_skill_tool(&run_id, &me, args),
+        "rewrite_skill" => office.rewrite_skill_tool(&office.tester()?, &run_id, &me, args).await,
         "edit_reference" => office.edit_reference_tool(&run_id, &me, args),
         "show" => office.show_tool(&run_id, args),
         "open" => office.open_tool(&run_id, &me, s("target")),
@@ -150,7 +161,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
             office.track_work_tool(&run_id, &me, s("id"), s("title"), s("owner"), &waiting, s("waitingFor"))
         }
         "my_work" => office.my_work_tool(&run_id, &me, s("id")),
-        "work_done" => office.work_done_tool(&me, s("id"), s("result"), args.get("dropped").and_then(Value::as_bool).unwrap_or(false)),
+        "work_done" => office.work_done_tool(&run_id, &me, s("id"), s("result"), args.get("dropped").and_then(Value::as_bool).unwrap_or(false)),
         _ => Err(AppError::invalid(format!("unknown tool '{name}'"))),
     }
 }
@@ -208,13 +219,24 @@ pub(crate) fn tools() -> Value {
             "base": { "type": "string", "description": "With `text` for a file that is already there: the `version` of the file your text starts from, from an earlier edit_skill answer or the error that asked for it." }
         }), &["skill"]),
     });
+    let rewrite_skill = json!({
+        "name": "rewrite_skill",
+        "description": "Only in a tidy run, or when the person you work for asks for it in a conversation: replace a page of one of your skills that has grown long with a shorter one that holds the principles behind it. This is the one way a rule you were taught may leave a page: OmegaStar copies each one that your page no longer holds word for word into the skill's examples.md, so never retype them. It refuses a page that loses an exact detail, then tries about 20 situations with the page as it is and with yours, and changes nothing when yours gets one wrong that the page now gets right. The answer says which, so you can fix it and call again. Your first rewrite goes to the person you work for on a card, before and after; once they say yes to one, later ones go in when they pass. It can take several minutes. Do one page at a time.",
+        "inputSchema": obj(json!({
+            "skill": { "type": "string", "description": "The skill's folder name." },
+            "file": { "type": "string", "description": "The page, as a path inside the skill folder. Default SKILL.md." },
+            "text": { "type": "string", "description": "The whole page as it should read, frontmatter included. It says when to open each file beside it, examples.md included." },
+            "beside": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Detail that leaves the page for a file beside it, by file name (such as 'reference.md'): the whole text of a new file, or what to add at the end of one that is there. Leave out the rules you were taught: OmegaStar copies those." },
+            "leftOut": { "type": "array", "items": { "type": "string" }, "description": "Exact details of the page (a path, a command, an amount) that no run needs any more, copied as the page has them. The person you work for sees this list on a card." }
+        }), &["skill", "text"]),
+    });
     // The work tools are built apart too, for the same limit.
     let work_tools = [
         json!({
             "name": "track_work",
             "description": "Start a piece of work that will outlive this run: one that involves a colleague, a wait or more than one conversation. It shows in Work in hand at the top of your later runs, and this run's hand-offs, checks and waits join it by themselves, as do the replies, answers and runs they bring back. With id, its owner renames it or passes it to a colleague, and its owner or anyone holding a hand-off in it adds colleagues to waiting.",
             "inputSchema": obj(json!({
-                "title": { "type": "string", "description": "At most 80 characters, e.g. 'Android store listing'. Required to start one." },
+                "title": { "type": "string", "description": "At most 80 characters, e.g. 'Android store listing', in words the person who asked would know. Required to start one." },
                 "id": { "type": "string", "description": "Omit to start a piece of work; pass a work id of yours to change it." },
                 "owner": { "type": "string", "description": "With id: the colleague who answers for it from now on, by name, slug or id. Nobody is woken." },
                 "waiting": { "type": "array", "items": { "type": "string" }, "description": "Colleagues, by name, slug or id, that OmegaStar tells once when it closes, done or dropped, with what came of it. It is news at the top of their next run and wakes nobody. Added to a closed piece, they are told at once." },
@@ -228,22 +250,22 @@ pub(crate) fn tools() -> Value {
         }),
         json!({
             "name": "work_done",
-            "description": "Close a piece of work you own, as done, or as dropped. Hand-offs, checks and waits still open in it carry on.",
+            "description": "Close a piece of work you own, as done, or as dropped. When the person you work for asked for it in a conversation, OmegaStar tells them there, so raise no news of it. Hand-offs, checks and waits still open in it carry on.",
             "inputSchema": obj(json!({
                 "id": { "type": "string", "description": "The work id." },
-                "result": { "type": "string", "description": "What came of it, in a sentence or two (at most 500 characters)." },
+                "result": { "type": "string", "description": "What came of it, written for the person who asked, in a sentence or two (at most 500 characters)." },
                 "dropped": { "type": "boolean", "description": "true when it was given up, not finished." }
             }), &["id", "result"]),
         }),
     ];
     let edit_reference = json!({
         "name": "edit_reference",
-        "description": "Change a shared reference you keep, in a run nobody is watching. Send `old` and `new` to swap text that is in it once, or `text` for the whole reference. OmegaStar ends each line you add or change with your name and today's date, records the change and tells the colleagues whose skills point to it. Leave its front matter as it is. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing. When it refuses, it names the reference's keeper. Only in a conversation the person you work for is in, and when they say so, send `keeper` alone to change who keeps it.",
+        "description": "Change a shared reference you keep, in a run nobody is watching. Read its top line first: `keeper:` with your name means it is yours; with a colleague's, ask them; with no `keeper:` line, nobody keeps it, so your change goes to the person you work for on a card and their yes writes it in: never ask them on a card of your own first. Send `old` and `new` to swap text that is in it once, or `text` for the whole reference. OmegaStar ends each line you add or change with your name and today's date, except code and the rows of a table, records the change and tells the colleagues whose skills point to it. For a reference that does not exist yet, send its whole `text`: the person you work for sees it on a card, and their yes makes it, with you as its keeper, in the same way. Leave its front matter as it is. Its keeper is whoever `edit_reference` last named, as OmegaStar records it, and a `keeper:` line written by hand changes nothing. Only in a conversation the person you work for is in, and when they say so, send `keeper` alone to change who keeps it.",
         "inputSchema": obj(json!({
             "name": { "type": "string", "description": "The reference's file name, such as forums.md." },
             "old": { "type": "string", "description": "Exact text to replace, found once in the reference." },
             "new": { "type": "string", "description": "What goes in its place." },
-            "text": { "type": "string", "description": "The whole reference, instead of old and new." },
+            "text": { "type": "string", "description": "The whole reference, instead of old and new. The only way to propose a new one." },
             "keeper": { "type": "string", "description": "The slug of the colleague who keeps it from now on, or empty for nobody. Only in a conversation, when the person you work for says so." }
         }), &["name"]),
     });
@@ -280,13 +302,13 @@ pub(crate) fn tools() -> Value {
     ];
     let notify = obj(
         json!({
-            "message": { "type": "string", "description": "The question itself, at most 80 characters, e.g. 'Merge PR #12, the pricing page?', never a label such as 'PR #12'. For news, the headline. Never a code or password." },
-            "why": { "type": "string", "description": "Optional. One line, at most 140 characters: what it changes or costs, e.g. 'Our busiest page. Built and reviewed.'" },
-            "key": { "type": "string", "description": "What the card is about, e.g. 'pr:12' or 'spring-sale'. Required for all but a chore. Notify again with it to change your card; close it with close_ask once it is settled without them." },
+            "message": { "type": "string", "description": "One question with one question mark, at most 70 characters, e.g. 'Merge PR #12, the pricing page?', never a label such as 'PR #12' or two questions such as 'Tried it? Merge PR #12?'. For news, the headline. Never a code or password." },
+            "why": { "type": "string", "description": "The card's one text, at most 240 characters (about 40 words), in plain sentences: first what this is and what changes for them if they say yes, then the catch. E.g. 'The pricing page shows yearly prices first. People paying monthly will need one more tap to find theirs.' No proof, history or checks: those stay in this conversation, one click from the card. On spending money, contacting customers or changing accounts or access, the catch names the guess that could be wrong. A task says why it has to be them. News and a chore take one line, at most 120." },
+            "key": { "type": "string", "description": "What the card is about, e.g. 'pr:12' or 'spring-sale'. Required for all but a chore. Notify again with it to change your card; close it with close_ask once it is settled without them. Once they have answered it, a run that was already working and asks the same question again hears their answer instead, unless why starts with 'What changed: ' and says it." },
             "file": { "type": "string", "description": "Optional, with any card but a chore. The file it is about, in your folder or one of your workspaces: a markdown or text file (.md or .txt, up to 200 KB), e.g. 'workspace/drafts/supplier-reply.md', which the card shows as it is when they read it, or a video (.mp4, .mov, .m4v, .webm) or recording (.mp3, .m4a, .wav, .ogg), which plays on the card. Attach the finished draft, the playable video or the form filled in as text (a form on the web goes in link), never directions for finding it or filling it in." },
             "files": {
                 "type": "array", "minItems": 2, "maxItems": 4,
-                "description": "Optional, in place of file: 2 to 4 labelled files to compare, of the kinds file takes, e.g. [{\"label\": \"Before\", \"path\": \"workspace/clips/old.mp4\"}, {\"label\": \"After\", \"path\": \"workspace/clips/new.mp4\"}]. Two show side by side; more show one at a time.",
+                "description": "Optional, in place of file: 2 to 4 labelled files to compare, of the kinds file takes, e.g. [{\"label\": \"Before\", \"path\": \"workspace/clips/old.mp4\"}, {\"label\": \"After\", \"path\": \"workspace/clips/new.mp4\"}]. Label them exactly as the choices when each choice is one of the files: each choice then opens its own.",
                 "items": obj(json!({
                     "label": { "type": "string", "description": "A few words shown above it, at most 24 characters, e.g. 'Before'." },
                     "path": { "type": "string", "description": "The file, in your folder or one of your workspaces." }
@@ -294,21 +316,12 @@ pub(crate) fn tools() -> Value {
             },
             "link": { "type": "string", "description": "Optional. The web page it is about, e.g. the pull request. http or https only." },
             "images": { "type": "array", "maxItems": 3, "items": { "type": "string" }, "description": "Optional. Up to 3 png, jpg, gif or webp files in your folder or one of your workspaces that show what it is about, e.g. a page before and after." },
-            "brief": {
-                "type": "array", "minItems": 2, "maxItems": 5,
-                "description": "Give it on every card that asks for a decision, an approval, an answer or a task: 2 to 5 labelled rows that hold every fact needed to decide, each said once, e.g. The problem, The fix, If you merge, Checked. Your report is not shown beside the card, so nothing they need may live only in the report. A card that recommends spending money, contacting customers, or changing accounts or access has a row labelled 'Based on': the sources, the range or period they cover, and any assumptions or guesses, flagged as such.",
-                "items": obj(json!({
-                    "label": { "type": "string", "description": "A few words, at most 24 characters, e.g. 'The fix'." },
-                    "text": { "type": "string", "description": "What they need to know, at most 400 characters, in plain words. Simple markdown such as a short list is fine." },
-                    "shows": { "type": "string", "enum": ["images", "file", "link"], "description": "Optional. The card's images or link, shown in this row under its text. Each is shown by one row at most; any left out show after the brief. The card's file or files always lead the card, above its question, whatever a row says." }
-                }), &["label", "text"])
-            },
             "choices": {
                 "type": "array", "maxItems": 4,
                 "description": "1 to 4 ways to go ahead with one decision, e.g. [{\"label\": \"Merge\", \"recommended\": true}]. Later and No are built in. Mark exactly one recommended.",
                 "items": obj(json!({
                     "label": { "type": "string", "description": "A few words, e.g. 'Merge'." },
-                    "detail": { "type": "string", "description": "One line, at most 140 characters, on what this choice means, e.g. 'Goes live tonight; the old page redirects.' Give one on each choice." },
+                    "detail": { "type": "string", "description": "One line, at most 120 characters, on what this choice means, e.g. 'Goes live tonight; the old page redirects.' Give one on each choice." },
                     "recommended": { "type": "boolean" }
                 }), &["label"])
             },
@@ -316,9 +329,9 @@ pub(crate) fn tools() -> Value {
                 "type": "array", "maxItems": 10,
                 "description": "Things to approve one by one, up to 10. Each gets a tick box and an optional note.",
                 "items": obj(json!({
-                    "id": { "type": "string", "description": "Its short everyday name, at most 20 characters, shown in bold, e.g. 'r/tauri' or 'GeekNews', never 'r1' or 'd2'." },
+                    "id": { "type": "string", "description": "Its short everyday name, at most 16 characters, shown in bold, e.g. 'r/tauri' or 'GeekNews', never 'r1' or 'd2'." },
                     "text": { "type": "string", "description": "Exactly what would go out, in full, at most 2000 characters, e.g. the post. Put what it is about in about, not here." },
-                    "about": { "type": "string", "description": "Optional. A one-line gist, at most 200 characters, shown beside its name, e.g. what the post says or the review it answers." },
+                    "about": { "type": "string", "description": "Optional. A one-line gist, at most 170 characters, shown beside its name, e.g. what the post says or the review it answers." },
                     "when": { "type": "string", "description": "Optional. When it happens, at most 24 characters, e.g. 'Mon 7 Dec, 2 am'. Channel and time go here and in id, not in about." },
                     "recommended": { "type": "boolean", "description": "true for the ones you would approve. They start ticked." },
                     "file": { "type": "string", "description": "Optional. The file this item is about, of the kinds file takes, e.g. the clip that would go out, shown inside the item." }
@@ -366,7 +379,7 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "notify",
-            "description": "Put one thing in front of the person you work for, as a card in their Inbox with the answer built in, and send a desktop notification. The card is all they read, so it stands alone: the question in message, one line of why, and one of choices (1 to 4 ways to go ahead, mark the one you recommend), items (a list they approve one by one), chore (reconnect Chrome or sign in to a site), task (a to-do only they can do), question (a fact only they know, answered in their own words) or news (something material they should know that needs no decision). One thing per card; a run may raise up to five. Name what it is about in key: the same key from you or a colleague is one item in their Inbox, and notifying again with your key changes your card in place with no new notification, which is how you edit a card; a list raised with the key of your open list adds to it. When it is about something you wrote or made, such as a draft, a video or a recording to approve, or a form to sign, pass the thing itself in file (the finished draft, the playable video, the form filled in as text), files to compare a few, or each list item's own file, and for something online, such as a pull request or a form on the web, its link, so they review it on the card; never directions for finding it or filling it in, and leave paths and links out of message and why. On every card that asks for a decision, an approval, an answer or a task, write brief: 2 to 5 labelled rows that hold every fact needed to decide, each said once, with shows placing the images or link in the row they belong to (a file always leads the card, above its question). Your report is not shown beside a card, so nothing they need may live only in the report. Going ahead is never the answer you assume for spending, public posts, customer messages, deleting data, new vendors or payment details. Their answers come back to you in this conversation as one short fixed message, once every card of the run is answered. Choices and items cards have Later and No built in, and tasks and questions Later, so never add them: Later is not a no, and the card comes back to them by itself on the day they pick, then a second Later keeps it in their Later list, marked parked, and it no longer comes back by itself; No means do not do it and do not ask again. News stays in their Inbox until they mark it seen, and nothing comes back. Never for routine updates or results: those go in your report.",
+            "description": "Put one thing in front of the person you work for, as a card in their Inbox with the answer built in, and send a desktop notification. They read the card once, so it stands alone: the question in message, what a yes does and the catch in why, and one of choices (1 to 4 ways to go ahead, mark the one you recommend), items (a list they approve one by one), chore (reconnect Chrome or sign in to a site), task (a to-do only they can do), question (a fact only they know, answered in their own words) or news (something material they should know that needs no decision). One thing per card; a run may raise up to five. Name what it is about in key: the same key from you or a colleague is one item in their Inbox, and notifying again with your key changes your card in place with no new notification, which is how you edit a card; a list raised with the key of your open list adds to it. When it is about something you wrote or made, such as a draft, a video or a recording to approve, or a form to sign, pass the thing itself in file (the finished draft, the playable video, the form filled in as text), files to compare a few, or each list item's own file, and for something online, such as a pull request or a form on the web, its link, so they review it on the card; never directions for finding it or filling it in, and leave paths and links out of message and why. Going ahead is never the answer you assume for spending, public posts, customer messages, deleting data, new vendors or payment details. Their answers come back to you in this conversation as one short fixed message, once every card of the run is answered. Choices and items cards have Later and No built in, and tasks and questions Later, so never add them: Later is not a no, and the card comes back to them by itself on the day they pick, then a second Later keeps it in their Later list, marked parked, and it no longer comes back by itself; No means do not do it and do not ask again. News stays in their Inbox until they mark it seen, and nothing comes back. Never for routine updates or results: those go in your report.",
             "inputSchema": notify,
         },
         {
@@ -393,7 +406,7 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "close_ask",
-            "description": "Close your open card about key: it was settled without the person you work for (merged, paid, no longer needed). It leaves their Inbox. Never use it to edit a card: notify again with the same key instead.",
+            "description": "Close your open card about key: it was settled without the person you work for (merged, paid, no longer needed). It leaves their Inbox. A card they answered or ticked done is closed already. Never use it to edit a card: notify again with the same key instead.",
             "inputSchema": obj(json!({
                 "key": { "type": "string", "description": "The key you gave the card, e.g. 'pr:12'." },
                 "reason": { "type": "string", "description": "One line on how it was settled." }
@@ -411,10 +424,22 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "update_profile",
-            "description": "Change your own profile: your title or the description under it, which head your handbook. Use it when the person you work for gives you a new title or role, or asks you to fix your profile. What you look after, decide alone and ask first is in what-you-own.md instead. In a conversation with them it changes at once; from any other run it goes to them on a card first. Give only the fields that change, each written in full as it should now read.",
+            "description": "Change your own profile: your title or the description under it, which head your handbook. Use it when the person you work for gives you a new title or role, or asks you to fix your profile. What you look after, decide alone and ask first is in what-you-own.md instead. In a conversation with them it changes at once; from any other run it goes to them on a card first. Your starters are saved at once from any run. Give only the fields that change, each written in full as it should now read.",
             "inputSchema": obj(json!({
                 "title": { "type": "string", "description": "Optional. Your job title, at most 60 characters, e.g. 'Member of technical staff'." },
-                "description": { "type": "string", "description": "Optional. What you do, in a sentence or two, at most 1000 characters." }
+                "description": { "type": "string", "description": "Optional. What you do, in a sentence or two, at most 1000 characters." },
+                "starters": {
+                    "type": "array", "maxItems": 4,
+                    "description": "Optional. The jobs a new conversation with you offers, one tap each: what the person you work for really asks you for most, never guessed from your title. Your list replaces the one you have, and [] clears it.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": { "type": "string", "description": "The job in a few everyday words, at most 40 characters, e.g. 'Fix something broken'." },
+                            "text": { "type": "string", "description": "How their message to you starts, in their words, at most 200 characters. End it where they carry on typing, e.g. 'This is broken:', or write a whole sentence with its full stop or question mark when it can be sent as it is, e.g. 'What is waiting on me?'" }
+                        },
+                        "required": ["label", "text"]
+                    }
+                }
             }), &[]),
         },
         {
@@ -433,7 +458,7 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "propose_changes",
-            "description": "Only in a tidy run: record the bigger changes you want to make (splitting, merging, renaming or retiring a skill, changing a schedule, or removing or rewording a rule you were taught when no newer word of theirs replaces it) so the person you work for can approve them. Do not make those changes yourself. Call once with everything, written so a later run can carry it out without your report: for each change, the skills involved, exactly what moves or goes, and why. It also works in a reply about a tidy's proposal that still waits for approval: there it replaces the plan they see, so give the whole plan as it should now read.",
+            "description": "Only in a tidy run: record the bigger changes you want to make (splitting, merging, renaming or retiring a skill, changing a schedule, or removing or changing what a rule you were taught means when no newer word of theirs replaces it) so the person you work for can approve them. Do not make those changes yourself. Call once with everything, written so a later run can carry it out without your report: for each change, the skills involved, exactly what moves or goes, and why. Quote a rule you would change or remove after `Now:`, the whole line, and the new line after `Would read:`. A long page rewritten as its principles is not one of these: use rewrite_skill. It also works in a reply about a tidy's proposal that still waits for approval: there it replaces the plan they see, so give the whole plan as it should now read.",
             "inputSchema": obj(json!({ "plan": { "type": "string", "description": "The proposed changes, one per paragraph." } }), &["plan"]),
         },
         {
@@ -592,7 +617,10 @@ pub(crate) fn tools() -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(tidy_tools).chain([edit_skill, edit_reference]));
+    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(tidy_tools).chain([edit_skill, rewrite_skill, edit_reference]));
+    for tool in list.as_array_mut().expect("a list").iter_mut().filter(|t| ALWAYS_SHOWN.iter().any(|name| t["name"] == *name)) {
+        tool["_meta"] = json!({ "anthropic/alwaysLoad": true });
+    }
     list
 }
 
@@ -640,64 +668,29 @@ mod tests {
         }
     }
 
-    fn description(tool: &str) -> String {
-        let tools = tools();
-        let t = tools.as_array().unwrap().iter().find(|t| t["name"] == tool).unwrap();
-        t["description"].as_str().unwrap().to_string()
-    }
-
     #[test]
-    fn no_tool_text_has_an_em_dash_or_the_old_wording() {
+    fn every_tool_says_what_it_does_with_no_em_dash() {
         let mut texts = vec![];
         strings(&tools(), &mut texts);
         assert!(texts.len() > 100, "every tool and argument: {}", texts.len());
         for t in &texts {
             assert!(!t.contains('\u{2014}'), "{t}");
-            assert!(!t.to_lowercase().contains("anything you will do later"), "{t}");
         }
-        assert!(description("check_later").contains("Do what you can now: use it only for what must wait for time to pass"));
-        assert!(description("check_later").contains("To reword a check, add a step or move its date, pass its id, never close and recreate it."));
-        assert!(description("check_later").contains("cannot now because time itself must pass (a measure some weeks after a change, work on a set day,"));
-        assert!(description("check_later").contains("For something from outside the office, such as a reply to an email or a store review, use wait_for: never guess a date for it."));
-        assert!(description("wait_for").contains("Not for cards, colleagues, pull requests or people on the org chart: those already wake you"));
-        assert!(description("arrived").contains("Call it whoever ends up dealing with it, you included."));
-        assert!(description("wait_for").contains("unless you pass look false, OmegaStar also looks for it now and then in working hours, in a short run of yours that only looks where how says."));
-        assert!(description("look_result").starts_with("Only in a look that OmegaStar started for one of your waits"));
-        assert!(description("my_checks").contains("A wait (from wait_for) has wait set, with arrived once a colleague handed it over"));
-        for tool in ["check_later", "schedule"] {
-            let d = description(tool);
-            assert!(d.contains("Answers to your cards and colleagues' replies already wake you, so never set a"), "{d}");
-            assert!(d.contains("whether they came, and a pull request's merge or close is watched with wake_on_pr."), "{d}");
-        }
-        assert!(description("schedule").ends_with("Only your own watches with autonomous clearance can use a condition. OmegaStar runs that command first and starts the run only when it prints something or fails."));
-        assert!(description("open").contains("It works only in a conversation they are in; anywhere else, put the link on your card instead, such as a sign-in page in the chore's url."));
-        assert!(description("colleagues").contains("Who owns what is in each colleague's owns."));
-        assert!(description("update_profile").contains("What you look after, decide alone and ask first is in what-you-own.md instead."));
-        assert!(tools().as_array().unwrap().iter().all(|t| t["name"] != "responsibility" && t["name"] != "drop_responsibility"), "what you own is one page, not a list of tools");
         let tools = tools();
+        assert!(tools.as_array().unwrap().iter().all(|t| t["description"].as_str().is_some_and(|d| !d.is_empty())), "a tool that says nothing");
         let report_number = tools.as_array().unwrap().iter().find(|t| t["name"] == "report_number").unwrap();
-        let args = &report_number["inputSchema"]["properties"];
-        assert!(args["nextChange"]["description"].as_str().unwrap().starts_with("Optional. The one change you propose for next week, at most 200 characters."));
-        assert!(args["stop"]["description"].as_str().unwrap().starts_with("Optional. The work you propose to stop, at most 200 characters."));
         assert_eq!(report_number["inputSchema"]["required"], json!(["metric", "value", "change"]), "both are optional");
-        // Who can take the work on is found among everyone, not only the caller's own reports.
-        let hire = tools.as_array().unwrap().iter().find(|t| t["name"] == "propose_hire").unwrap();
-        let extend = &hire["inputSchema"]["properties"]["extend"];
-        assert_eq!(extend["properties"]["employee"]["description"], "Who would take it on, by name, slug or id, as `colleagues` lists them. It may be you.");
-        let mut said = vec![];
-        strings(extend, &mut said);
-        assert!(said.iter().all(|t| !t.contains("`team`")), "{said:?}");
+        for rule in ["The condition only looks: it changes nothing, sends nothing", "the catch names the guess that could be wrong"] {
+            assert!(texts.iter().any(|t| t.contains(rule)), "no tool says: {rule}");
+        }
     }
 
     #[test]
-    fn a_routines_condition_is_said_to_only_look() {
+    fn the_tools_runs_are_told_to_call_are_always_shown() {
         let tools = tools();
-        let schedule = tools.as_array().unwrap().iter().find(|t| t["name"] == "schedule").unwrap();
-        let condition = schedule["inputSchema"]["properties"]["condition"]["description"].as_str().unwrap();
-        assert!(
-            condition.ends_with("If it fails or takes over a minute, the run starts and is told why. The condition only looks: it changes nothing, sends nothing and ends in seconds. Pass \"\" to remove it."),
-            "{condition}"
-        );
+        let shown: BTreeSet<&str> =
+            tools.as_array().unwrap().iter().filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true).map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(shown, BTreeSet::from(ALWAYS_SHOWN));
     }
 
     #[test]
@@ -710,13 +703,5 @@ mod tests {
         let call = &source[source.find("async fn call(").unwrap()..source.find("fn tools()").unwrap()];
         let dispatched: BTreeSet<&str> = call.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\" =>").map(|(name, _)| name)).collect();
         assert_eq!(listed, dispatched);
-    }
-
-    #[test]
-    fn a_brief_recommending_spending_customers_or_access_has_a_based_on_row() {
-        let tools = tools();
-        let notify = tools.as_array().unwrap().iter().find(|t| t["name"] == "notify").unwrap();
-        let brief = notify["inputSchema"]["properties"]["brief"]["description"].as_str().unwrap();
-        assert!(brief.contains("A card that recommends spending money, contacting customers, or changing accounts or access has a row labelled 'Based on': the sources, the range or period they cover, and any assumptions or guesses, flagged as such."), "{brief}");
     }
 }

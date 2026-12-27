@@ -2,6 +2,7 @@
 //! paces them; and how their reports are held, brought home and caught up on, with where each hand-off began.
 
 use super::*;
+use crate::cards;
 
 /// The loop guard: once a chain holds PAIR_HANDOFFS asks between the same two employees within PAIR_WINDOW, or
 /// CHAIN_HANDOFFS hand-offs in all, the next hand-off waits PAUSE and goes as a chain of its own. Answers never count,
@@ -23,7 +24,7 @@ const HOLD_MAX: chrono::Duration = chrono::Duration::hours(2);
 /// An answer resumes the asker's session only while that is under a day old and its context under this.
 const FRESH_TOKENS: u64 = 120_000;
 /// An answer whose run failed goes again this many more times, each after REDELIVER_AFTER.
-const REDELIVERIES: u32 = 2;
+pub(super) const REDELIVERIES: u32 = 2;
 const REDELIVER_AFTER: chrono::Duration = chrono::Duration::minutes(10);
 /// Under Claude Code's 300 s idle abort, so a wait never races it.
 const AWAIT_LIMIT: Duration = Duration::from_secs(240);
@@ -227,7 +228,7 @@ impl Office {
             })?;
             to.into_iter().map(|e| e.name).collect()
         };
-        let note = format!("OmegaStar shows this to {} at the top of their next run. It starts no run, and nothing comes back.", and_list(&names));
+        let note = format!("OmegaStar shows this to {} at the top of their next run. It starts no run, and nothing comes back.", cards::listed(&names));
         Ok(json!({ "told": names, "note": note }))
     }
 
@@ -532,16 +533,8 @@ pub(super) fn colleague_in(others: &[Employee], to: &str) -> Result<Employee> {
         .ok_or_else(|| AppError::invalid(format!("'{to}' is not a colleague. Call colleagues() for the list.")))
 }
 
-/// `names` as a sentence lists them: "Ada", "Ada and Bo", "Ada, Bo and Cy".
-pub(super) fn and_list(names: &[String]) -> String {
-    match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => names.join(""),
-    }
-}
-
 /// An employee's name, for a hand-off they may have left since.
-fn colleague_name(db: &Store, id: &str) -> Result<String> {
+pub(super) fn colleague_name(db: &Store, id: &str) -> Result<String> {
     Ok(db.employee(id)?.map(|e| e.name).unwrap_or_else(|| "A former colleague".into()))
 }
 
@@ -817,7 +810,7 @@ fn bring_follow_up(db: &Store, ceo: &str, handed: &Run, parent: &RunRecord, ende
 /// The Asked or Delegated run whose work `run` carries on, walking back up to CHAIN_HOPS runs from a check's run to
 /// the run that set the check and from a reply to the run it replies to. None for the hand-off itself, and when the
 /// walk reaches work nobody handed over.
-fn handed_origin(db: &Store, run: &Run) -> Result<Option<Run>> {
+pub(super) fn handed_origin(db: &Store, run: &Run) -> Result<Option<Run>> {
     let mut seen = HashSet::new();
     let mut up = came_from(db, run)?;
     for _ in 0..CHAIN_HOPS {
@@ -1011,8 +1004,7 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
         Some((r, employee)) => match &r.kind {
             RunKind::Manual if r.prompt == DEFAULT_PROMPT => format!("This began when {ceo} started a run for {employee} from the app, with no instructions."),
             RunKind::Manual | RunKind::Chat | RunKind::Task { .. } | RunKind::Reply { .. } => {
-                let words: Vec<String> = std::iter::once(r.prompt.clone()).chain(steered(&r.id)).collect();
-                format!("This began with {ceo}'s own message to {employee}:\n{}", quote(&words.join(" ")))
+                format!("This began with {ceo}'s own message to {employee}:\n{}", quote(&r.prompt))
             }
             RunKind::HireDecided { .. } => {
                 let mut t = format!("This began with {ceo}'s decision on a hire {employee} proposed; OmegaStar wrote the message.");
@@ -1038,7 +1030,8 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
             RunKind::Delegated { .. } | RunKind::Asked { .. } | RunKind::Answered { .. } => missing,
         },
     };
-    for (r, employee) in chain.handoffs.iter().rev() {
+    // Each is quoted by itself, so a long first message never crowds out what you decided after it.
+    for (r, employee) in chain.origin.iter().chain(chain.handoffs.iter().rev()) {
         let said = steered(&r.id);
         if !said.is_empty() {
             text += &format!("\n{ceo} also wrote into {employee}'s run on the way:");
@@ -1054,7 +1047,7 @@ pub(super) fn source_text(chain: &SourceChain, runs_dir: &Path) -> String {
 mod tests {
     use super::*;
     use crate::fixtures::{open_office, saved_run, task};
-    use crate::office::fixtures::{employee, held_office, office, saved, standup, Office0};
+    use crate::office::fixtures::{employee, held_office, office, saved, standup, wait, Office0};
 
     fn delegated(parent: &Run) -> RunKind {
         RunKind::Delegated { parent_run_id: parent.id.clone() }
@@ -1101,11 +1094,12 @@ mod tests {
         let cy = employee(&o.db, "Cy", Some(&bo.id));
         let asker = saved_run(&o.db, &bo, RunKind::Manual, "Price the stock.", RunState::Succeeded, 25, None);
         let lost = saved_run(&o.db, &cy, delegated(&asker), "Check the prices.", RunState::Running, 20, None);
-        // Both already went back to the queue as often as a run may, so this restart loses them.
+        // Both already went back to the queue after as many crashes as a run may, so this one loses them.
         for mut r in [parent.clone(), lost.clone()] {
-            r.restarts = RESTART_RETRIES;
+            r.crashes = CRASH_RETRIES;
             o.db.save_run(&r).unwrap();
         }
+        fs::write(o.dir.join(RUNNING_MARKER), "").unwrap();
 
         let office = open_office(&o.dir).await;
         assert!(delivered(&o.db, &child), "the lost manager still gets the report that waited for it");
@@ -1187,7 +1181,7 @@ mod tests {
 
         assert!(o.db.insert_run(&a, &session).unwrap());
         assert_eq!(Office::thread_in(&o.db, &parent.id).unwrap().replies.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![a.id.clone()]);
-        assert!(!o.db.conversation_runs().unwrap().iter().any(|r| r.id == a.id));
+        assert!(!o.db.conversation_runs(std::slice::from_ref(&child)).unwrap().iter().any(|r| r.id == a.id));
         let rows = Office::rows(&o.db, crate::threads::View::Inbox).unwrap();
         let filed: Vec<&str> = rows.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).map(|t| t.root.id.as_str()).collect();
         assert!(filed.contains(&child.id.as_str()), "the flagged answer has its row: {filed:?}");
@@ -1477,10 +1471,11 @@ and Bo carried on.\n\nYour task:\n\nTry the build.\n\nTheir report:\n\nBo did it
         let o = office();
         let ada = employee(&o.db, "Ada", None);
         let bo = employee(&o.db, "Bo", None);
-        // The restart loses one asker's run, out of retries, and puts the other back in the queue.
+        // The crash loses one asker's run, out of retries, and puts the other back in the queue.
         let mut lost = saved_run(&o.db, &ada, RunKind::Manual, "Plan the launch.", RunState::Running, 30, None);
-        lost.restarts = RESTART_RETRIES;
+        lost.crashes = CRASH_RETRIES;
         o.db.save_run(&lost).unwrap();
+        fs::write(o.dir.join(RUNNING_MARKER), "").unwrap();
         let again = saved_run(&o.db, &ada, RunKind::Manual, "Price the launch.", RunState::Running, 30, None);
         let mut owed = vec![];
         for (n, parent) in [&lost, &again].into_iter().enumerate() {
@@ -1588,15 +1583,16 @@ before you finish. Otherwise finish now: OmegaStar starts a new run for you when
 
         let d = saved_run(&o.db, &bo, delegated(&delegating), "Count the stock.", RunState::Running, 30, None);
         steer(&o, &d, &["Use last week's sheet."]);
-        assert_eq!(source(&o, &d), "This began with Pat's own message to Ada:\n> \"Get Bo to count the stock. Only the warehouse.\"");
+        let began = "This began with Pat's own message to Ada:\n> \"Get Bo to count the stock.\"\nPat also wrote into Ada's run on the way:\n> \"Only the warehouse.\"";
+        assert_eq!(source(&o, &d), began);
         // Bo asks Cy on: what Pat wrote into Bo's run on the way comes with it.
         let a = saved_run(&o.db, &cy, asked(&d, false), "Where is last week's sheet?", RunState::Running, 20, None);
-        assert_eq!(
-            source(&o, &a),
-            "This began with Pat's own message to Ada:\n> \"Get Bo to count the stock. Only the warehouse.\"\n\
-Pat also wrote into Bo's run on the way:\n\
-> \"Use last week's sheet.\""
-        );
+        assert_eq!(source(&o, &a), format!("{began}\nPat also wrote into Bo's run on the way:\n> \"Use last week's sheet.\""));
+        // A long first message never crowds out a yes that came after it.
+        let long = saved_run(&o.db, &ada, RunKind::Manual, &"Plan the launch. ".repeat(50), RunState::Succeeded, 15, None);
+        steer(&o, &long, &["Your card: \"Post it?\"\nChose: Post."]);
+        let d = saved_run(&o.db, &bo, delegated(&long), "Post it.", RunState::Running, 12, None);
+        assert!(source(&o, &d).ends_with("> \"Your card: \"Post it?\" Chose: Post.\""), "{}", source(&o, &d));
         // A hand-off from an older build's chat quotes the message it began with.
         let chat = saved_run(&o.db, &ada, RunKind::Chat, "Ask Bo for a date.", RunState::Succeeded, 10, Some(&ada.chat_session));
         let d = saved_run(&o.db, &bo, delegated(&chat), "Find a date.", RunState::Running, 5, None);
@@ -1628,6 +1624,9 @@ Pat also wrote into Bo's run on the way:\n\
             "This began with a message OmegaStar wrote in the app from something Pat did there. It is not Pat's own words, except where it \
 quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         );
+        // What Pat said into that run as it worked comes with it, an answer on a card included.
+        steer(&o, &approval, &["Your card: \"Boost the post?\"\nChose: Go."]);
+        assert!(from(&approval).ends_with("\nPat also wrote into Ada's run on the way:\n> \"Your card: \"Boost the post?\" Chose: Go.\""), "{}", from(&approval));
 
         let bare = saved_run(&o.db, &ada, RunKind::Manual, DEFAULT_PROMPT, RunState::Running, 5, None);
         assert_eq!(from(&bare), "This began when Pat started a run for Ada from the app, with no instructions.");
@@ -1697,7 +1696,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(chain_up(&o.db, &r.id).unwrap().1, r.id, "what it hands on counts there");
         let note = second["note"].as_str().unwrap();
         assert!(note.starts_with("OmegaStar paused this hand-off to keep the chain short. It goes to Cy by itself at "), "{note}");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1729,7 +1727,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         );
         let back = office.ask_colleague(&theirs.id, &cy, "Ada", "Can you check the till?", "task", Handoff::default()).unwrap_err();
         assert!(back.message.starts_with("OmegaStar stopped this hand-off: Cy and Ada have passed this back and forth all day."), "{}", back.message);
-        drop(office);
     }
 
     #[test]
@@ -1769,7 +1766,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let held: Vec<Vec<String>> = o.db.active_runs_of(&ada.id).unwrap().into_iter().map(|r| r.reports).collect();
         assert_eq!(held, vec![vec![shelf.id.clone()]], "Ada's next run brings it after all");
         assert_eq!(saved(&o.db, &shelf.id).noted_in, None);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1801,7 +1797,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let talking = saved_run(&o.db, &ada, task("The stock"), "Get Bo on the shelves.", RunState::Running, 5, None);
         let v = office.delegate(&talking.id, &ada, "Bo", "Count shelf 6.", Handoff::default()).unwrap();
         assert!(v["note"].as_str().unwrap().ends_with("as your next turn in this conversation."), "{v}");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1816,7 +1811,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(ask.message.starts_with("Bo is already waiting on you further up this chain, so they cannot answer now."), "{}", ask.message);
         let task = office.delegate(&asked_ada.id, &ada, "Bo", "Count the shelf.", Handoff::default()).unwrap_err();
         assert!(task.message.starts_with("Bo is already waiting on you further up this chain, so they cannot take this now."), "{}", task.message);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1844,7 +1838,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         started.state = RunState::Running;
         o.db.save_run(&started).unwrap();
         assert_ne!(run_id(&office.ask_colleague(&later.id, &ada, "Cy", "And the projector?", "question", Handoff::default()).unwrap()), first);
-        drop(office);
     }
 
     /// `key` with `quiet` off.
@@ -1896,7 +1889,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         for t in [&again, &late] {
             assert!(!t["note"].as_str().unwrap().contains('\u{2014}'), "{t}");
         }
-        drop(office);
     }
 
     #[tokio::test]
@@ -1938,7 +1930,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(due_answers(&o.db, &done).unwrap().is_empty(), "held, not a run");
         assert!(o.db.active_runs_of(&ada.id).unwrap().iter().any(|r| r.reports == vec![first.clone()]), "held for Ada's next run");
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 0);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1955,7 +1946,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(saved(&o.db, &first).prompt, "Écris la fiche.\n\nLater, Ada added:\n\nAjoute les photos.");
         assert_ne!(run_id(&office.delegate(&plan.id, &ada, "Bo", "Écris la fiche d'hiver.", keyed("fiche boutique hiver")).unwrap()), first);
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 2);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1989,7 +1979,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let due = due_answers(&o.db, &plan).unwrap();
         assert_eq!(due.len(), 1, "a run, not a quiet note");
         assert!(due[0].0.prompt.contains("Count the tins in the café."), "{}", due[0].0.prompt);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2016,7 +2005,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert!(!due_answers(&o.db, &plan).unwrap().iter().any(|(r, _)| r.prompt.contains("Shelf two")), "quiet stays quiet");
         let next = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
         assert!(caught_up(&o.db, &employees, &next).held.iter().any(|(_, _, text, _)| text == "Shelf two, aisle four."));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2062,7 +2050,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(run_id(&office.delegate(&plan.id, &ada, "Bo", "In the window.", hang(&sale)).unwrap()), before, "a task delegated in no piece is joined too");
         assert_eq!(saved(&o.db, &before).work, Some(sale.clone()));
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 3);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2090,7 +2077,6 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         assert_eq!(tasks[0], tasks[1]);
         assert_eq!(o.db.active_runs_of(&bo.id).unwrap().len(), 1);
         lock(&LINE_UP).retain(|(id, _)| *id != plan.id);
-        drop(office);
     }
 
     /// Saves `r` as a quiet hand-off.
@@ -2221,6 +2207,12 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         o.news_seen.iter().map(|(_, who, text)| (who.clone(), text.clone())).collect()
     }
 
+    /// Saves `e`'s check `c1`, set 40 minutes ago to chase the supplier order.
+    fn chase(db: &Store, e: &Employee) {
+        let check = wait(&e.id, "Chase the supplier order", now() - chrono::Duration::minutes(40), 0);
+        db.save_check(&Check { id: "c1".into(), wait: None, due_at: now(), ..check }).unwrap();
+    }
+
     #[test]
     fn a_check_hears_the_news_since_it_was_set_even_when_another_run_read_it() {
         let o = office();
@@ -2230,22 +2222,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ago = |mins: i64| now() - chrono::Duration::minutes(mins);
         sent(&o.db, &ada, &ben, "The supplier now delivers on Tuesdays.", 50);
         // T0: Ben sets a check to chase the supplier order.
-        let check = Check {
-            id: "c1".into(),
-            employee_id: ben.id.clone(),
-            pr: None,
-            wait: None,
-            work: None,
-            what: "Chase the supplier order".into(),
-            how: "Ask the supplier when it ships.".into(),
-            due_at: now(),
-            state: CheckState::Open,
-            created_at: ago(40),
-            run_id: None,
-            closed_at: None,
-            result: None,
-        };
-        o.db.save_check(&check).unwrap();
+        chase(&o.db, &ben);
         // T1: Ada tells Ben the order is cancelled.
         sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 30);
         // T2: Ben's unrelated task reads both.
@@ -2272,22 +2249,7 @@ quotes them:\n> \"Pat approved what was blocked: - Bash: npm publish\""
         let ada = employee(&o.db, "Ada", None);
         let ben = employee(&o.db, "Ben", None);
         let employees = vec![ada.clone(), ben.clone()];
-        let check = Check {
-            id: "c1".into(),
-            employee_id: ben.id.clone(),
-            pr: None,
-            wait: None,
-            work: None,
-            what: "Chase the supplier order".into(),
-            how: "Ask the supplier when it ships.".into(),
-            due_at: now(),
-            state: CheckState::Open,
-            created_at: now() - chrono::Duration::minutes(40),
-            run_id: None,
-            closed_at: None,
-            result: None,
-        };
-        o.db.save_check(&check).unwrap();
+        chase(&o.db, &ben);
         sent(&o.db, &ada, &ben, "The supplier order is cancelled.", 30);
         let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}c1"), slot: now(), label: "Check: Chase the supplier order".into(), quiet: true, model: None, effort: None, review: false, office: false };
         let due = caught_up(&o.db, &employees, &Run::new(&ben.id, kind, "Check.".into(), now()));

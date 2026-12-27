@@ -2,6 +2,7 @@
 
 use super::*;
 use super::guarded::Carried;
+use super::runs::Sent;
 use crate::cards;
 use crate::threads::View;
 
@@ -86,7 +87,7 @@ impl Office {
             archived.retain(|r| threads::reaches_you(r, false, true));
             starts.extend(archived);
         }
-        let rows = threads::file(&starts, db.conversation_runs()?, |id| run_of(db, id), &top);
+        let rows = threads::file(&starts, db.conversation_runs(&starts)?, |id| run_of(db, id), &top);
         let cache = std::cell::RefCell::new(HashMap::new());
         let rows = threads::merge_rows(rows, |row| Self::row_key(db, &cache, row));
         let mut out: Vec<Thread> = rows.into_iter().filter_map(|r| threads::present(r, view)).collect();
@@ -121,11 +122,10 @@ impl Office {
         let employees = db.employees()?;
         let top = Self::top_ids(&employees);
         let current: HashSet<&str> = employees.iter().map(|e| e.id.as_str()).collect();
-        let conversation = db.conversation_runs()?;
         let lookup = |id: &str| run_of(db, id);
         let cache = std::cell::RefCell::new(HashMap::new());
         let mut starts = vec![root.clone()];
-        let first = threads::file(&starts, conversation.clone(), lookup, &top).into_iter().next().and_then(|r| r.members.into_iter().next());
+        let first = threads::file(&starts, db.conversation_runs(&starts)?, lookup, &top).into_iter().next().and_then(|r| r.members.into_iter().next());
         if let Some((t, _)) = first {
             if let Some(week) = threads::review_week(&t.root) {
                 let same = |r: &Run| r.id != t.root.id && current.contains(r.employee_id.as_str()) && threads::review_week(r).as_ref() == Some(&week);
@@ -136,7 +136,7 @@ impl Office {
             }
         }
         // Keyed as the Inbox keys them, so a review held in a chore's row neither joins the week nor brings it along.
-        let rows = threads::merge_rows(threads::file(&starts, conversation, lookup, &top), |row| Self::row_key(db, &cache, row));
+        let rows = threads::merge_rows(threads::file(&starts, db.conversation_runs(&starts)?, lookup, &top), |row| Self::row_key(db, &cache, row));
         let at = rows.iter().position(|r| r.members.iter().any(|(t, _)| t.root.id == root.id)).unwrap_or(0);
         Ok(rows.into_iter().nth(at).map(|r| r.members.into_iter().map(|(t, _)| t).collect()).unwrap_or_default())
     }
@@ -158,7 +158,7 @@ impl Office {
     }
 
     pub fn thread(&self, run_id: &str) -> Result<Thread> {
-        Self::thread_in(&self.db(), run_id)
+        self.read_snapshot(|db| Self::thread_in(db, run_id))
     }
 
     /// A reply that lands on an archived thread brings it back to the Inbox only when it needs you:
@@ -401,19 +401,62 @@ impl Office {
         Ok(())
     }
 
+    /// Puts your `text` in place of `base` as list item `item` of card `index`, and in the item's own file when that
+    /// holds `base` exactly once.
+    pub fn save_card_item(&self, run_id: &str, index: usize, item: &str, base: &str, text: &str) -> Result<()> {
+        let db = self.db();
+        let mut run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
+        let finished = run.state.is_finished();
+        let card = run.cards.get_mut(index).ok_or_else(|| AppError::invalid("That run has no such card."))?;
+        let waiting = card.waiting();
+        let i = match &mut card.ask {
+            CardAsk::Items { items, .. } => items.iter_mut().find(|i| i.id == item),
+            _ => None,
+        }
+        .ok_or_else(|| AppError::invalid("That card has no such item."))?;
+        if !waiting {
+            return Err(AppError::conflict("That card was already answered."));
+        }
+        if !finished {
+            return Err(AppError::conflict("It is still working, so edit the item when it finishes."));
+        }
+        if i.text != base {
+            return Err(AppError::conflict("The item changed since you opened it, so your text was not saved. Copy it, then press Edit again."));
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AppError::invalid("There is no text to save. To leave this one out, press Cancel and untick it."));
+        }
+        let n = text.chars().count();
+        if n > cards::ITEM_CHARS {
+            return Err(AppError::invalid(format!("An item is at most {} characters, and this has {n}. Shorten it, then save it again.", cards::ITEM_CHARS)));
+        }
+        if text == base {
+            return Ok(());
+        }
+        if let Some((path, now)) = i.file.as_deref().and_then(|path| Some((path, replaced_once(&read_card_file(path).ok()?, base, text)?))) {
+            replace_file(Path::new(path), &now)?;
+        }
+        (i.text, i.edited) = (text.to_string(), true);
+        db.save_run(&run)?;
+        drop(db);
+        self.sink().run_updated(&run);
+        Ok(())
+    }
+
     /// Your answer on card `index` of a run. A run still asking something else holds it back; once its last card is
     /// answered it hears every answer at once, in one fixed message through `reply_with`, and its row is archived.
     /// Everyone waiting on the same thing (a chore, or a card with the same key) hears the same answer where it fits
     /// their card (a choice only where they offer it, `cards::same_reply`), and those still working hear it straight
-    /// away. Returns the reply runs it started.
+    /// away. Returns the runs `send_card_answers` gave it to.
     /// Later is not a no: the card comes back by itself on the day you picked (`bring_back_cards`), and Later on one
     /// that came back already parks it. A parked card still takes any answer. Going ahead with a proposal carries it
     /// out first (`carry_out`); one that changed the company page then closes the lines it settled
     /// (`settle_company_lines`), last so the cards this answer reached are answered, not closed. A company page proposal
     /// that could not be used, because the page changed since in a way it cannot be combined with or a later proposal
     /// took its place, is still answered, its proposer told what it can do, and then returns the error that says so,
-    /// with nothing changed. Two company page proposals with the same key are different versions of the page, so such
-    /// a card is answered alone. An answer
+    /// with nothing changed. So does a rewritten skill page whose files changed since (`carry_rewrite`). Two company page
+    /// proposals with the same key are different versions of the page, so such a card is answered alone. An answer
     /// in your own words goes the same way as a tap. A question about the card answers nothing: it goes now
     /// (`ask_about_card`).
     pub fn answer_card(&self, run_id: &str, index: usize, reply: CardReply) -> Result<Vec<Run>> {
@@ -422,8 +465,9 @@ impl Office {
         }
         let at = now();
         let (card, ceo, targets, page_before, stale, told, topic) = {
+            let _files = if matches!(reply, CardReply::Choice { .. }) { self.hold_rewrite(run_id, index)? } else { vec![] };
             let db = self.db();
-            let run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
+            let mut run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
             let card = run.cards.get(index).cloned().ok_or_else(|| AppError::invalid("That run has no such card."))?;
             if !run.state.is_finished() {
                 return Err(AppError::conflict("It is still working, so answer the card when it finishes."));
@@ -434,9 +478,20 @@ impl Office {
             // Tried first, so an answer that does not fit changes nothing.
             cards::answer(&mut card.clone(), &reply, &ceo, at)?;
             let (mut page_before, mut carried) = (None, Carried::AsShown);
-            if card.proposal.is_some() && matches!(reply, CardReply::Choice { .. }) {
-                page_before = Some(self.company_page()?.text);
-                carried = self.carry_out(&db, &run, &card)?;
+            if matches!(reply, CardReply::Choice { .. }) {
+                match &card.proposal {
+                    Some(Proposal::Skill { .. }) => {
+                        let (done, changes) = self.carry_rewrite(&db, &run, &card)?;
+                        carried = done;
+                        // The tidy shows them as its own, with Undo.
+                        run.skill_changes.extend(changes);
+                    }
+                    Some(_) => {
+                        page_before = Some(self.company_page()?.text);
+                        carried = self.carry_out(&db, &run, &card)?;
+                    }
+                    None => {}
+                }
             }
             let (stale, told) = match carried {
                 Carried::AsShown => (None, None),
@@ -464,8 +519,9 @@ impl Office {
                 let mut c = a.cards[i].clone();
                 let Some(fits) = cards::same_reply(&card.ask, &reply, &c.ask) else { continue };
                 let Some(answer) = answered(&mut c, &fits, &ceo, at, told.as_deref()).ok().and(c.answer.clone()) else { continue };
+                cards::share_edits(&card, &mut c);
                 if !answer.text.is_empty() {
-                    let Some(event) = a.submit(&card_reply_text(&c, &answer, &ceo), Some(&c)) else { continue };
+                    let Some(event) = a.submit(&card_reply_text(&c, &answer, &ceo), Sent::OwnCard(&c)) else { continue };
                     submitted.push((id.clone(), event));
                 }
                 // Answered, so it no longer needs you for it. A question in your
@@ -473,6 +529,7 @@ impl Office {
                 a.needs_you.retain(|m| *m != c.message);
                 a.asked |= asks_back(&answer);
                 a.cards[i] = c;
+                self.keep_cards(id, a);
             }
             for (id, event) in submitted {
                 self.sink().run_events(&id, &[event]);
@@ -549,7 +606,7 @@ impl Office {
 
     /// The runs holding a card you parked, newest first: the parked cards in your Later list.
     pub fn parked_runs(&self) -> Result<Vec<Run>> {
-        self.db().parked_runs()
+        self.read_snapshot(Store::parked_runs)
     }
 
     /// Your question about card `index` of a run, sent now as your reply in its thread. The card stays open, and the
@@ -586,7 +643,8 @@ impl Office {
     /// Sends each run what it no longer holds back (`said`: its answers, each under its own card, from `take_held`)
     /// and archives its row (but not a conversation you are in, nor what still needs you), carrying on past a run that
     /// fails. A run still asking something else waits for its last card. A run back in the queue after the usage limit
-    /// only keeps its answered card: its retry carries on anyway. Returns the reply runs it started.
+    /// only keeps its answered card: its retry carries on anyway. Returns the runs that take the answers: a later turn
+    /// of the conversation at work now, else the reply run it started.
     pub(super) fn send_card_answers(&self, targets: &[(Run, Option<String>)]) -> Vec<Run> {
         let mut replies = vec![];
         for (t, said) in targets {
@@ -671,37 +729,38 @@ Approval covers only what is listed, so if something else is blocked, stop and s
     }
 
     /// `run_id` may be any run in the thread. The reply answers the thread's root and resumes the
-    /// thread's newest session (the root's, or a fresh one an earlier reply had to start). A plain reply
-    /// goes into that session's run while it works; one that carries files or rules, or that OmegaStar
-    /// wrote (`by`), is a run of its own.
-    fn reply_with(&self, run_id: &str, text: &str, archive: bool, allow_once: Vec<String>, attachments: Vec<NewAttachment>, by: ReplyBy) -> Result<Run> {
+    /// thread's newest session (the root's, or a fresh one an earlier reply had to start). A plain reply, your answer
+    /// on an earlier turn's card included, goes into that session's run while it works (`speaks_to`); one that carries
+    /// files or rules, or that OmegaStar wrote for a button (`ReplyBy::App`), is a run of its own.
+    pub(super) fn reply_with(&self, run_id: &str, text: &str, archive: bool, allow_once: Vec<String>, attachments: Vec<NewAttachment>, by: ReplyBy) -> Result<Run> {
         let text = text.trim();
         if text.is_empty() && attachments.is_empty() {
             return Err(AppError::invalid("reply is empty"));
         }
         let files = Self::decode_attachments(&attachments)?;
         let own_words = matches!(by, ReplyBy::Ceo | ReplyBy::Question);
-        let plain = files.is_empty() && allow_once.is_empty() && own_words;
+        let plain = files.is_empty() && allow_once.is_empty() && by != ReplyBy::App;
         let (root, mut reply, session, turns) = {
             let db = self.db();
             let t = Self::thread_in(&db, run_id)?;
             let mut root = t.root.clone();
             let e = db.employee(&root.employee_id)?.ok_or_else(|| AppError::not_found("that employee no longer works here"))?;
-            let latest = t.replies.last().cloned().unwrap_or_else(|| root.clone());
+            let at_work = speaks_to(&t).clone();
             // Sending and archiving counts as seeing the thread's news.
             let at = now();
             let turns = if archive { file_news(&db, &mut root, &t.replies, true, at)? } else { vec![] };
-            if plain && latest.state == RunState::Running && self.steer(&latest.id, text) {
+            let sent = if by == ReplyBy::Card { Sent::Answers } else { Sent::Typed };
+            if plain && at_work.state == RunState::Running && self.steer(&at_work.id, text, sent) {
                 root.replied_at = Some(at);
                 root.archived_at = archive.then_some(at);
                 // A report you wrote into as it worked waits for you like a reply, unless you sent it away.
-                root.steered |= !archive && latest.id == root.id;
+                root.steered |= !archive && at_work.id == root.id;
                 db.save_run(&root)?;
                 drop(db);
                 for r in std::iter::once(&root).chain(&turns) {
                     self.sink().run_updated(r);
                 }
-                return Ok(latest);
+                return Ok(at_work);
             }
             let (rec, mut resumes) = Self::next_turn(&db, &t)?;
             if by == ReplyBy::App {
@@ -748,6 +807,14 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             self.enqueue(reply, session)
         }
     }
+}
+
+/// The turn of `t` your next words go to: its newest, passing over any still queued that OmegaStar added by itself (a due
+/// check, an answer brought back). One you typed or pressed for is not passed over, so what you said first is heard
+/// first. Pure.
+fn speaks_to(t: &Thread) -> &Run {
+    let added = |r: &Run| r.state == RunState::Queued && (r.check.is_some() || !matches!(r.kind, RunKind::Reply { .. }));
+    t.replies.iter().rev().find(|r| !added(r)).unwrap_or(&t.root)
 }
 
 /// Archiving a thread (`archived`, at `at`) counts as seeing its news, and moving it back out of the Archive unsees
@@ -822,6 +889,12 @@ fn read_card_file(path: &str) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| AppError::invalid("It is no longer plain text. Open it instead."))
 }
 
+/// `text` with `new` in place of `old`, or None unless `old` is there exactly once.
+fn replaced_once(text: &str, old: &str, new: &str) -> Option<String> {
+    let at = text.find(old).filter(|at| text.rfind(old) == Some(*at))?;
+    Some(format!("{}{new}{}", &text[..at], &text[at + old.len()..]))
+}
+
 fn replace_file(path: &Path, text: &str) -> Result<()> {
     use std::io::Write;
     let failed = |e: std::io::Error| AppError::internal(format!("Could not save it: {e}"));
@@ -862,9 +935,9 @@ fn send_held(db: &Store, run_id: &str) -> Result<Vec<Run>> {
 
 /// Puts your `reply` on `card`, card `index` of the first run, and on every other card about the same thing still waiting
 /// on you in all of them, put off with Later included, where it fits (`cards::same_reply`), each worded for its own card
-/// (`cards::answer`), and saves them. A finished run still asking something else holds it back. A question in your own
-/// words keeps its thread in the Inbox for the answer (`wait_for_reply`). Returns, in the runs' order, what each now
-/// sends (`take_held`). Call inside a transaction.
+/// (`cards::answer`) and with the items you edited on `card` (`cards::share_edits`), and saves them. A finished run
+/// still asking something else holds it back. A question in your own words keeps its thread in the Inbox for the answer
+/// (`wait_for_reply`). Returns, in the runs' order, what each now sends (`take_held`). Call inside a transaction.
 fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, given: &Given) -> Result<Vec<Option<String>>> {
     let Given { reply, ceo, at, told, ref topic } = *given;
     let topic = topic.clone();
@@ -881,6 +954,7 @@ fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card,
                 if answered(c, &fits, ceo, at, told).is_err() {
                     continue;
                 }
+                cards::share_edits(card, c);
             } else {
                 continue;
             }
@@ -949,20 +1023,44 @@ fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
     }
     match card.ask {
         CardAsk::Chore { .. } if !typed => said,
-        _ => format!("Your card: \"{}\"\n{said}", claude::clip(&card.message, 300)),
+        _ => format!("{YOUR_CARD}{}\"\n{said}", claude::clip(&card.message, 300)),
     }
+}
+
+/// How `card_reply_text` opens, up to the question.
+const YOUR_CARD: &str = "Your card: \"";
+
+/// The question of the first card answered in `prompt`, as `card_reply_text` writes it, to call the run by. It opens a
+/// line, since the report may come first (`reply_with`), and ends at the first quote to close one, since it can hold
+/// quotes of its own. None when no card is named, as after a chore's Done. Mirrored by `questionAnswered` in
+/// `src/lib/workTitle.ts`. Pure.
+pub(super) fn question_answered(prompt: &str) -> Option<&str> {
+    let opened = prompt.strip_prefix(YOUR_CARD).or_else(|| prompt.split_once(&format!("\n{YOUR_CARD}")).map(|(_, rest)| rest))?;
+    opened.split_once("\"\n").map(|(question, _)| question)
 }
 
 /// What follows your own words on a card: they closed it, so a decision still needed is asked again.
 const TYPED_CLOSES: &str = "This answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again.";
 
-/// What follows your own words on a card when they end in a question: they closed it, but its thread waits in the
+/// What follows your own words on a card when they ask something (`asks_back`): they closed it, but its thread waits in the
 /// Inbox for the reply (`wait_for_reply`), so the answer and the decision go there instead of on a new card.
 const TYPED_ASKS: &str = "This answer closed the card, but this thread stays in their Inbox for your reply. If they asked you something, answer it in your reply, where they read it and can answer you back, and leave that decision off a new card until they do.";
 
-/// Your own words on a card that end in a question: they still close it, but you wait for the answer.
-fn asks_back(answer: &CardAnswer) -> bool {
-    answer.how == AnswerHow::Typed && answer.text.ends_with('?')
+/// Your own words on a card that ask something: they still close it, but you wait for the answer.
+pub(super) fn asks_back(answer: &CardAnswer) -> bool {
+    answer.how == AnswerHow::Typed && asks(&answer.text)
+}
+
+/// `text` has a question mark that is not inside a link. One that ends a link may be yours, so it counts. A word reads
+/// as a link when it names a protocol, or a dot in it runs straight on into more, as in `example.com`. Mirrored by
+/// `asks` in `threads.ts`. Pure.
+fn asks(text: &str) -> bool {
+    let in_word = |c: char| c.is_alphanumeric();
+    let is_link = |s: &str| s.contains("://") || s.split('.').skip(1).any(|p| p.starts_with(in_word));
+    text.split_whitespace().any(|w| match (w.split_once('?'), w.rsplit_once('?')) {
+        (Some((before, _)), Some((_, after))) => !is_link(before) || !after.contains(in_word),
+        _ => false,
+    })
 }
 
 /// Marks `run`'s thread `Run::steered`, so its row waits for you in the Inbox like a reply you wrote and the employee's
@@ -1920,6 +2018,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_anywhere_in_your_own_words_waits_in_the_inbox_unless_the_mark_is_in_a_link() {
+        let dir = temp_dir("card-question-anywhere");
+        let e = employee_named("Cy");
+        let words = [
+            ("What did the last boost get us? I liked it.", true),
+            ("Fine by me.\nBut why now? Friday is busy", true),
+            ("Really?! Go ahead then.", true),
+            ("Go (or is it too soon?).", true),
+            ("Is it like https://example.com/a?b=1 or not? Go if so.", true),
+            ("Did you mean https://example.com/a?b=1?", true),
+            ("Use https://example.com/a?b=1 for it.", false),
+            ("Use (www.example.com/a?b=1&c=é), please.", false),
+            ("Use example.com/a?b=1", false),
+            ("Go ahead.", false),
+        ];
+        let runs: Vec<Run> = words.iter().map(|_| carded(&e)).map(|mut r| { r.cards[0].key = None; r }).collect();
+        let office = held_office(&dir, &e, &runs.iter().collect::<Vec<_>>()).await;
+        for ((text, asks), run) in words.iter().zip(&runs) {
+            let replies = office.answer_card(&run.id, 0, CardReply::Text { text: (*text).into() }).unwrap();
+            let s = office.db().run(&run.id).unwrap().unwrap().run;
+            assert_eq!((s.steered, s.archived_at.is_none()), (*asks, *asks), "{text}");
+            assert_eq!(replies[0].prompt.contains("this thread stays in their Inbox for your reply"), *asks, "{text}");
+        }
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn your_own_words_on_a_card_answer_it_and_wait_for_the_rest_like_a_tap() {
         let dir = temp_dir("card-text");
         let e = employee_named("Cy");
@@ -2355,6 +2481,7 @@ mod tests {
         let office = held_office(&dir, &e, &[&done]).await;
         let (input, _heard) = tokio::sync::mpsc::unbounded_channel();
         let live = chrome_wait(&e, RunState::Running);
+        fs::create_dir_all(office.run_dir(&live.id)).unwrap();
         lock(&office.0.active).insert(
             live.id.clone(),
             Active { token: "t".into(), employee_id: e.id.clone(), needs_you: vec!["Open Chrome.".into(), "Totals look off.".into()], cards: live.cards.clone(), input: Some(input), ..Default::default() },
@@ -2364,6 +2491,7 @@ mod tests {
         let a = &active[&live.id];
         assert!(!a.cards.is_empty() && a.cards.iter().all(|c| !c.is_open()));
         assert_eq!(a.needs_you, vec!["Totals look off.".to_string()], "only the answered chore leaves");
+        assert_eq!(office.kept_cards(&live.id), Some((a.cards.clone(), a.needs_you.clone())), "and stays answered if OmegaStar stops now");
         drop(active);
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -2549,7 +2677,7 @@ mod tests {
     async fn an_answer_that_sends_the_edited_draft_tells_the_employee_to_read_it_again() {
         let dir = temp_dir("card-edited-answers");
         let e = employee_named("Cy");
-        let items = CardAsk::Items { verb: "Send".into(), items: vec![CardItem { id: "r1".into(), text: "The reply".into(), about: None, when: None, recommended: true, file: None }] };
+        let items = CardAsk::Items { verb: "Send".into(), items: vec![CardItem { id: "r1".into(), text: "The reply".into(), about: None, when: None, recommended: true, file: None, edited: false }] };
         let until = now() + chrono::Duration::days(2);
         let cases: Vec<(&str, CardAsk, bool, CardReply, bool)> = vec![
             ("choice", CardAsk::Choices { choices: vec!["Send".into()], recommended: 0, details: vec![] }, true, CardReply::Choice { index: 0 }, true),
@@ -2573,6 +2701,199 @@ mod tests {
             }
             let stored = office.db().run(&report.id).unwrap().unwrap().run;
             assert!(!stored.cards[0].answer.as_ref().unwrap().text.contains("edited"), "{name}: the card's record keeps only your answer");
+            drop(office);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A finished run of `e` asking about the replies r1 to r3 on one list, each `Reply <id>`; `file` is r1's own.
+    fn listing(e: &Employee, file: Option<String>) -> Run {
+        let item = |id: &str| CardItem { id: id.into(), text: format!("Reply {id}"), about: None, when: None, recommended: true, file: None, edited: false };
+        let mut items = vec![item("r1"), item("r2"), item("r3")];
+        items[0].file = file;
+        let mut r = carded(e);
+        r.needs_you = vec!["Send these?".into()];
+        r.cards = vec![Card::new("Send these?", None, Some("ask:replies".into()), CardAsk::Items { verb: "Send".into(), items })];
+        r
+    }
+
+    fn items_of(office: &Office, run: &Run) -> Vec<(String, bool)> {
+        let CardAsk::Items { items, .. } = office.run(&run.id).unwrap().cards.remove(0).ask else { panic!("items") };
+        items.into_iter().map(|i| (i.text, i.edited)).collect()
+    }
+
+    fn tick(id: &str) -> CardReply {
+        CardReply::Items { picks: vec![ItemPick { id: id.into(), tick: true, note: None }] }
+    }
+
+    /// What an answer adds once r1 reads `text`.
+    fn told_r1(text: &str) -> String {
+        format!(" the person you work for edited r1 before answering. When you use one, use it word for word as it is here, not your version or a copy in a file.\n\nr1:\n{text}")
+    }
+
+    #[tokio::test]
+    async fn an_item_you_edit_keeps_your_words_and_the_answer_carries_them() {
+        let dir = temp_dir("item-edit");
+        let e = employee_named("Cy");
+        let report = listing(&e, None);
+        let office = held_office(&dir, &e, &[&report]).await;
+        let as_raised = |id: &str| (format!("Reply {id}"), false);
+        office.save_card_item(&report.id, 0, "r1", "Reply r1", "\n Reply r1  ").unwrap();
+        assert_eq!(items_of(&office, &report)[0], as_raised("r1"), "the same words mark nothing");
+
+        let yours = "é".repeat(cards::ITEM_CHARS);
+        office.save_card_item(&report.id, 0, "r1", "Reply r1", &format!(" {yours}\n")).unwrap();
+        assert_eq!(items_of(&office, &report), vec![(yours.clone(), true), as_raised("r2"), as_raised("r3")]);
+        assert!(office.run(&report.id).unwrap().cards[0].is_open(), "it still waits on your answer");
+
+        // Put off with Later, it can still be edited.
+        office.answer_card(&report.id, 0, CardReply::Later { until: now() + chrono::Duration::days(2) }).unwrap();
+        office.save_card_item(&report.id, 0, "r1", &yours, "Hi Bo,\n\nTuesday.").unwrap();
+
+        let replies = office.answer_card(&report.id, 0, tick("r1")).unwrap();
+        assert!(replies[0].prompt.ends_with(&format!("Your card: \"Send these?\"\nSend r1. No answer on r2, r3.{}", told_r1("Hi Bo,\n\nTuesday."))), "{}", replies[0].prompt);
+        assert_eq!(office.run(&report.id).unwrap().cards[0].answer.as_ref().unwrap().text, "Send r1. No answer on r2, r3.", "the card keeps only your answer");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_item_edit_is_refused_where_your_words_could_be_lost() {
+        let dir = temp_dir("item-edit-no");
+        let e = employee_named("Cy");
+        let (report, chosen) = (listing(&e, None), carded(&e));
+        let office = held_office(&dir, &e, &[&report, &chosen]).await;
+        let save = |base: &str, text: &str| office.save_card_item(&report.id, 0, "r1", base, text).unwrap_err();
+        let set = |state: RunState| {
+            let run = Run { state, ..office.run(&report.id).unwrap() };
+            office.db().save_run(&run).unwrap();
+        };
+        assert_eq!(office.save_card_item("nope", 0, "r1", "Reply r1", "x").unwrap_err().message, "run not found");
+        assert_eq!(office.save_card_item(&report.id, 3, "r1", "Reply r1", "x").unwrap_err().message, "That run has no such card.");
+        assert_eq!(office.save_card_item(&report.id, 0, "r9", "Reply r1", "x").unwrap_err().message, "That card has no such item.");
+        assert_eq!(office.save_card_item(&chosen.id, 0, "r1", "Reply r1", "x").unwrap_err().message, "That card has no such item.", "no list");
+
+        set(RunState::Running);
+        assert_eq!(save("Reply r1", "x").message, "It is still working, so edit the item when it finishes.");
+        set(RunState::Succeeded);
+
+        let changed = save("An older reply", "x");
+        assert_eq!((changed.code, changed.message.as_str()), (crate::error::ErrorCode::Conflict, "The item changed since you opened it, so your text was not saved. Copy it, then press Edit again."));
+        assert_eq!(save("Reply r1", " \n ").message, "There is no text to save. To leave this one out, press Cancel and untick it.");
+        assert_eq!(save("Reply r1", &"é".repeat(2001)).message, "An item is at most 2000 characters, and this has 2001. Shorten it, then save it again.");
+        assert_eq!(items_of(&office, &report)[0], ("Reply r1".to_string(), false), "nothing refused was kept");
+
+        office.answer_card(&report.id, 0, tick("r1")).unwrap();
+        assert_eq!(save("Reply r1", "x").message, "That card was already answered.");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_items_own_file_takes_your_words_when_it_holds_the_old_ones_once() {
+        let dir = temp_dir("item-edit-file");
+        let e = employee_named("Cy");
+        /// A file's name, what it held, and what your edit leaves in it.
+        type Case = (&'static str, Option<&'static [u8]>, Option<&'static [u8]>);
+        let cases: Vec<Case> = vec![
+            ("once.md", Some("# Zoë\n\nReply r1\n\nBye".as_bytes()), Some("# Zoë\n\nHi Bo\n\nBye".as_bytes())),
+            ("twice.md", Some(b"Reply r1\nReply r1"), Some(b"Reply r1\nReply r1")),
+            ("without.md", Some(b"Another reply"), Some(b"Another reply")),
+            ("clip.mp4", Some(b"Reply r1"), Some(b"Reply r1")),
+            ("unreadable.txt", Some(b"\xff Reply r1"), Some(b"\xff Reply r1")),
+            ("gone.md", None, None),
+        ];
+        for (name, was, now) in cases {
+            let sub = dir.join(name.replace('.', "-"));
+            fs::create_dir_all(&sub).unwrap();
+            let path = fs::canonicalize(&sub).unwrap().join(name);
+            if let Some(was) = was {
+                fs::write(&path, was).unwrap();
+            }
+            let report = listing(&e, Some(path.to_string_lossy().into_owned()));
+            let office = held_office(&sub, &e, &[&report]).await;
+            office.save_card_item(&report.id, 0, "r1", "Reply r1", "Hi Bo").unwrap();
+            assert_eq!(items_of(&office, &report)[0], ("Hi Bo".to_string(), true), "{name}: the card has your words");
+            assert_eq!(fs::read(&path).ok().as_deref(), now, "{name}");
+            drop(office);
+        }
+        assert_eq!(replaced_once("aaa", "aa", "b"), None, "found at two places, though they overlap");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_item_is_not_saved_when_its_file_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("item-edit-locked");
+        let e = employee_named("Cy");
+        let locked = dir.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        let path = fs::canonicalize(&locked).unwrap().join("reply.md");
+        fs::write(&path, "Reply r1").unwrap();
+        let report = listing(&e, Some(path.to_string_lossy().into_owned()));
+        let office = held_office(&dir, &e, &[&report]).await;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = office.save_card_item(&report.id, 0, "r1", "Reply r1", "Hi Bo").unwrap_err().message;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.starts_with("Could not save it"), "{refused}");
+        assert_eq!(items_of(&office, &report)[0], ("Reply r1".to_string(), false));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "Reply r1");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn every_way_an_answer_reaches_its_employee_carries_the_items_you_edited() {
+        let dir = temp_dir("item-edit-paths");
+        let e = employee_named("Cy");
+        let two = |topic: &str| {
+            let mut r = listing(&e, None);
+            r.cards[0].key = Some(topic.into());
+            r.cards.push(Card::new("Post the recap?", None, None, CardAsk::Choices { choices: vec!["Post".into()], recommended: 0, details: vec![] }));
+            r
+        };
+        let (held, typed) = (two("ask:held"), two("ask:typed"));
+        // Three asking the same thing: the one you answer, one that finished and one still working.
+        let (asked, same) = (listing(&e, None), listing(&e, None));
+        let office = held_office(&dir, &e, &[&held, &typed, &asked, &same]).await;
+        let (input, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let live = Run { state: RunState::Running, ..listing(&e, None) };
+        lock(&office.0.active).insert(live.id.clone(), Active { token: "t".into(), employee_id: e.id.clone(), cards: live.cards.clone(), input: Some(input), ..Default::default() });
+        for r in [&held, &typed, &asked] {
+            office.save_card_item(&r.id, 0, "r1", "Reply r1", "Hi Zoë").unwrap();
+        }
+        let told = told_r1("Hi Zoë");
+
+        assert!(office.answer_card(&held.id, 0, tick("r1")).unwrap().is_empty(), "held for the other card");
+        let replies = office.answer_card(&held.id, 1, CardReply::Choice { index: 0 }).unwrap();
+        assert!(replies[0].prompt.contains(&format!("{told}\n\nYour card: \"Post the recap?\"")), "{}", replies[0].prompt);
+
+        office.answer_card(&typed.id, 0, tick("r1")).unwrap();
+        let reply = office.reply_to_run(&typed.id, "Thanks.", false, vec![]).unwrap();
+        assert!(reply.prompt.ends_with(&format!("{told}\n\nThanks.")), "{}", reply.prompt);
+
+        let replies = office.answer_card(&asked.id, 0, tick("r1")).unwrap();
+        assert_eq!(replies.iter().filter(|r| r.prompt.ends_with(&told)).count(), 2, "the same item on another card goes out in your words too");
+        assert_eq!(items_of(&office, &same)[0], ("Hi Zoë".to_string(), true));
+        let message: Value = serde_json::from_str(&heard.try_recv().unwrap()).unwrap();
+        assert!(message["message"]["content"].as_str().unwrap().ends_with(&told), "{message}");
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_no_or_later_says_nothing_of_the_items_you_edited() {
+        let dir = temp_dir("item-edit-no-answer");
+        let e = employee_named("Cy");
+        for (name, reply) in [("no", CardReply::Reject), ("later", CardReply::Later { until: now() + chrono::Duration::days(2) })] {
+            let sub = dir.join(name);
+            fs::create_dir_all(&sub).unwrap();
+            let report = listing(&e, None);
+            let office = held_office(&sub, &e, &[&report]).await;
+            office.save_card_item(&report.id, 0, "r1", "Reply r1", "Hi Bo").unwrap();
+            let replies = office.answer_card(&report.id, 0, reply).unwrap();
+            assert!(replies.iter().all(|r| !r.prompt.contains("edited")), "{name}: {:?}", replies.iter().map(|r| &r.prompt).collect::<Vec<_>>());
             drop(office);
         }
         let _ = fs::remove_dir_all(&dir);

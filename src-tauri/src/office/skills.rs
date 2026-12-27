@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// What a tidy decided about the long file `f` points to, if one did; none for any other finding. Pure.
+fn decision_on<'a>(f: &HealthFinding, decided: &'a [SizeDecision]) -> Option<&'a SizeDecision> {
+    let at = (f.skill.as_deref()?, f.file.as_deref()?);
+    decided.iter().find(|d| f.kind == HealthKind::TooLong && (d.skill.as_str(), d.file.as_str()) == at)
+}
+
 impl Office {
     fn employee(&self, id: &str) -> Result<Employee> {
         self.db().employee(id)?.ok_or_else(|| AppError::not_found("employee not found"))
@@ -15,32 +21,47 @@ impl Office {
     /// What can be noticed about the employee's skills and notes without a model (see `health`). A skill file a tidy
     /// left getting long, saying why, is measured each time but flagged again only once it grows by more than half
     /// past the size it was left at.
-    pub fn skill_health(&self, employee_id: &str) -> Result<SkillHealth> {
-        let mut h = self.measured_health(employee_id)?;
+    pub fn skill_health(&self, employee_id: &str) -> Result<Vec<HealthFinding>> {
+        let mut findings = self.measured_health(employee_id)?;
         let decided = self.db().size_decisions(employee_id)?;
-        let dir = self.employee_dir(employee_id);
-        let settled = |f: &HealthFinding| {
-            let (Some(skill), Some(file)) = (f.skill.as_deref(), f.file.as_deref()) else { return false };
-            let size = tidy::file_size(&dir, skill, file);
-            decided.iter().any(|d| d.skill == skill && d.file == file && size.is_some_and(|n| !tidy::grew_by_half(d.size, n)))
-        };
-        h.findings.retain(|f| f.kind != HealthKind::TooLong || !settled(f));
-        Ok(h)
+        findings.retain(|f| !decision_on(f, &decided).is_some_and(|d| self.still_holds(employee_id, d)));
+        Ok(findings)
+    }
+
+    /// The findings a tidy is shown: those of `skill_health`, and each long file an earlier tidy kept as it was, with
+    /// the reason it gave, so it is kept for a reason once and not for ever. None of these starts a tidy by itself.
+    pub(super) fn findings_for_tidy(&self, employee_id: &str) -> Result<Vec<HealthFinding>> {
+        let mut findings = self.measured_health(employee_id)?;
+        let decided = self.db().size_decisions(employee_id)?;
+        findings.retain_mut(|f| match decision_on(f, &decided) {
+            Some(d) if d.outcome == SizeOutcome::Kept => {
+                f.detail += &format!(" You already kept it long once, saying: \"{}\" Do not give a reason again: rewrite or cut it now, or propose a split.", d.reason);
+                true
+            }
+            Some(d) => !self.still_holds(employee_id, d),
+            None => true,
+        });
+        Ok(findings)
+    }
+
+    /// Whether what a tidy decided about a long file still stands: the file has not grown by more than half since.
+    pub(super) fn still_holds(&self, employee_id: &str, d: &SizeDecision) -> bool {
+        tidy::file_size(&self.employee_dir(employee_id), &d.skill, &d.file).is_some_and(|n| !tidy::grew_by_half(d.size, n))
     }
 
     /// Everything the health check finds on the employee's skills and notes, long files a tidy decided about included.
-    pub(super) fn measured_health(&self, employee_id: &str) -> Result<SkillHealth> {
+    pub(super) fn measured_health(&self, employee_id: &str) -> Result<Vec<HealthFinding>> {
         let e = self.employee(employee_id)?;
         let at = now();
         let (edits, checks, (used, counted_since)) = {
             let db = self.db();
             (db.edits_since(&e.id, at - chrono::Duration::hours(24))?, db.checks(&e.id, Some(CheckState::Open))?, db.skill_use(&e.id)?)
         };
-        let mut h = health::check(&self.skills_dir(&e.id), &self.employee_dir(&e.id).join("workspace"), &e.slug, &edits, &used, counted_since, at);
-        h.findings.extend(health::overdue_checks(&checks, at));
-        h.findings.extend(self.old_files(&e.id, at));
-        h.findings.sort_by(|a, b| (a.kind, &a.skill, &a.file).cmp(&(b.kind, &b.skill, &b.file)));
-        Ok(h)
+        let mut findings = health::check(&self.skills_dir(&e.id), &self.employee_dir(&e.id).join("workspace"), &e.slug, &edits, &used, counted_since, at);
+        findings.extend(health::overdue_checks(&checks, at));
+        findings.extend(self.old_files(&e.id, at));
+        findings.sort_by(|a, b| (a.kind, &a.skill, &a.file).cmp(&(b.kind, &b.skill, &b.file)));
+        Ok(findings)
     }
 
     /// The employee's old-files finding, measured at most once a minute (see `Inner::old_files`).
@@ -100,8 +121,8 @@ impl Office {
         let early = change(read.as_deref());
         self.edit_point(EditPoint::Editing);
         let db = self.db();
-        // The company page and shared references are also written under `company_writing` alone (a keeper's
-        // `edit_reference`, a carried card), so take it after the store and before the read the write trusts.
+        // The page is also written under `company_writing` alone (your save in You), so take it after the store and
+        // before the read the write trusts.
         let _writing = (skill == own_skills::COMPANY).then(|| lock(&self.0.company_writing));
         let now = fs::read_to_string(&path).ok();
         let text = if now == read { early } else { change(now.as_deref()) }?;
@@ -237,8 +258,9 @@ impl Office {
     }
 
     /// Reverts every skill change a run made, back to the state before it, apart from a file whose place the run
-    /// changed has changed again since: that one stays as it is and is listed in `kept`. For an Organize run, the
-    /// imports it consumed wait in `imports/` again.
+    /// changed has changed again since: that one stays as it is and is listed in `kept`, with the files of its skill
+    /// changed at the same moment, which it may count on. For an Organize run, the imports it consumed wait in
+    /// `imports/` again.
     pub fn revert_run(&self, run_id: &str) -> Result<RunUndone> {
         let run = self.run(run_id)?;
         if !run.state.is_finished() {
@@ -247,10 +269,13 @@ impl Office {
         let revs: Vec<SkillRevision> = self.db().revisions(&run.employee_id)?.into_iter().filter(|r| r.run_id.as_deref() == Some(run_id)).collect();
         // Newest first, each keeping what changed since in other places; one whose place changed again stays.
         let (mut n, mut kept) = (0, Vec::<SkillFileRef>::new());
-        for r in &revs {
+        let dir = self.employee_dir(&run.employee_id);
+        let moved_on = |r: &SkillRevision| own_skills::recorded_path(&dir, &r.change.skill, &r.change.file).is_ok_and(|p| undone(r, fs::read_to_string(p).ok().as_deref()).is_none());
+        let together = revs.chunk_by(|a, b| a.at == b.at && a.change.skill == b.change.skill);
+        for (r, stays) in together.flat_map(|rs| { let stays = rs.iter().any(moved_on); rs.iter().map(move |r| (r, stays)) }) {
             let clashed = std::cell::Cell::new(false);
             let (rev, _) = self.revise(&run.employee_id, &r.change.skill, &r.change.file, None, |now| {
-                let undo = undone(r, now);
+                let undo = undone(r, now).filter(|_| !stays);
                 clashed.set(undo.is_none());
                 Ok(undo.unwrap_or_else(|| now.map(String::from)))
             })?;
@@ -374,8 +399,24 @@ impl Office {
         let skill = text("skill").unwrap_or("");
         let file = text("file").filter(|f| !f.is_empty()).unwrap_or("SKILL.md");
         let edit = SkillEdit::from_args(args)?;
+        self.own_file(caller, skill, file)?;
+        let what = format!("{skill}/{file}");
+        let (rev, now) = self.revise(&caller.id, skill, file, Some(caller_run), |now| edit.apply(&what, now).map(Some))?;
+        let mut out = json!({ "changed": rev.is_some(), "skill": skill, "file": file, "version": now.as_deref().map(version) });
+        if let Some(note) = rev.zip(now).and_then(|(r, now)| over_limit(&caller.slug, skill, file, r.before.as_deref().unwrap_or_default(), &now)) {
+            out["note"] = note.into();
+        }
+        Ok(out)
+    }
+
+    /// The path of `file` in the caller's own skill `skill`, for a tool that changes it: never `omega-skill-craft`, the
+    /// company page, what they own or their notes, nor a link out of their skills.
+    pub(super) fn own_file(&self, caller: &Employee, skill: &str, file: &str) -> Result<PathBuf> {
         if own_skills::guarded(skill) || skill == own_skills::NOTES {
             return Err(AppError::invalid(format!("'{skill}' is not one of your skills")));
+        }
+        if skill == own_skills::CRAFT_NAME {
+            return Err(AppError::invalid("omega-skill-craft is managed by OmegaStar"));
         }
         let dir = self.employee_dir(&caller.id);
         let path = own_skills::recorded_path(&dir, skill, file)?;
@@ -383,9 +424,7 @@ impl Office {
         if path.ancestors().take_while(|p| *p != skills).any(own_skills::is_link) {
             return Err(AppError::invalid(format!("{skill}/{file} is a link out of your skills")));
         }
-        let what = format!("{skill}/{file}");
-        let (rev, now) = self.revise(&caller.id, skill, file, Some(caller_run), |now| edit.apply(&what, now).map(Some))?;
-        Ok(json!({ "changed": rev.is_some(), "skill": skill, "file": file, "version": now.as_deref().map(version) }))
+        Ok(path)
     }
 
     /// Files the run changed with `edit_skill` that `changes` does not show, as when OmegaStar put back what a tidy
@@ -405,6 +444,16 @@ impl Office {
             })
             .collect()
     }
+}
+
+/// What an edit that made a page longer than it may be (`health::page_limit`) hears, so the lesson is folded in while
+/// it is fresh. `None` for a page within its limit, one the edit did not lengthen, and a file that is no page. Pure.
+fn over_limit(slug: &str, skill: &str, file: &str, was: &str, now: &str) -> Option<String> {
+    let (old, size) = (was.chars().count(), now.chars().count());
+    let limit = crate::health::page_limit(slug, skill, file, now).filter(|l| size > *l && size > old)?;
+    Some(format!(
+        "The edit is saved. The page now holds {size} characters and its limit is {limit}. Before this run ends, take out at least what you added: fold it into the principle or step it belongs to, or move detail only some runs need to a file the step points to."
+    ))
 }
 
 /// A point in an edit of a skill file where a test can stop it (`Inner::edit_hook`).
@@ -588,17 +637,123 @@ pub(super) fn made_change(transcript: &str, path: &Path, employee_dir: &Path) ->
     edits_file(&file_calls(transcript), path, employee_dir)
 }
 
-/// As `made_change`, with every shell command naming `path` counted, reads too: for a guarded file, where putting
-/// back an edit the run only read costs less than letting one it wrote stand. A file in a folder beside the
-/// employees' own (a shared reference) is named by that folder, so removing the folder counts. Pure.
-pub(super) fn may_have_written(transcript: &str, path: &Path, employee_dir: &Path) -> bool {
-    let calls = file_calls(transcript);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let shared = employee_dir.parent().and_then(|all| path.strip_prefix(all).ok()).and_then(|rel| rel.components().next());
-    let near = if path.parent() == Some(employee_dir) { name } else { format!("../{}", shared.map_or(name, |c| c.as_os_str().to_string_lossy().into_owned())) };
-    let full = path.to_string_lossy();
-    let named = calls.iter().any(|(tool, input)| tool == "Bash" && input["command"].as_str().is_some_and(|c| c.contains(full.as_ref()) || c.contains(&near)));
-    named || edits_file(&calls, path, employee_dir)
+/// What one attempt of a run did to files by its own calls (`file_calls`), for telling whose a change to a guarded
+/// file is.
+pub(super) struct FileCalls {
+    calls: Vec<(String, Value)>,
+    employee_dir: PathBuf,
+    /// The names of the shared references on disk.
+    references: Vec<String>,
+}
+
+impl FileCalls {
+    pub(super) fn of(transcript: &str, employee_dir: &Path) -> Self {
+        let references = employee_dir.parent().map(own_skills::reference_names).unwrap_or_default();
+        Self { calls: file_calls(transcript), employee_dir: employee_dir.to_path_buf(), references }
+    }
+
+    /// The calls may have written the file at `path`: as `made_change`, or in a way that hides its lines (`hides`).
+    pub(super) fn may_have_written(&self, path: &Path) -> bool {
+        self.hides(path) || edits_file(&self.calls, path, &self.employee_dir)
+    }
+
+    /// The calls may have changed lines of the file at `path` that they do not show (`show`): a shell command naming it
+    /// that may write (`shell::only_reads`), a script they wrote that names it and then ran, a Write of the whole file,
+    /// which leaves out the lines it drops, or an edit with no words at an end of its old or new text, or with a line
+    /// break after only one of them, since it may change the text beside it too, or one whose texts are not given, as
+    /// Codex's are not.
+    pub(super) fn hides(&self, path: &Path) -> bool {
+        let target = lexical(path);
+        let ran = |script: &Path| script.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.writing_commands().any(|c| c.contains(n)));
+        let reaches_past = |edit: &Value| {
+            let [Some(old), Some(new)] = [&edit["old_string"], &edit["new_string"]].map(Value::as_str) else { return true };
+            let ends = [old.lines().next(), old.lines().last(), new.lines().next(), new.lines().last()];
+            old.ends_with('\n') != new.ends_with('\n') || ends.iter().any(|l| l.is_none_or(|l| words(l).is_empty()))
+        };
+        self.writing_commands().any(|c| self.names(c, path))
+            || self.calls.iter().any(|(tool, input)| {
+                let Some(file) = input["file_path"].as_str().map(|f| lexical(&self.employee_dir.join(f))) else { return false };
+                match tool.as_str() {
+                    "Write" => file == target || (input["content"].as_str().is_some_and(|text| self.names(text, path)) && ran(&file)),
+                    "Edit" | "MultiEdit" => file == target && input["edits"].as_array().map_or_else(|| reaches_past(input), |edits| edits.iter().any(reaches_past)),
+                    _ => false,
+                }
+            })
+    }
+
+    /// `text`, a command or a script, names the file at `path`: by its name when it is the employee's own, and else from
+    /// the employee's folder, from the employees' folder or in full. Naming the folder that holds it counts too, since a
+    /// command may remove it or change all in it, unless it is only to reach another file there (`cd ../references`,
+    /// then that file's name). Case is set aside, as a Mac's disk does.
+    fn names(&self, text: &str, path: &Path) -> bool {
+        let low = |s: &str| s.to_ascii_lowercase();
+        let (text, name) = (low(text), low(path.file_name().and_then(|n| n.to_str()).unwrap_or_default()));
+        let shared = self.employee_dir.parent().filter(|_| path.parent() != Some(&self.employee_dir));
+        let Some((all, top)) = shared.and_then(|all| Some((low(&all.to_string_lossy()), low(path.strip_prefix(all).ok()?.iter().next()?.to_str()?)))) else {
+            return text.contains(&name);
+        };
+        let from_there = text.contains("cd ..") || text.match_indices(&all).any(|(i, _)| !text[i + all.len()..].starts_with('/'));
+        let (in_all, in_top) = (format!("{all}/"), format!("{top}/"));
+        let by_itself = |before: &str| !before.ends_with(&in_top) && !before.ends_with(|c: char| c.is_alphanumeric() || "-_".contains(c));
+        let another = self.references.iter().map(|r| low(r)).any(|r| r != name && text.match_indices(&r).any(|(i, _)| by_itself(&text[..i])));
+        text.match_indices(&top).any(|(i, _)| {
+            let (before, after) = (&text[..i], &text[i + top.len()..]);
+            let inside = after.strip_prefix('/').unwrap_or_default();
+            let inside = inside[..inside.find(|c: char| c.is_whitespace() || "'\"`;|&()<>".contains(c)).unwrap_or(inside.len())].trim_start_matches(['.', '/']);
+            let reaches = top == name || inside == name || inside.contains(['*', '?', '[', '{', '$']) || (inside.is_empty() && (text.contains(&name) || !another));
+            reaches && (from_there || before.ends_with("../") || before.ends_with(&in_all))
+        })
+    }
+
+    /// The calls hold the words of `line`: in a shell command that may write, in a file they wrote (which may be a
+    /// script), or in what an edit of the file at `path` took out or put in. Marks and spacing are set aside, since a
+    /// command quotes a line in its own way. `since` is what the file lost and gained while the run was at work
+    /// (`guarded::changes`).
+    pub(super) fn show(&self, path: &Path, line: &str, since: &[HashSet<String>; 2]) -> bool {
+        let said = words(line);
+        if said.is_empty() {
+            return false;
+        }
+        let target = lexical(path);
+        let edited = |edit: &Value| {
+            let [old, new] = ["old_string", "new_string"].map(|k| edit[k].as_str().map_or(vec![], |text| text.split('\n').map(|l| l.trim_end_matches('\r')).collect::<Vec<_>>()));
+            let quoted = super::guarded::matched(&old, &new);
+            let taken_out = old.iter().enumerate().filter(|(i, _)| quoted.iter().all(|(o, _)| o != i));
+            let put_in = new.iter().enumerate().filter(|(i, _)| quoted.iter().all(|(_, n)| n != i));
+            // A line it only quotes is as it was, unless it is at an end of one text and not of the other: it may be part
+            // of a line, which the edit then split in two or ran together with the next.
+            let ends = |at: usize, text: &[&str]| [at == 0, at + 1 == text.len()];
+            let part = quoted.iter().filter(|(o, n)| {
+                ends(*o, &old).into_iter().zip(ends(*n, &new)).any(|(was, is)| {
+                    let (short, long) = (&since[usize::from(was)], &since[usize::from(is)]);
+                    was != is && short.iter().any(|s| s.contains(old[*o]) && long.iter().any(|l| l != s && l.contains(s)))
+                })
+            });
+            taken_out.chain(put_in).map(|(_, l)| *l).chain(part.map(|(o, _)| old[*o])).map(words).any(|l| !l.is_empty() && (l.contains(&said) || said.contains(&l)))
+        };
+        self.writing_commands().any(|c| words(c).contains(&said))
+            || self.calls.iter().any(|(tool, input)| match tool.as_str() {
+                "Write" => input["content"].as_str().is_some_and(|t| words(t).contains(&said)),
+                "Edit" | "MultiEdit" if input["file_path"].as_str().is_some_and(|f| lexical(&self.employee_dir.join(f)) == target) => {
+                    edited(input) || input["edits"].as_array().into_iter().flatten().any(edited)
+                }
+                _ => false,
+            })
+    }
+
+    /// A shell command among the calls names the file at `path` and removes or moves files.
+    pub(super) fn removes(&self, path: &Path) -> bool {
+        self.writing_commands().any(|c| super::shell::removes(c) && self.names(c, path))
+    }
+
+    fn writing_commands(&self) -> impl Iterator<Item = &str> {
+        self.calls.iter().filter(|(tool, _)| tool == "Bash").filter_map(|(_, input)| input["command"].as_str()).filter(|c| !super::shell::only_reads(c))
+    }
+}
+
+/// The letters and digits of `text`, by which two spellings of a line are told to be the same. Pure.
+pub(super) fn words(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
 /// One of `calls` is a Write, Edit or MultiEdit of the file at `path`.
@@ -844,6 +999,16 @@ mod tests {
         assert_eq!(notes_history(&o, &ada.id), vec![row(id, was, "# Notes\n\n"), row(id, "# Notes\n\n", was)]);
     }
 
+    #[test]
+    fn an_edit_that_makes_a_page_too_long_hears_so_at_once() {
+        let (short, long) = ("é".repeat(5_990), "é".repeat(6_010));
+        let note = over_limit("ada", "ada-billing", "SKILL.md", &short, &long).unwrap();
+        assert!(note.contains("now holds 6010 characters and its limit is 6000") && note.contains("take out at least what you added"), "{note}");
+        assert!(over_limit("ada", "ada-billing", "SKILL.md", &long, &short).is_none() && over_limit("ada", "ada-billing", "SKILL.md", &format!("{long}é"), &long).is_none(), "one that makes it shorter does not");
+        assert!(over_limit("ada", "ada-billing", "examples.md", &short, &long).is_none(), "nor one of a file only some runs open");
+        assert!(over_limit("ada", "ada", "SKILL.md", &short[..8_000], &short).is_some_and(|n| n.contains("limit is 4000")), "the role skill holds less");
+    }
+
     #[tokio::test]
     async fn edit_skill_changes_nothing_unless_old_is_in_the_file_once() {
         let o = office();
@@ -920,13 +1085,13 @@ mod tests {
         assert!(wrote(&edit, page), "a relative path is taken from the employee's folder");
         let bash = [call("t1", "Bash", json!({ "command": "cat >> ../CLAUDE.md <<'EOF'\n- A line.\nEOF" })), result("t1", false)];
         assert!(!wrote(&bash, page), "a shell command is never enough");
-        assert!(may_have_written(&bash.join("\n"), page, employee_dir), "though a guarded file counts it");
+        assert!(FileCalls::of(&bash.join("\n"), employee_dir).may_have_written(page), "though a guarded file counts it");
         let reference = Path::new("/office/employees/references/forums.md");
         for command in ["sed -i '' 's/a/b/' ../references/forums.md", "rm -rf ../references", "cd ../references && echo x >> forums.md"] {
             let shell = [call("t1", "Bash", json!({ "command": command })), result("t1", false)];
-            assert!(may_have_written(&shell.join("\n"), reference, employee_dir), "a shared reference is named by its folder: {command}");
+            assert!(FileCalls::of(&shell.join("\n"), employee_dir).may_have_written(reference), "a shared reference is named by its folder: {command}");
         }
-        assert!(!may_have_written(&bash.join("\n"), reference, employee_dir), "a command on the page names no reference");
+        assert!(!FileCalls::of(&bash.join("\n"), employee_dir).may_have_written(reference), "a command on the page names no reference");
         let multi = [call("t1", "MultiEdit", json!({ "file_path": "what-you-own.md", "edits": [] })), result("t1", false)];
         assert!(wrote(&multi, own));
 
@@ -956,10 +1121,118 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_read_of_a_guarded_file_is_still_a_possible_write() {
+    fn a_shell_read_of_a_guarded_file_is_no_write() {
         let employee_dir = Path::new("/office/employees/e1");
-        let read = [call("t1", "Bash", json!({ "command": "grep -n Delivery ../CLAUDE.md" })), result("t1", false)].join("\n");
-        assert!(may_have_written(&read, Path::new("/office/employees/CLAUDE.md"), employee_dir), "a guarded file still counts a read");
+        let page = Path::new("/office/employees/CLAUDE.md");
+        let wrote = |command: &str| FileCalls::of(&[call("t1", "Bash", json!({ "command": command })), result("t1", false)].join("\n"), employee_dir).may_have_written(page);
+        assert!(!wrote("grep -n Delivery ../CLAUDE.md"));
+        assert!(wrote("grep -v Delivery ../CLAUDE.md > page.md && mv page.md ../CLAUDE.md"));
+    }
+
+    #[test]
+    fn a_way_of_writing_a_guarded_file_that_hides_its_lines_is_told_from_one_that_shows_them() {
+        let employee_dir = Path::new("/office/employees/e1");
+        let forums = Path::new("/office/employees/references/forums.md");
+        let bash = |command: &str| ("Bash", json!({ "command": command }));
+        let edit = |old: &str, new: &str| ("Edit", json!({ "file_path": "../references/forums.md", "old_string": old, "new_string": new }));
+        let write = |file: &str, content: &str| ("Write", json!({ "file_path": file, "content": content }));
+        let calls = |made: &[(&str, Value)]| {
+            let lines: Vec<String> = made.iter().enumerate().flat_map(|(i, (tool, input))| [call(&format!("t{i}"), tool, input.clone()), result(&format!("t{i}"), false)]).collect();
+            FileCalls { references: vec!["forums.md".into(), "voice.md".into()], ..FileCalls::of(&lines.join("\n"), employee_dir) }
+        };
+        for hidden in [
+            vec![bash("sed -i '' 's/a/b/' ../references/forums.md")],
+            vec![bash("cd .. && sed -i '' 's/a/b/' references/forums.md")],
+            vec![bash("cd /office/employees && sed -i '' 's/a/b/' references/forums.md")],
+            vec![bash("cd '/office/employees/references' && sed -i '' 's/a/b/' forums.md")],
+            vec![write("workspace/fix.sh", "sed -i '' 's/a/b/' ../references/forums.md"), bash("sh workspace/fix.sh")],
+            vec![bash("rm -rf ../references && echo done >> workspace/notes.md")],
+            vec![bash("grep -rl a ../references | xargs sed -i '' 's/a/b/'; python3 /tmp/count.py ../references/voice.md ../CLAUDE.md")],
+            vec![bash("sed -i '' 's/a/b/' ../references/./Forums.md")],
+            vec![bash("for f in ../references/*.md; do sed -i '' 's/a/b/' \"$f\"; done; echo done >> workspace/notes.md")],
+            vec![bash("python3 -c \"import pathlib; p = pathlib.Path('/office/employees/references') / 'forums.md'; p.write_text('')\"")],
+            vec![write("../references/forums.md", "# Forums\n")],
+            vec![edit(" on Mondays", "")],
+            vec![edit("- One (old)\n- Two", "\n- Two")],
+            vec![edit("- One\n- Two\n", "- One")],
+            vec![edit("- One", "- One\n")],
+            vec![edit("- ", "- Say ")],
+            vec![("Edit", json!({ "file_path": "../references/forums.md" }))],
+            vec![("MultiEdit", json!({ "file_path": "../references/forums.md", "edits": [{ "old_string": "- One\n", "new_string": "" }] }))],
+        ] {
+            assert!(calls(&hidden).hides(forums), "{hidden:?}");
+        }
+        for shown in [
+            vec![edit("- One\n", "- One\n- Two\n")],
+            vec![("MultiEdit", json!({ "file_path": "../references/forums.md", "edits": [{ "old_string": "- One", "new_string": "- Two" }] }))],
+            vec![bash("cat ../references/forums.md")],
+            vec![bash("python3 check.py skills/notes/references/forums.md")],
+            vec![bash("python3 -c \"print(open('/office/employees/references/voice.md').read())\"")],
+            vec![bash("sed -i '' 's/a/b/' ../references/voice.md")],
+            vec![bash("cd ../references && python3 /tmp/count.py voice.md")],
+            vec![bash("cd .. && python3 /tmp/count.py references/voice.md CLAUDE.md")],
+            vec![write("workspace/count.py", "print(len((Path('../references') / 'voice.md').read_text()))"), bash("python3 workspace/count.py")],
+            vec![write("workspace/notes.md", "See ../references/forums.md"), bash("python3 report.py")],
+        ] {
+            assert!(!calls(&shown).hides(forums), "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_runs_calls_show_the_lines_they_write_and_not_those_they_read() {
+        let employee_dir = Path::new("/office/employees/e1");
+        let forums = Path::new("/office/employees/references/forums.md");
+        let line = "- Say \"hello\" first (Ada, 5 Nov 2026)";
+        let shows = |tool: &str, input: Value| FileCalls::of(&[call("t1", tool, input), result("t1", false)].join("\n"), employee_dir).show(forums, line, &Default::default());
+        assert!(shows("Bash", json!({ "command": r#"printf '%s\n' "- Say \"hello\" first (Ada, 5 Nov 2026)" >> ../references/forums.md"# })), "however the command quotes it");
+        assert!(shows("Write", json!({ "file_path": "workspace/add.py", "content": format!("LINE = '{line}'") })), "a script it wrote and ran");
+        assert!(shows("Edit", json!({ "file_path": "../references/forums.md", "old_string": "- Say hi", "new_string": "- Say \"hello\"" })), "part of the line");
+        assert!(!shows("Edit", json!({ "file_path": "notes.md", "old_string": "- Say hi", "new_string": line })), "an edit of another file");
+        assert!(!shows("Bash", json!({ "command": format!("grep -n '{line}' ../references/forums.md") })));
+        assert!(!shows("Bash", json!({ "command": "sed -i '' 's/hi/hey/' ../references/forums.md" })));
+    }
+
+    /// An edit of a file alone accounts for each line the file lost and gained, whole or in part, split or run together,
+    /// and for none of those it only quotes around its change, when another run then takes one out, adds to it or rewords it.
+    #[test]
+    fn an_edit_shows_the_lines_it_changes_and_not_those_it_only_quotes() {
+        let forums = Path::new("/office/employees/references/forums.md");
+        let file = "- One\n- Post on Mondays\n- Three\n- Three\n- Last\n".to_string();
+        let calls = |edits: &[(&str, &str)]| {
+            let edits: Vec<Value> = edits.iter().map(|(old, new)| json!({ "old_string": old, "new_string": new })).collect();
+            let input = json!({ "file_path": forums, "edits": edits });
+            FileCalls::of(&[call("t1", "MultiEdit", input), result("t1", false)].join("\n"), Path::new("/office/employees/e1"))
+        };
+        for edits in [
+            vec![("- One\n- Post on Mondays\n", "- Post on Mondays\n")],
+            vec![("- One\n- Post on Mondays", "- Post on Mondays\n- One")],
+            vec![("- One\n- Post on Mondays", "- One - Post on Mondays")],
+            vec![("Mondays", "Mondays and Fridays")],
+            vec![("- Three\n- Three\n", "- Three\n")],
+            vec![("- Post", "- Post\n- More")],
+            vec![("Post on Mondays", "Be brief\nPost on Mondays")],
+            vec![("ost on", "ost\n- Then on")],
+            vec![("on", "on\n")],
+            vec![("- One\n- Post", "- One")],
+            vec![("- One\n- Post on Mondays\n", "- One")],
+            vec![("- One\n- Post", "- 1\n- Post"), ("- Post on Mondays\n- Three", "- Three")],
+        ] {
+            let after = edits.iter().fold(file.clone(), |text, (old, new)| text.replacen(old, new, 1));
+            let since = super::super::guarded::changes(Some(&file), Some(&after));
+            let calls = calls(&edits);
+            assert!(calls.hides(forums) || since.iter().flatten().all(|line| calls.show(forums, line, &since)), "{edits:?}: {since:?}");
+        }
+        let line = "- Post on Mondays";
+        for (old, new) in [("- One\n- Post on Mondays\n- Three", "- 1\n- Post on Mondays\n- 3"), ("- One\n- Post", "- 1\n- Post"), (line, "- Post on Mondays\n- More")] {
+            for then in ["", "- Post on Mondays and Fridays\n", "- Fridays\n"] {
+                let after = file.replacen(old, new, 1).replacen("- Post on Mondays\n", then, 1);
+                let since = super::super::guarded::changes(Some(&file), Some(&after));
+                let calls = calls(&[(old, new)]);
+                assert!(!calls.hides(forums) && since[0].contains(line), "{old:?} to {new:?}, then {then:?}: {since:?}");
+                let shown: Vec<_> = [line, then.trim_end()].into_iter().filter(|l| calls.show(forums, l, &since)).collect();
+                assert!(shown.is_empty(), "{old:?} to {new:?}, then {then:?}: {shown:?}");
+            }
+        }
     }
 
     /// The file two runs both change in the tests below, before either does.
@@ -1297,7 +1570,7 @@ mod tests {
         ]})
         .to_string();
         let home = Path::new("employee");
-        assert!(may_have_written(&log, &home.join("what-you-own.md"), home));
+        assert!(FileCalls::of(&log, home).may_have_written(&home.join("what-you-own.md")));
         assert!(made_change(&log, &home.join("skills/ada/SKILL.md"), home));
         assert!(harness::own_calls(&log).is_empty());
     }

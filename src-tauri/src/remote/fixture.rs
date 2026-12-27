@@ -4,7 +4,7 @@
 //! has its alert. Held for an hour, so nothing it queues starts.
 
 use super::api::{self, Kind, Ops, Request};
-use crate::fixtures::{acme, employee, employee_named, open_office, person, task, temp_dir};
+use crate::fixtures::{acme, employee, employee_named, open_office, person, task, temp_dir, TempFolder};
 use crate::model::*;
 use crate::office::Office;
 use crate::store::Store;
@@ -26,6 +26,8 @@ pub struct Fixture {
     pub ada: String,
     /// Ada asks "Order the spare parts?" with a choice card that shows a file and an image.
     pub carded: String,
+    /// Ada asks which of three replies to send, `r1` to `r3`, on a list card.
+    pub listed: String,
     /// Ada was blocked from publishing the menu.
     pub blocked: String,
     /// Ada's tidy proposes a change.
@@ -34,21 +36,18 @@ pub struct Fixture {
     pub failed: String,
     /// Ada's finished run with nothing open.
     pub done: String,
-    /// A conversation you started that Ada answered, with nothing open.
+    /// A conversation you started that Ada answered with an image, `shelves`, and nothing open.
     pub answered: String,
+    /// The image in Ada's answer, as she wrote its path.
+    pub shelves: String,
     /// Ada's weekly review: her number with what worked, what didn't and next week's change, and a card asking to
     /// pause her Nightly stock count, a routine with no run in the Inbox.
     pub review: String,
     /// Ada's open proposals: Cy's and Dee's hires, Eve's, which offers giving Ada a new responsibility instead, and
     /// Fay's, which offers widening the one Ada has.
     pub proposals: [String; 4],
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-        let _ = fs::remove_dir_all(&self.backups);
-    }
+    /// Removes `dir` and `backups` once the office has closed.
+    _folders: [TempFolder; 2],
 }
 
 /// A finished run of `e`'s, in `state`.
@@ -134,23 +133,62 @@ fn widen_proposal(from: &Employee, name: &str) -> HireProposal {
     HireProposal { extend: Some(extend), ..proposal(from, name) }
 }
 
+/// A routine of `e`'s that is on.
+pub fn routine(e: &Employee, id: &str, label: &str, cron: &str) -> Schedule {
+    Schedule {
+        id: id.into(),
+        employee_id: e.id.clone(),
+        label: label.into(),
+        cron: cron.into(),
+        instruction: "Count the stock.".into(),
+        enabled: true,
+        created_at: None,
+        misfire: Misfire::CatchUp,
+        quiet: true,
+        model: None,
+        effort: None,
+        review: false,
+        office: false,
+        active_hours: false,
+        condition: None,
+        set_by_manager: false,
+        unattended: false,
+        condition_log: None,
+        next_fire: None,
+    }
+}
+
 impl Fixture {
+    /// Puts Ada to work on a reply in a conversation named Spring stocktake, with two messages written.
+    pub fn at_work(&self) -> Run {
+        let ada = self.office.org().unwrap().employees.remove(0).employee;
+        let mut first = finished(&ada, task("Can you plan the count"), "Can you plan the count?", RunState::Succeeded);
+        first.title = Some("Spring stocktake".into());
+        assert!(Store::open(&self.dir.join("office.db")).unwrap().insert_run(&first, &first.id).unwrap());
+        let kind = RunKind::Reply { to_run_id: first.id, label: "Can you plan the count".into(), task: true, card: false };
+        let reply = Run::new(&ada.id, kind, "Which shelves come first?".into(), chrono::Utc::now());
+        self.office.working_on(reply, &["Reading last year's count.", "The **cold store** comes first:\n\n- jars\n- crème fraîche"])
+    }
+
     /// The invented office in a new folder named after `tag`.
     pub async fn new(tag: &str) -> Fixture {
-        let dir = fs::canonicalize(temp_dir(tag)).unwrap();
-        let backups = fs::canonicalize(temp_dir(&format!("{tag}-backups"))).unwrap();
+        let folders = [temp_dir(tag), temp_dir(&format!("{tag}-backups"))];
+        let [dir, backups] = folders.each_ref().map(|f| fs::canonicalize(f).unwrap());
         let png = base64::engine::general_purpose::STANDARD.decode(PNG).unwrap();
         let image = format!("data:image/png;base64,{PNG}");
         fs::write(dir.join("parts.png"), &png).unwrap();
         fs::write(dir.join("order.md"), "Two belts and a pump.").unwrap();
+        let shelves = dir.join("new shelves.png");
+        fs::write(&shelves, &png).unwrap();
+        let shelves = shelves.display().to_string();
 
-        let ada = Employee { image: Some(image.clone()), hue: 200, responsibilities: vec![orders()], ..employee() };
+        let ada = Employee { image: Some(image.clone()), hue: 200, responsibilities: vec![orders()], starters: vec![Starter { label: "Order a part".into(), text: "We are out of: ".into() }], ..employee() };
         let db = Store::open(&dir.join("office.db")).unwrap();
         db.set_held_until(Some(chrono::Utc::now() + chrono::Duration::hours(1))).unwrap();
         db.set_company(&Company { image: Some(image), ..acme() }).unwrap();
         db.save_employee(&ada).unwrap();
         db.save_person(&person()).unwrap();
-        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: backups.display().to_string(), keep: 3, include_proxy_keys: Some(false) };
+        let backup = BackupSettings { frequency: BackupFrequency::Daily, dir: backups.display().to_string(), keep: 3 };
         db.set_settings(&AppSettings { backup, ..AppSettings::default() }).unwrap();
         let last_at = chrono::Utc::now() - chrono::Duration::days(4);
         let error = "The drive Travel isn't connected, so OmegaStar can't reach the backup folder. Connect it and backups carry on by themselves.";
@@ -165,6 +203,16 @@ impl Fixture {
         carded.needs_you = vec!["Order the spare parts?".into()];
         carded.cards = vec![card];
 
+        let mut listed = finished(&ada, RunKind::Manual, "Answer the suppliers.", RunState::Succeeded);
+        let reply = |id: &str, about: &str, text: &str, recommended: bool| CardItem { id: id.into(), text: text.into(), about: Some(about.into()), when: None, recommended, file: None, edited: false };
+        let replies = vec![
+            reply("r1", "Asks which day suits a delivery", "Tuesday morning suits us, thank you.", true),
+            reply("r2", "Asks how to pack the order", "Please send the seal kit in the same box as the belts.", true),
+            reply("r3", "Offers a cleaning contract", "Not this month, thank you.", false),
+        ];
+        listed.needs_you = vec!["Send these replies?".into()];
+        listed.cards = vec![Card::new("Send these replies?", Some("All three wrote this week.".into()), Some("ask:replies".into()), CardAsk::Items { verb: "Send".into(), items: replies })];
+
         let mut blocked = finished(&ada, RunKind::Manual, "Publish the menu.", RunState::Succeeded);
         blocked.denials = vec![Denial { tool: "Bash".into(), brief: "npm publish".into(), suggested_rule: "Bash(npm publish)".into() }];
 
@@ -175,7 +223,8 @@ impl Fixture {
         let mut failed = finished(&ada, RunKind::Manual, "Count the stock.", RunState::Failed);
         failed.error = Some("The stock sheet was locked.".into());
         let done = finished(&ada, RunKind::Manual, "Water the plants.", RunState::Succeeded);
-        let answered = finished(&ada, task("Plan the stocktake"), "Plan the stocktake.", RunState::Succeeded);
+        let mut answered = finished(&ada, task("Plan the stocktake"), "Plan the stocktake.", RunState::Succeeded);
+        answered.summary = Some(format!("Count the new shelves first.\n\n![The new shelves]({shelves})"));
 
         let reviewed = RunKind::Scheduled { schedule_id: "review-ada".into(), slot: chrono::Utc::now() - chrono::Duration::minutes(30), label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };
         let mut review = finished(&ada, reviewed, "Your weekly review.", RunState::Succeeded);
@@ -193,30 +242,10 @@ impl Fixture {
         review.cards = vec![Card::new("Pause the nightly stock count until the scanner is fixed?", Some("It has failed three nights running.".into()), None, CardAsk::Choices { choices: vec!["Pause it".into(), "Keep it running".into()], recommended: 0, details: vec![] })];
         review.needs_you = vec!["Pause the nightly stock count until the scanner is fixed?".into()];
 
-        let stock_count = Schedule {
-            id: "stock-count-ada".into(),
-            employee_id: ada.id.clone(),
-            label: "Nightly stock count".into(),
-            cron: "0 23 * * *".into(),
-            instruction: "Count the stock.".into(),
-            enabled: true,
-            created_at: None,
-            misfire: Misfire::CatchUp,
-            quiet: true,
-            model: None,
-            effort: None,
-            review: false,
-            office: false,
-            active_hours: false,
-            condition: None,
-            set_by_manager: false,
-            unattended: false,
-            condition_log: None,
-            next_fire: None,
-        };
+        let stock_count = routine(&ada, "stock-count-ada", "Nightly stock count", "0 23 * * *");
         db.save_schedule(&stock_count, chrono::Utc::now()).unwrap();
 
-        for r in [&carded, &blocked, &tidy, &failed, &done, &answered, &review] {
+        for r in [&carded, &listed, &blocked, &tidy, &failed, &done, &answered, &review] {
             assert!(db.insert_run(r, &r.id).unwrap());
         }
         let proposals = [proposal(&ada, "Cy"), proposal(&ada, "Dee"), extend_proposal(&ada, "Eve"), widen_proposal(&ada, "Fay")];
@@ -231,13 +260,16 @@ impl Fixture {
             backups,
             ada: ada.id,
             carded: carded.id,
+            listed: listed.id,
             blocked: blocked.id,
             tidy: tidy.id,
             failed: failed.id,
             done: done.id,
             answered: answered.id,
+            shelves,
             review: review.id,
             proposals: proposals.map(|p| p.id),
+            _folders: folders,
         }
     }
 }
@@ -280,19 +312,23 @@ fn merge(a: Value, b: Value) -> Value {
     }
 }
 
-/// The shape of every remote command's result in `f`: reads first, each write once, then `team` again, once the writes
-/// have given an employee work, merged into its first shape.
+/// The shape of every remote command's result in `f` with Ada at work, the results of a command called twice merged
+/// into one shape. `team` is read again last, once the writes have given her more.
 pub async fn shapes(f: &Fixture) -> Value {
+    let live = f.at_work().id;
     let calls = [
         ("inbox", json!({})),
         ("proposals", json!({})),
         ("team", json!({})),
         ("member_image", json!({ "id": f.ada })),
         ("thread", json!({ "runId": f.carded })),
+        ("thread", json!({ "runId": live })),
         ("card_file", json!({ "runId": f.carded, "card": 0 })),
         ("card_image", json!({ "runId": f.carded, "card": 0, "index": 0 })),
+        ("reply_image", json!({ "runId": f.answered, "path": f.shelves })),
         ("start_task", json!({ "employeeId": f.ada, "text": "Draft the spring menu." })),
         ("save_card_file", json!({ "runId": f.carded, "card": 0, "base": "Two belts and a pump.", "text": "Two belts, a pump and a seal kit." })),
+        ("save_card_item", json!({ "runId": f.listed, "card": 0, "item": "r1", "base": "Tuesday morning suits us, thank you.", "text": "Tuesday after ten suits us, thank you." })),
         ("answer_card", json!({ "runId": f.carded, "card": 0, "answer": { "type": "choice", "index": 1 } })),
         ("reply_to_run", json!({ "runId": f.done, "text": "Thanks.", "archive": false })),
         ("approve_blocked", json!({ "runId": f.blocked, "rules": ["Bash(npm publish)"], "always": false })),

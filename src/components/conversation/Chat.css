@@ -46,7 +46,7 @@
 .who-name:focus-visible { outline: none; box-shadow: var(--focus); }
 .msg-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 /* Conversation prose at reading size. Cards and files keep their own. */
-.msg-body > .md, .chat-inner .report-body > .md { font-size: var(--t-md); line-height: 1.6; }
+.msg-body > .md { font-size: var(--t-md); line-height: 1.6; }
 .msg-body > .md h1 { font-size: 20px; } .msg-body > .md h2 { font-size: 17px; } .msg-body > .md h3, .msg-body > .md h4 { font-size: var(--t-md); }
 .msg-body > .md + .md { margin-top: -2px; }
 /* Turns before the latest step back to the secondary ink, so the latest exchange leads. */
@@ -116,22 +116,20 @@
 .thread-earlier { align-self: center; color: var(--muted); }
 
 /* ------------------------------------------------ a conversation before its first message */
-.chat-start { display: flex; flex-direction: column; gap: 18px; }
+/* It sits in the middle of the pane with the message box right under it, and scrolls when the pane is short. */
+.chat-talk:has(.chat-start) { justify-content: center; padding-bottom: 12vh; }
+.chat-talk:has(.chat-start) .chat-scroll { flex: 0 1 auto; }
+.chat-start { display: flex; flex-direction: column; gap: 28px; }
 .chat-start-who { display: flex; align-items: center; gap: 14px; }
 .chat-start-name { font-size: var(--t-lg); line-height: 1.15; font-variation-settings: var(--display); font-weight: 700; letter-spacing: -0.03em; color: var(--ink); }
 .chat-start-role { margin-top: 3px; font-size: 13px; color: var(--muted); }
-.chat-start-role .status { font-size: 13px; }
-.chat-start-now { cursor: pointer; }
-.chat-start-now:hover { text-decoration: underline; text-underline-offset: 2px; }
-.chat-start-note { max-width: 56ch; font-size: var(--t-md); line-height: 1.6; color: var(--ink-2); }
-.chat-start-sec { padding-top: 6px; font-size: var(--t-sm); font-weight: 700; color: var(--muted); }
+.chat-start-sec { padding: 0 16px 8px; font-size: var(--t-md); font-weight: 650; color: var(--ink); }
 .chat-suggest { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
 .chat-suggestion {
-  display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 8px; text-align: left; border-bottom: 1px solid var(--line);
-  font-size: 13.5px; color: var(--ink-2); transition: background var(--d-ui) var(--ease), color var(--d-ui) var(--ease);
+  min-height: 48px; padding: 0 16px; text-align: left; border-bottom: 1px solid var(--line);
+  font-size: var(--t-md); color: var(--ink); transition: background var(--d-ui) var(--ease);
 }
-.chat-suggestion > svg { flex: none; color: var(--muted); }
-.chat-suggestion:hover { background: var(--raised); color: var(--ink); }
+.chat-suggestion:hover { background: var(--raised); }
 
 /* ------------------------------------------------ the composer */
 .composer-note { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; padding: 0 2px; font-size: var(--t-sm); color: var(--muted); }
@@ -141,11 +139,10 @@
   border-radius: var(--r-card); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong);
   transition: box-shadow var(--d-ui) var(--ease), background var(--d-ui) var(--ease);
 }
-.composer:focus-within { box-shadow: inset 0 0 0 1px var(--muted); }
 /* The composer, with the card it answers on its top edge: one surface, one border. */
 .composer-stack { border-radius: var(--r-card); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); transition: box-shadow var(--d-ui) var(--ease); }
 .composer-stack:focus-within { box-shadow: inset 0 0 0 1px var(--muted); }
-.composer-stack > .composer, .composer-stack > .composer:focus-within { box-shadow: none; background: transparent; }
+.composer-stack > .composer { box-shadow: none; background: transparent; }
 .composer-stack > .composer-busy { background: var(--raised); }
 .composer-aim { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
 .composer-aim > svg { flex: none; color: var(--muted); }
@@ -194,11 +191,9 @@
 .flags { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .flags li { display: flex; gap: 8px; align-items: flex-start; font-size: var(--t-md); font-weight: 650; line-height: 1.45; color: var(--ink); }
 .flags svg { flex: none; margin-top: 4px; color: var(--err); }
-.report-body { display: flex; flex-direction: column; gap: 12px; }
 .thread-skel { flex: 1; }
 .thread-skel-me { align-self: flex-end; width: 46%; }
 .thread-skel-composer { height: 86px; }
-.thread-wait { display: flex; flex-direction: column; }
 .thread-error { display: flex; justify-content: center; padding: 48px 28px; }
 .thread-error > .error-note { width: 100%; max-width: 560px; }
 
@@ -247,7 +242,6 @@
 .wk-go { margin: 12px 0 0 -10px; }
 /* A narrow pane: the name over what it counts, and the open lines stacked label over text. */
 @container (max-width: 520px) {
-  .wk-head { row-gap: 2px; }
   .wk-who { grid-column: 1 / 3; }
   .wk-metric { grid-column: 1 / 3; grid-row: 2; }
   .wk-sub { grid-column: 1 / -1; grid-row: 3; }
@@ -260,8 +254,6 @@
 .wk-yes-t b { font-weight: 650; margin-right: 6px; }
 .wk-yes-t + .d-q-why { margin-top: 2px; }
 .wk-yes-t ~ .d-card-main { margin-top: 14px; }
-/* Its choices are all in the bar, so a card with nothing else to show leaves no gap on the page. */
-.wk-yes-t ~ .d-card-main:not(:has(.cv-card > *)) { display: none; }
 .wk-for { min-width: 0; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wk-for b { font-weight: 650; color: var(--ink); }
 .wk-done { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 0; font-size: var(--t-md); line-height: 1.5; color: var(--ink); }

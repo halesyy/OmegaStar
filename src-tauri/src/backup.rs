@@ -25,6 +25,8 @@ const STAMP: &str = "%Y%m%d-%H%M%S";
 pub const PARTIAL: &str = ".partial";
 /// The live database and its journals. The snapshot goes in as `office.db` instead.
 const DB_FILES: [&str; 4] = ["office.db", "office.db-wal", "office.db-shm", "office.db-journal"];
+/// What the zip says about itself. A restored office holds the one it came from, which stays out of the next backup.
+const MANIFEST: &str = "backup.json";
 /// Each employee's folder (skills, notes, workspace), which every restorable backup holds.
 const EMPLOYEES: &str = "employees";
 /// Backed up, but it changes on its own every session, so the fingerprint ignores it.
@@ -36,7 +38,7 @@ const BULK_DIRS: [&str; 12] = ["node_modules", "target", ".gradle", "DerivedData
 const LEFT_OUT_NOTE: &str = "App installers and bundles, Python environments, and dependency, build and cache folders (such as node_modules, target, build and dist) are not in this backup, unless an employee keeps them as a record.";
 const GB: u64 = 1024 * 1024 * 1024;
 pub const RESTORE_STEPS: &str = "Quit OmegaStar from the tray, replace the contents of the office folder with the contents \
-of this zip, then start OmegaStar. If you excluded proxy keys, enter them again in Settings.";
+of this zip, then start OmegaStar. If you use a proxy, enter its keys again in Settings.";
 
 impl From<zip::result::ZipError> for AppError {
     fn from(e: zip::result::ZipError) -> Self {
@@ -268,8 +270,9 @@ fn items(root: &Path, dir: &Path, whole: bool) -> Option<Vec<Item>> {
         }
         let Some(name) = entry_name(root, &path) else { continue };
         // The clean-exit marker is always there while OmegaStar runs: restored, it would read as a crash. A restored
-        // phone pairing, or its copy mid-save, would bring a second computer into the same relay room.
-        if dir == root && (DB_FILES.contains(&name.as_str()) || name == RUNNING_MARKER || name == remote::FILE || name == remote::TEMP) {
+        // phone pairing, or its copy mid-save, would bring a second computer into the same relay room. An office restored
+        // from a backup holds that backup's manifest, and this one writes its own.
+        if dir == root && (DB_FILES.contains(&name.as_str()) || [RUNNING_MARKER, remote::FILE, remote::TEMP, MANIFEST].contains(&name.as_str())) {
             continue;
         }
         let meta = e.metadata().ok();
@@ -391,14 +394,13 @@ fn hash_db(path: &Path, h: &mut DefaultHasher) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// Scrub only the private snapshot. Read its own policy so a concurrent settings
-/// change cannot put newer credentials in an archive under an older policy.
+/// Takes the proxy's keys out of the private snapshot, so no backup holds them. The live database keeps them.
 pub(crate) fn prepare_snapshot(path: &Path) -> Result<()> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
     let removed = db.execute(
         "UPDATE meta SET value = json_remove(value, '$.proxy.apiKey', '$.proxy.managementKey')
-         WHERE key = 'settings' AND json_extract(value, '$.backup.includeProxyKeys') = 0
+         WHERE key = 'settings'
          AND (coalesce(json_extract(value, '$.proxy.apiKey'), '') <> ''
               OR coalesce(json_extract(value, '$.proxy.managementKey'), '') <> '')", [],
     )?;
@@ -436,7 +438,7 @@ pub(crate) fn finish_archive(partial: &Path, file: &Path, skipped: u32) -> Resul
 }
 
 /// Writes a new zip at `dest`: the database snapshot as `office.db`, everything else in `data_dir`
-/// except the live database, links and bulk, and `backup.json` (the manifest plus the counts).
+/// except the live database, links and bulk, and `MANIFEST` (the manifest plus the counts).
 pub fn write_archive(data_dir: &Path, db_snapshot: &Path, dest: &Path, mut manifest: serde_json::Value) -> Result<Summary> {
     let mut options_file = fs::OpenOptions::new();
     options_file.write(true).create_new(true);
@@ -458,7 +460,7 @@ pub fn write_archive(data_dir: &Path, db_snapshot: &Path, dest: &Path, mut manif
     manifest["skipped"] = s.skipped.into();
     manifest["leftOut"] = s.left_out.into();
     manifest["leftOutNote"] = LEFT_OUT_NOTE.into();
-    zip.start_file("backup.json", options(None))?;
+    zip.start_file(MANIFEST, options(None))?;
     zip.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
     let file = zip.finish()?.into_inner().map_err(|e| e.into_error())?;
     file.sync_all()?;
@@ -612,21 +614,11 @@ pub fn on_disk(path: &Path) -> u64 {
     fs::metadata(path).map_or(0, |m| if m.file_attributes() & ONLINE_ONLY != 0 { 0 } else { m.len() })
 }
 
-#[cfg(not(any(unix, windows)))]
-pub fn on_disk(path: &Path) -> u64 {
-    fs::metadata(path).map_or(0, |m| m.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::temp_dir;
     use crate::store::Store;
-
-    fn temp_office(what: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("omegastar-backup-{what}-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     fn put(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -638,9 +630,21 @@ mod tests {
         File::create(path).unwrap().set_len(11 * 1024 * 1024).unwrap();
     }
 
+    /// The backup of `office`: its summary, and the name of every file in it.
+    fn archived(office: &Path) -> (Summary, Vec<String>) {
+        let out = temp_dir("archive");
+        let snapshot = out.join("snapshot.db");
+        put(&snapshot, "db");
+        let dest = out.join("backup.zip");
+        let s = write_archive(office, &snapshot, &dest, serde_json::json!({})).unwrap();
+        let zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
+        let names = zip.file_names().map(|n| n.unwrap().to_string()).collect();
+        (s, names)
+    }
+
     #[test]
     fn bulk_is_left_out() {
-        let office = temp_office("bulk");
+        let office = temp_dir("bulk");
         let ws = office.join("employees/e1");
         put(&ws.join("notes.md"), "keep me");
         put(&ws.join("node_modules/pkg/index.js"), "x");
@@ -656,16 +660,10 @@ mod tests {
         put(&office.join(remote::FILE), "{}");
         put(&office.join(remote::TEMP), "{}");
         put(&office.join("remote.json-notes/keep.md"), "keep me");
-        let out = temp_office("bulk-out");
-        let snapshot = out.join("snapshot.db");
-        put(&snapshot, "db");
-        let dest = out.join("backup.zip");
 
-        let s = write_archive(&office, &snapshot, &dest, serde_json::json!({})).unwrap();
+        let (s, owned) = archived(&office);
         assert_eq!(s.left_out, 5);
-        let zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
-        let owned: Vec<_> = zip.file_names().collect::<zip::result::ZipResult<_>>().unwrap();
-        let names: Vec<&str> = owned.iter().map(|n| n.as_ref()).collect();
+        let names: Vec<&str> = owned.iter().map(String::as_str).collect();
         assert!(names.contains(&"employees/e1/notes.md"), "{names:?}");
         assert!(names.contains(&"employees/e1/film.mp4"), "large files are kept: {names:?}");
         assert!(names.contains(&"runs/r1/transcript.jsonl"), "{names:?}");
@@ -676,12 +674,11 @@ mod tests {
         assert!(!names.iter().any(|n| [remote::FILE, remote::TEMP].contains(n)), "the pairing is left out: {names:?}");
 
         let _ = fs::remove_dir_all(&office);
-        let _ = fs::remove_dir_all(&out);
     }
 
     #[test]
     fn build_and_cache_folders_are_left_out_by_name_anywhere() {
-        let office = temp_office("names");
+        let office = temp_dir("names");
         let ws = office.join("employees/e1/workspace");
         for (i, name) in BULK_DIRS.iter().enumerate() {
             let depth = if i % 2 == 0 { format!("app-{i}") } else { format!("apps/app-{i}/src") };
@@ -691,23 +688,16 @@ mod tests {
         put(&ws.join("plans/build-plan.md"), "keep me");
         put(&ws.join("builds/new-login/notes.md"), "keep me");
         put(&office.join("employees/e1/skills/e1-notes/SKILL.md"), "keep me");
-        let out = temp_office("names-out");
-        let snapshot = out.join("snapshot.db");
-        put(&snapshot, "db");
-        let dest = out.join("backup.zip");
 
-        let s = write_archive(&office, &snapshot, &dest, serde_json::json!({})).unwrap();
+        let (s, owned) = archived(&office);
         assert_eq!(s.left_out, BULK_DIRS.len() as u32);
-        let zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
-        let owned: Vec<_> = zip.file_names().collect::<zip::result::ZipResult<_>>().unwrap();
-        let names: Vec<&str> = owned.iter().map(|n| n.as_ref()).collect();
+        let names: Vec<&str> = owned.iter().map(String::as_str).collect();
         for kept in ["employees/e1/workspace/build", "employees/e1/workspace/plans/build-plan.md", "employees/e1/workspace/builds/new-login/notes.md", "employees/e1/skills/e1-notes/SKILL.md"] {
             assert!(names.contains(&kept), "{kept} kept: {names:?}");
         }
         assert!(!names.iter().any(|n| n.ends_with("out.txt")), "{names:?}");
 
         let _ = fs::remove_dir_all(&office);
-        let _ = fs::remove_dir_all(&out);
     }
 
     /// The file names in `dir`, sorted.
@@ -738,7 +728,7 @@ mod tests {
 
     #[test]
     fn daily_backups_keep_the_newest_and_one_a_week_for_four_weeks() {
-        let dir = temp_office("weekly");
+        let dir = temp_dir("weekly");
         // Six weeks of daily backups, from a Monday to the Wednesday of the sixth week.
         back_up_and_prune(&dir, 3, (0..=37).map(|d| monday() + Duration::days(d)));
         assert_eq!(listing(&dir), vec![day(13), day(20), day(27), day(34), day(35), day(36), day(37)], "the newest 3, plus the Sundays of the 4 weeks before this one");
@@ -748,12 +738,11 @@ mod tests {
 
         back_up_and_prune(&dir, 3, (39..=42).map(|d| monday() + Duration::days(d)));
         assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(40), day(41), day(42)], "a new week lets the oldest weekly copy go");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn weekly_copies_stay_when_backups_stop() {
-        let dir = temp_office("stopped");
+        let dir = temp_dir("stopped");
         back_up_and_prune(&dir, 3, (0..=37).map(|d| monday() + Duration::days(d)));
         let before = listing(&dir);
         prune(&dir, 3).unwrap();
@@ -761,36 +750,28 @@ mod tests {
 
         back_up_and_prune(&dir, 3, [monday() + Duration::days(37 + 35)]);
         assert_eq!(listing(&dir), vec![day(20), day(27), day(34), day(36), day(37), day(72)], "the 4 newest weeks before the gap keep their copy");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn hourly_backups_in_one_week_keep_only_the_newest() {
-        let dir = temp_office("hourly");
+        let dir = temp_dir("hourly");
         let hours: Vec<DateTime<Local>> = (0..48).map(|h| monday() + Duration::days(1) + Duration::hours(h)).collect();
         back_up_and_prune(&dir, 3, hours.clone());
         assert_eq!(listing(&dir), hours[45..].iter().map(|&at| file_name(at)).collect::<Vec<_>>(), "the week's newest is one of the newest 3, so nothing more stays");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn records_go_in_whole() {
-        let office = temp_office("records");
+        let office = temp_dir("records");
         let e1 = office.join("employees/e1");
         for base in ["records", "workspace"] {
             put(&e1.join(base).join("2026-03-14-lease/build/scan.pdf"), "x");
             put(&e1.join(base).join("setup.dmg"), "x");
         }
-        let out = temp_office("records-out");
-        let snapshot = out.join("snapshot.db");
-        put(&snapshot, "db");
-        let dest = out.join("backup.zip");
 
-        let s = write_archive(&office, &snapshot, &dest, serde_json::json!({})).unwrap();
+        let (s, owned) = archived(&office);
         assert_eq!(s.left_out, 2, "only the workspace's build folder and installer");
-        let zip = zip::ZipArchive::new(File::open(&dest).unwrap()).unwrap();
-        let owned: Vec<_> = zip.file_names().collect::<zip::result::ZipResult<_>>().unwrap();
-        let names: Vec<&str> = owned.iter().map(|n| n.as_ref()).collect();
+        let names: Vec<&str> = owned.iter().map(String::as_str).collect();
         for kept in ["employees/e1/records/2026-03-14-lease/build/scan.pdf", "employees/e1/records/setup.dmg"] {
             assert!(names.contains(&kept), "{kept} kept: {names:?}");
         }
@@ -807,12 +788,11 @@ mod tests {
         assert_eq!(fingerprint(&office), fp, "the workspace's build folder is still bulk");
 
         let _ = fs::remove_dir_all(&office);
-        let _ = fs::remove_dir_all(&out);
     }
 
     #[test]
     fn a_short_disk_drops_the_oldest_weekly_copies_first() {
-        let dir = temp_office("room-weekly");
+        let dir = temp_dir("room-weekly");
         back_up_and_prune(&dir, 3, (0..=37).map(|d| monday() + Duration::days(d)));
         assert_eq!(listing(&dir), vec![day(13), day(20), day(27), day(34), day(35), day(36), day(37)]);
         // A disk where each backup takes a gigabyte, with 1 GB free beside the seven.
@@ -828,12 +808,11 @@ mod tests {
 
         make_room(&dir, 3, Some(3 * GB), free, local).unwrap();
         assert_eq!(listing(&dir), vec![day(36), day(37)], "down to the newest 2, never one of them");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_short_disk_drops_the_oldest_backups_before_giving_up() {
-        let dir = temp_office("room");
+        let dir = temp_dir("room");
         let backups = ["OmegaStar-backup-20260101-090000.zip", "OmegaStar-backup-20260102-090000.zip", "OmegaStar-backup-20260103-090000.zip"];
         for name in backups {
             put(&dir.join(name), "zip");
@@ -868,26 +847,23 @@ mod tests {
         let err = make_room(&dir, 1, None, |_| Some(GB / 2), local).unwrap_err();
         assert_eq!(err.message, "Not enough free disk space for a backup: it needs about 1.0 GB.");
         assert_eq!(left(), vec![backups[2], "notes.txt"], "the last backup always stays");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_file_counts_the_space_it_takes_here_not_its_length() {
-        let dir = temp_office("on-disk");
+        let dir = temp_dir("on-disk");
         let sparse = dir.join("OmegaStar-backup-20260101-090000.zip");
         File::create(&sparse).unwrap().set_len(GB).unwrap();
         put(&dir.join("notes.txt"), &"x".repeat(10_000));
         assert!(on_disk(&sparse) < 1024 * 1024, "a gigabyte long, but next to nothing here, as a backup kept only online is");
         assert!(on_disk(&dir.join("notes.txt")) >= 10_000);
         assert_eq!(on_disk(&dir.join("gone.zip")), 0);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn fingerprint_follows_real_changes() {
-        let office = temp_office("fingerprint");
+        let office = temp_dir("fingerprint");
         let db = Store::open(&office.join("office.db")).unwrap();
         let notes = office.join("employees/e1/notes.md");
         put(&notes, "first");
@@ -932,7 +908,7 @@ mod tests {
 
     #[test]
     fn fingerprints_cover_columns_outside_json_and_tables_without_data() {
-        let office = temp_office("columns");
+        let office = temp_dir("columns");
         let path = office.join(DB_FILE);
         assert_eq!(fingerprint(&office), None, "a missing database is never considered unchanged");
         let db = Store::open(&path).unwrap();
@@ -961,25 +937,8 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_then_a_check_both_skip() {
-        let office = temp_office("check");
-        let db = Store::open(&office.join("office.db")).unwrap();
-        put(&office.join("employees/e1/notes.md"), "notes");
-        let at = chrono::Utc::now();
-        let mut st = BackupStatus { last_at: Some(at), fingerprint: fingerprint(&office), ..Default::default() };
-        db.set_backup_status(&st).unwrap();
-        assert_eq!(st.fingerprint, fingerprint(&office), "recording the backup changes nothing");
-        st.checked_at = Some(at + Duration::hours(1));
-        db.set_backup_status(&st).unwrap();
-        assert_eq!(st.fingerprint, fingerprint(&office), "recording the check changes nothing");
-
-        drop(db);
-        let _ = fs::remove_dir_all(&office);
-    }
-
-    #[test]
     fn incomplete_backups_do_not_displace_a_good_copy() {
-        let dir = temp_office("incomplete");
+        let dir = temp_dir("incomplete");
         let good = dir.join("OmegaStar-backup-20260101-090000.zip");
         let next = dir.join("OmegaStar-backup-20260102-090000.zip");
         let writing = next.with_extension("zip.partial");
@@ -1002,35 +961,31 @@ mod tests {
 
     #[test]
     fn snapshot_redaction_preserves_the_source_and_removes_key_bytes() {
-        let dir = temp_office("redaction");
+        let dir = temp_dir("redaction");
         let db = Store::open(&dir.join(DB_FILE)).unwrap();
         let mut settings = AppSettings::default();
         settings.proxy.api_key = "synthetic-proxy-secret".into();
         settings.proxy.management_key = "synthetic-management-secret".into();
         settings.proxy.url = "https://proxy.example".into();
-        for include in [false, true] {
-            settings.backup.include_proxy_keys = Some(include);
-            db.set_settings(&settings).unwrap();
-            let file = dir.join(format!("{include}.db"));
-            db.snapshot_to(&file).unwrap();
-            prepare_snapshot(&file).unwrap();
-            let bytes = fs::read(&file).unwrap();
-            for key in [&settings.proxy.api_key, &settings.proxy.management_key] {
-                assert_eq!(bytes.windows(key.len()).any(|w| w == key.as_bytes()), include);
-            }
-            let saved = Store::open(&file).unwrap().settings().unwrap().unwrap();
-            assert_eq!(saved.proxy.url, settings.proxy.url);
-            assert_eq!(saved.proxy.api_key.is_empty(), !include);
-            assert_eq!(db.settings().unwrap().unwrap().proxy, settings.proxy);
+        db.set_settings(&settings).unwrap();
+        let file = dir.join("snapshot.db");
+        db.snapshot_to(&file).unwrap();
+        prepare_snapshot(&file).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        for key in [&settings.proxy.api_key, &settings.proxy.management_key] {
+            assert!(!bytes.windows(key.len()).any(|w| w == key.as_bytes()));
         }
+        let saved = Store::open(&file).unwrap().settings().unwrap().unwrap();
+        assert_eq!(saved.proxy, ProxySettings { url: settings.proxy.url.clone(), ..Default::default() });
+        assert_eq!(db.settings().unwrap().unwrap().proxy, settings.proxy);
         drop(db);
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn up_to_date_needs_the_last_zip_in_the_current_folder() {
-        let office = temp_office("current");
-        let dest = temp_office("current-dest");
+        let office = temp_dir("current");
+        let dest = temp_dir("current-dest");
         let zip = dest.join("OmegaStar-backup-20260101-090000.zip");
         put(&zip, "zip");
         let dir = dest.to_string_lossy().into_owned();
@@ -1059,7 +1014,7 @@ mod tests {
     fn backups_alert_once_failing_outlasts_the_copies_kept() {
         let now: Ts = "2026-03-10T09:00:00Z".parse().unwrap();
         let error = "The backup folder is read-only";
-        let daily = BackupSettings { frequency: BackupFrequency::Daily, dir: "/backups".into(), keep: 3, include_proxy_keys: Some(false) };
+        let daily = BackupSettings { frequency: BackupFrequency::Daily, dir: "/backups".into(), keep: 3 };
         let failing = |last_at: Option<Ts>| BackupStatus {
             last_at,
             last_attempt_at: Some(now - Duration::hours(1)),
@@ -1119,9 +1074,9 @@ mod tests {
 
     #[test]
     fn a_new_backup_is_checked_before_it_is_kept() {
-        let office = temp_office("check");
+        let office = temp_dir("check");
         put(&office.join("employees/e1/notes.md"), "keep me");
-        let out = temp_office("check-out");
+        let out = temp_dir("check-out");
         let snapshot = out.join("snapshot.db");
         Connection::open(&snapshot).unwrap().execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);").unwrap();
         let zip_of = |name: &str, office: &Path, snapshot: &Path| {
@@ -1138,7 +1093,7 @@ mod tests {
         let err = check_archive(&zip_of("text.zip", &office, &text), &office).unwrap_err();
         assert!(err.message.contains("its office.db is not a database"), "{}", err.message);
 
-        let empty = temp_office("check-empty");
+        let empty = temp_dir("check-empty");
         let no_staff = zip_of("no-staff.zip", &empty, &snapshot);
         check_archive(&no_staff, &empty).unwrap();
         let err = check_archive(&no_staff, &office).unwrap_err();

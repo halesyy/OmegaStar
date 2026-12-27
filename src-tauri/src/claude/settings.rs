@@ -131,6 +131,21 @@ pub fn render_settings(grant: &SkillGrant, catalog: &[SkillInfo], own: &HashSet<
     })
 }
 
+/// What Claude Code does for OmegaStar at set moments of a run: `closing` before it ends, and `note` (`note_again`), read
+/// back in once a summary has taken the place of the conversation's start. A command, since Claude Code sends no
+/// request at that moment.
+pub(super) fn hooks(closing: Option<Value>, note: Option<&PathBuf>) -> Value {
+    let mut hooks = Map::new();
+    if let Some(ask) = closing {
+        hooks.insert("Stop".into(), json!([{ "hooks": [ask] }]));
+    }
+    if let Some(path) = note {
+        let read = json!({ "type": "command", "command": format!("cat \"{}\"", path.display()), "timeout": 10 });
+        hooks.insert("SessionStart".into(), json!([{ "matcher": "compact", "hooks": [read] }]));
+    }
+    Value::Object(hooks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,7 +203,7 @@ mod tests {
         assert_eq!(phrases.len(), 9, "a new quoted phrase needs a first message that says it: {phrases:?}");
         let mut card = Card::new("Pay the invoice?", None, None, CardAsk::Choices { choices: vec!["Pay".into()], recommended: 0, details: vec![] });
         crate::cards::answer(&mut card, &CardReply::Choice { index: 0 }, "Pat", chrono::Utc::now()).unwrap();
-        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None, when: None };
+        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None, when: None, edited: false };
         let mut list = Card::new("Post these?", None, None, CardAsk::Items { verb: "Post".into(), items: vec![item("d1"), item("d2")] });
         let tick = CardReply::Items { picks: vec![ItemPick { id: "d1".into(), tick: true, note: None }] };
         crate::cards::answer(&mut list, &tick, "Pat", chrono::Utc::now()).unwrap();

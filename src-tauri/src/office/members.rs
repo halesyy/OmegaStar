@@ -62,25 +62,15 @@ impl Office {
         } else {
             Presence::Idle
         };
-        // Nothing runs while schedules are paused, checks included. A routine kept to business hours runs inside them.
-        let paused = settings.paused;
-        let (tz, hours) = (settings.zone(), &settings.watch.hours);
-        let routines = if paused { vec![] } else { db.schedules(&e.id)? };
-        let slots: Vec<Dated> =
-            routines.iter().filter(|s| s.enabled).filter_map(|s| Some(Dated { at: schedules::next_slot(s, hours, now, &tz)?, text: s.label.clone() })).collect();
+        let (slots, checks) = Self::coming_up(db, e, now, settings)?;
         let next_fire = slots.iter().map(|d| d.at).min();
-        let check = if paused { None } else { db.checks(&e.id, Some(CheckState::Open))?.into_iter().next() };
-        let check = check.map(|c| {
-            let kind = if c.wait.is_some() { "Waiting for" } else { "Check" };
-            Dated { text: format!("{kind}: {}", claude::clip(&claude::one_line(&c.what), 60)), at: c.due_at }
-        });
         let report = db.last_report(&e.id, now - chrono::Duration::days(REPORT_DAYS))?;
         let score = db.latest_score(&e.id)?.map(|(_, s)| s);
         let status = EmployeeStatus {
             number: score.as_ref().map(number),
             score,
             last_report: report.and_then(|r| Some(Dated { text: headline(r.summary.as_deref()?)?, at: r.ended_at.unwrap_or(r.created_at) })),
-            next: slots.into_iter().chain(check).min_by_key(|d| d.at),
+            next: slots.into_iter().chain(checks).min_by_key(|d| d.at),
         };
         Ok(EmployeeView {
             employee: e.clone(),
@@ -94,11 +84,28 @@ impl Office {
         })
     }
 
+    /// What `e` has coming up: the next slot of each routine that is on, then their checks still to run, soonest first.
+    /// Both are empty while schedules are paused, as nothing runs then.
+    pub(super) fn coming_up(db: &Store, e: &Employee, now: Ts, settings: &AppSettings) -> Result<(Vec<Dated>, Vec<Dated>)> {
+        if settings.paused {
+            return Ok((vec![], vec![]));
+        }
+        let (tz, hours) = (settings.zone(), &settings.watch.hours);
+        let slot = |s: &Schedule| Some(Dated { at: schedules::next_slot(s, hours, now, &tz)?, text: s.label.clone() });
+        let slots = db.schedules(&e.id)?.iter().filter(|s| s.enabled).filter_map(slot).collect();
+        let check = |c: Check| {
+            let kind = if c.wait.is_some() { "Waiting for" } else { "Check" };
+            Dated { text: format!("{kind}: {}", claude::clip(&claude::one_line(&c.what), 60)), at: c.due_at }
+        };
+        let checks = db.checks_ahead(&e.id)?.into_iter().map(check).collect();
+        Ok((slots, checks))
+    }
+
     pub fn org(&self) -> Result<OrgSnapshot> {
         self.read_snapshot(Self::org_in)
     }
 
-    fn org_in(db: &Store) -> Result<OrgSnapshot> {
+    pub(super) fn org_in(db: &Store) -> Result<OrgSnapshot> {
         let settings = db.settings()?.unwrap_or_default();
         let company = db.company()?.unwrap_or_else(Company::unset);
         let now = now();
@@ -135,7 +142,7 @@ impl Office {
             let mut taken: HashSet<String> = db.slugs()?.into_iter().collect();
             taken.extend(catalog.iter().map(|s| s.name.clone()));
             let slug = own_skills::slugify(&draft.name, &taken);
-            let e = draft.into_employee(uuid::Uuid::new_v4().to_string(), slug, uuid::Uuid::new_v4().to_string(), now(), vec![]);
+            let e = draft.into_employee(uuid::Uuid::new_v4().to_string(), slug, uuid::Uuid::new_v4().to_string(), now(), vec![], vec![]);
             let (before, after, ()) = Self::plan_org(&db, |org| {
                 org.employees.push(e.clone());
                 Ok(())
@@ -170,7 +177,7 @@ impl Office {
         let e = {
             let db = self.db();
             let old = db.employee(&employee.id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
-            let e = draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at, old.responsibilities);
+            let e = draft.into_employee(old.id, old.slug, old.chat_session, old.hired_at, old.responsibilities, old.starters);
             Self::save_member(&db, &e)?;
             // An objective sent by a build that still has one goes onto their page.
             self.fold_own(&db, &e.id)?;
@@ -682,7 +689,6 @@ mod tests {
         assert_eq!(idle.presence, Presence::Idle);
         saved_run(&db, &bo, RunKind::Manual, "go", RunState::Queued, 1, None);
         assert_eq!(Office::presence(&db, &bo, now(), &AppSettings::default()).unwrap().presence, Presence::Queued);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -736,8 +742,6 @@ mod tests {
         }
         assert!(cleanup(&dee).is_empty());
         assert!(office.org().unwrap().people.is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -779,8 +783,6 @@ mod tests {
         office.db().save_run(&ended).unwrap();
         assert_eq!(office.hire_ask(&run.id).unwrap(), HireAsk::Failed);
         assert_eq!(office.hire_ask("nope").unwrap_err().message, "run not found");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -892,8 +894,6 @@ mod tests {
             let (id, session) = decided(from);
             assert_eq!(session, id, "starts fresh: {:?}", from.map(|r| &r.kind));
         }
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -955,12 +955,20 @@ mod tests {
         let chase = due - chrono::Duration::hours(1);
         let w = Check { id: "w1".into(), what: "Reply from Northwind".into(), due_at: chase, wait: Some(Wait::default()), ..c.clone() };
         db.save_check(&w).unwrap();
-        assert_eq!(Office::presence(&db, &ada, t, &AppSettings::default()).unwrap().status.next, Some(Dated { text: "Waiting for: Reply from Northwind".into(), at: chase }), "a wait at its chase date");
+        let v = Office::presence(&db, &ada, t, &AppSettings::default()).unwrap();
+        assert_eq!(v.status.next, Some(Dated { text: "Waiting for: Reply from Northwind".into(), at: chase }), "a wait at its chase date");
+        assert_eq!(v.next_fire, Some(hour), "which is no routine's slot");
+        for past in [&c, &w] {
+            let kind = RunKind::Scheduled { schedule_id: format!("{CHECK_PREFIX}{}", past.id), slot: past.due_at, label: "Check".into(), quiet: true, model: None, effort: None, review: false, office: false };
+            let run = Run::new(&ada.id, kind, "Look".into(), t);
+            assert!(db.insert_run(&run, &run.id).unwrap());
+        }
+        let v = Office::presence(&db, &ada, t, &AppSettings::default()).unwrap();
+        assert_eq!(v.status.next, Some(Dated { text: "Inbox sweep".into(), at: hour }), "a check left open after its run is not coming up");
 
         let paused = Office::presence(&db, &ada, t, &AppSettings { paused: true, ..Default::default() }).unwrap();
         assert_eq!((paused.next_fire, paused.status.next), (None, None), "nothing runs while schedules are paused");
         assert_eq!(paused.status.number.as_deref(), Some("Signups 42 (+3)"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

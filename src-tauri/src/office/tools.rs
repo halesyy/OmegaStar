@@ -2,6 +2,7 @@
 
 use super::*;
 use super::handoffs::{day_start, TASKS_PER_DAY};
+use super::inbox::asks_back;
 use crate::cards;
 use crate::own_page;
 
@@ -20,6 +21,9 @@ const FOR_NO_CONDITION: &str = "A routine you set for a report cannot have a con
 /// How far ahead the unattended limit on a report's routines looks for a day with too many runs, at least.
 const ROUTINE_HORIZON_DAYS: i64 = 366;
 
+/// How the `why` of a card starts when it asks again what you have already answered (`settled_since`).
+const CHANGED: &str = "What changed";
+
 impl Office {
     /// The live run a token belongs to, and its employee.
     pub fn caller(&self, token: &str) -> Option<(String, Employee)> {
@@ -31,6 +35,18 @@ impl Office {
             config.apply(&mut e);
         }
         Some((run_id, e))
+    }
+
+    /// Answers Claude Code's `Stop` hook, asked as the live run `token` belongs to is about to end with
+    /// `last_assistant_message`: an empty answer lets it end, and a block sends it back with the reason. `stop_hook_active`
+    /// says it was sent back already, and once is enough.
+    pub fn closing(&self, token: &str, closing: claude::Closing, stop: &Value) -> Value {
+        let text = stop["last_assistant_message"].as_str().filter(|_| stop["stop_hook_active"] != true && self.caller(token).is_some());
+        let ceo = ceo_of(&self.db()).unwrap_or_default();
+        match text.and_then(|t| closing.too_long(t, &ceo)) {
+            Some(reason) => json!({ "decision": "block", "reason": reason }),
+            None => json!({}),
+        }
     }
 
     /// The caller's direct reports, with what they own, whether they are free, what they did last and how many tasks
@@ -516,7 +532,8 @@ impl Office {
     /// Puts something in front of you as a card on the calling run: an item in your Inbox with the answer built in, and a
     /// desktop notification (`ask_card`). A question someone already asked you (same key, or the same chore) joins that
     /// item and notifies nobody again, and so does an edit of the caller's own card about the same thing. A list raised
-    /// while the caller's list about the same thing is open grows it (`cards::grow`).
+    /// while the caller's list about the same thing is open grows it (`cards::grow`). A question you have settled since the
+    /// calling run started is not asked again: the caller hears your answer instead (`settled_since`).
     pub fn notify_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
         let mut card = cards::card(args)?;
         let home = self.employee_dir(&caller.id);
@@ -531,18 +548,22 @@ impl Office {
             }
         }
         card.images = card.images.iter().map(|raw| Ok(card_image_path(&home, &caller.workspaces, raw)?.to_string_lossy().into_owned())).collect::<Result<_>>()?;
-        let ceo = {
-            let db = self.db();
-            // A turn of an older build's chat: a card there would never reach them.
-            if db.run(caller_run)?.map(|r| r.run.kind.lane()) == Some(Lane::Chat) {
-                return Err(AppError::invalid(format!("Ask {} in your reply instead: a card from this run would not reach them.", ceo_of(&db)?)));
-            }
-            ceo_of(&db)?
-        };
+        let run = self.run(caller_run)?;
+        let ceo = ceo_of(&self.db())?;
+        // A turn of an older build's chat: a card there would never reach them.
+        if run.kind.lane() == Lane::Chat {
+            return Err(AppError::invalid(format!("Ask {ceo} in your reply instead: a card from this run would not reach them.")));
+        }
         let mine = match card.topic() {
-            Some(t) => self.own_pending(caller, &t)?,
+            Some(t) => self.own_cards(caller, &t)?,
             None => vec![],
         };
+        let (mine, answered): (Vec<Card>, Vec<Card>) = mine.into_iter().partition(Card::waiting);
+        if mine.is_empty() {
+            if let Some(note) = self.settled_since(run.started_at.unwrap_or(run.created_at), &answered, &card, &ceo)? {
+                return Ok(json!({ "notified": false, "note": note }));
+            }
+        }
         let open_lists: Vec<Vec<CardItem>> = mine
             .iter()
             .filter_map(|c| match &c.ask {
@@ -552,8 +573,11 @@ impl Office {
             .collect();
         let grown = match &mut card.ask {
             CardAsk::Items { items, .. } if !open_lists.is_empty() => {
+                let raised: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
                 *items = cards::grow(open_lists.into_iter().chain([std::mem::take(items)]))?;
-                Some(items.len())
+                let kept: Vec<&str> = items.iter().filter(|i| i.edited && raised.contains(&i.id)).map(|i| i.id.as_str()).collect();
+                let kept = if kept.is_empty() { String::new() } else { format!(" {ceo} edited {} on the card, so it keeps their words there, not yours.", cards::listed(&kept)) };
+                Some((items.len(), kept))
             }
             _ => None,
         };
@@ -566,7 +590,7 @@ impl Office {
         let chore = matches!(card.ask, CardAsk::Chore { .. });
         let (first, notified) = self.ask_card(caller_run, caller, card, !mine.is_empty())?;
         let note = match (grown, chore, first) {
-            (Some(n), ..) => format!("Added to your open list about this: the card now holds {n} items, one item in {ceo}'s Inbox, and they were not notified again. Finish this run now; do not wait for it."),
+            (Some((n, kept)), ..) => format!("Added to your open list about this: the card now holds {n} items, one item in {ceo}'s Inbox, and they were not notified again.{kept} Finish this run now; do not wait for it."),
             (_, true, true) => format!("Recorded. {ceo} has been asked. When they press Done, this conversation carries on with a short message. Carry on without it now, or finish."),
             (_, true, false) => format!("{ceo} has already been asked to do this for another run. When they press Done, this conversation carries on too. Carry on without it now, or finish."),
             _ if news => format!("Recorded. {ceo} sees it in their Inbox until they mark it seen. Nothing comes back to you."),
@@ -625,7 +649,7 @@ impl Office {
             .map(|(who, line)| BriefRow { label: "Conflicts with".into(), text: format!("{who}'s line, also waiting for you: \"{line}\". If you add both, the page says both."), shows: None })
             .collect();
         rows.append(&mut card.brief);
-        rows.truncate(*cards::BRIEF_ROWS.end());
+        rows.truncate(cards::MAX_BRIEF_ROWS);
         card.brief = rows;
         #[cfg(test)]
         if let Some(hook) = lock(&self.0.line_checked).clone() {
@@ -646,7 +670,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         }
         // The card's rows are the conflicts, then the close page lines, cut at the card's limit: whether a line made the
         // cut is its place in that order.
-        let room = *cards::BRIEF_ROWS.end();
+        let room = cards::MAX_BRIEF_ROWS;
         for (i, (who, line)) in conflicts.iter().enumerate() {
             let named = if i < room { format!("Your card names it, so {ceo} sees both and decides.") } else { format!("Your card has no room to name it, and both wait for {ceo}.") };
             note.push_str(&format!(" {who} has a line on the same subject waiting for {ceo} that says otherwise: \"{line}\". {named}"));
@@ -661,19 +685,32 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     /// Changes the caller's own title or description (`cards::profile_change`): at once in a run you are
     /// watching (`ceo_watching`), where you asked for it, and from any other run on a card that makes the change when
     /// you tap Use it (`carry_out`). One card holds every change still waiting, the newest word on each field winning;
-    /// a change made with you withdraws it.
+    /// a change made with you withdraws it. Their starters are saved at once from any run: they change only the rows a
+    /// new conversation offers.
     pub fn update_profile_tool(&self, caller_run: &str, caller: &Employee, args: &Value) -> Result<Value> {
-        let change = cards::profile_change(args)?;
+        let (change, starters) = (cards::profile_change(args)?, cards::starters(args)?);
         let (run, ceo) = {
             let db = self.db();
             (db.run(caller_run)?.ok_or_else(|| AppError::not_found("run not found"))?.run, ceo_of(&db)?)
         };
+        let starters_note = if starters.is_some() { "Your starters are saved: a new conversation with you offers them now. " } else { "" };
+        if let Some(starters) = starters {
+            {
+                let db = self.db();
+                let e = db.employee(&caller.id)?.ok_or_else(|| AppError::not_found("employee not found"))?;
+                Self::save_member(&db, &Employee { starters, ..e })?;
+            }
+            self.sink().org_changed();
+            if change == ProfileChange::default() {
+                return Ok(json!({ "updated": true, "note": starters_note.trim_end() }));
+            }
+        }
         let key = format!("profile:{}", caller.slug);
         let pending = self.own_pending(caller, &key)?;
         if ceo_watching(&run) {
             self.change_profile(&self.db(), &caller.id, &change)?;
             self.sink().org_changed();
-            let mut note = format!("Done: your profile reads this now, and your handbook shows it from your next run. Tell {ceo} what changed in your reply.");
+            let mut note = format!("{starters_note}Done: your profile reads this now, and your handbook shows it from your next run. Tell {ceo} what changed in your reply.");
             if !pending.is_empty() {
                 self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced: {} changed their profile with you.", caller.name), None)?;
                 note.push_str(" Your open profile card is withdrawn, since this replaces it: if a change on it still holds, ask for it here.");
@@ -694,7 +731,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         let (_, notified) = self.ask_card(caller_run, caller, card, !pending.is_empty())?;
         // This run's card now holds them all, so cards on other runs go.
         self.withdraw(caller, &key, AnswerHow::Withdrawn, &format!("Replaced by {}'s newer update to their profile.", caller.name), Some(caller_run))?;
-        let note = format!("Recorded. {ceo} sees it on a card, with any change you proposed before that is still waiting, and OmegaStar changes your profile when they tap Use it. Their answer comes back to you. Finish this run now; do not wait for it.");
+        let note = format!("{starters_note}Recorded. {ceo} sees your profile change on a card, with any change you proposed before that is still waiting, and OmegaStar changes your profile when they tap Use it. Their answer comes back to you. Finish this run now; do not wait for it.");
         Ok(json!({ "updated": false, "notified": notified, "note": note }))
     }
 
@@ -764,13 +801,55 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         Ok((first, notified))
     }
 
-    /// The caller's own cards about `topic` still waiting on you (`Card::waiting`), oldest first: on their runs that
-    /// finished (or went back to the queue) and on those still working, this one included.
-    fn own_pending(&self, caller: &Employee, topic: &str) -> Result<Vec<Card>> {
-        let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic);
-        let mut out: Vec<Card> = self.db().open_topic_runs(topic)?.into_iter().filter(|r| r.employee_id == caller.id).flat_map(|r| r.cards).filter(about).collect();
+    /// The caller's own cards about `topic`, answered or not, oldest first: on their runs that finished (or went back to
+    /// the queue) and on those still working, this one included.
+    fn own_cards(&self, caller: &Employee, topic: &str) -> Result<Vec<Card>> {
+        let about = |c: &Card| c.topic().as_deref() == Some(topic);
+        let mut out: Vec<Card> = self.db().topic_runs(topic)?.into_iter().filter(|r| r.employee_id == caller.id).flat_map(|r| r.cards).filter(about).collect();
         out.extend(lock(&self.0.active).values().filter(|a| a.employee_id == caller.id).flat_map(|a| a.cards.iter().filter(|c| about(c)).cloned()));
         Ok(out)
+    }
+
+    /// The caller's own cards about `topic` still waiting on you (`Card::waiting`), oldest first.
+    pub(super) fn own_pending(&self, caller: &Employee, topic: &str) -> Result<Vec<Card>> {
+        Ok(self.own_cards(caller, topic)?.into_iter().filter(Card::waiting).collect())
+    }
+
+    /// What a run started at `since` hears instead of asking `card`, when you already settled it: your newest answer
+    /// since then to the same question (`cards::same_question`) on `answered`, the caller's own cards about the same
+    /// thing. `None`, so the card goes up, when it asks anything else, when that
+    /// answer asks something back, when the card is a list of items you have not decided, when it asks you nothing to
+    /// decide (a chore or news), and when its `why` starts with what changed since (`CHANGED`).
+    fn settled_since(&self, since: Ts, answered: &[Card], card: &Card, ceo: &str) -> Result<Option<String>> {
+        let decides = |c: &Card| !matches!(c.ask, CardAsk::Chore { .. } | CardAsk::News);
+        if !decides(card) || card.why.as_deref().is_some_and(|w| w.to_lowercase().starts_with(&CHANGED.to_lowercase())) {
+            return Ok(None);
+        }
+        let ids = |c: &Card| match &c.ask {
+            CardAsk::Items { items, .. } => items.iter().map(|i| i.id.to_lowercase()).collect(),
+            _ => vec![],
+        };
+        let asked = ids(card);
+        let mut settled: Vec<(&Card, &CardAnswer)> = answered
+            .iter()
+            .filter(|c| cards::same_question(c, card))
+            .filter_map(|c| Some((c, c.answer.as_ref()?)))
+            .filter(|(_, a)| a.at > since && matches!(a.how, AnswerHow::Tapped | AnswerHow::Typed | AnswerHow::Rejected))
+            .collect();
+        settled.sort_by_key(|(_, a)| a.at);
+        if settled.last().is_some_and(|(_, a)| asks_back(a)) {
+            return Ok(None);
+        }
+        // Items you have not decided are a new question, even under the key of a list you answered.
+        let again = |c: &Card| ids(c).into_iter().filter(|id| asked.contains(id)).collect::<Vec<_>>();
+        let Some((c, a)) = settled.into_iter().rev().find(|(c, _)| asked.is_empty() || !again(c).is_empty()) else { return Ok(None) };
+        let at = a.at.with_timezone(&self.settings()?.zone()).format("%A %-d %B at %-I:%M %P");
+        let said = if a.how == AnswerHow::Typed { format!("Answered: \"{}\"", a.text) } else { a.text.clone() };
+        let edited = cards::edited_text(c, a, ceo).map(|t| format!(" {t}")).unwrap_or_default();
+        let new_items = if again(c).is_empty() { String::new() } else { format!(" To ask about new items, leave out {}.", again(c).join(", ")) };
+        Ok(Some(format!(
+            "{ceo} already answered this on {at}, so no card was raised. {said}{edited} The run that asked hears it too, so check what is already done before you act.{new_items} To ask again, start why with \"{CHANGED}: \" and say it."
+        )))
     }
 
     /// Every company line still waiting on you (`Card::waiting`), with who proposed it: on runs that finished (or went
@@ -803,6 +882,14 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         Ok(())
     }
 
+    /// Whether run `run_id` may raise a card about `topic` (`raise_card`): one takes the place of its own about the same
+    /// thing, and otherwise it needs room.
+    pub(super) fn may_raise(&self, run_id: &str, topic: &str) -> Result<()> {
+        let live = lock(&self.0.active).get(run_id).map(|a| a.cards.clone());
+        let cards = live.map_or_else(|| self.run(run_id).map(|r| r.cards), Ok)?;
+        if cards.iter().any(|c| c.waiting() && c.topic().as_deref() == Some(topic)) { Ok(()) } else { room_for_one(&cards) }
+    }
+
     /// Puts `card` on a run: a live run carries it until it ends, a finished one shows it in the Inbox again. A
     /// card about the same thing as one the run already has replaces it. Returns whether nobody else is waiting
     /// on the same thing, so this is the first time you are asked. No desktop notification.
@@ -819,9 +906,8 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             if let Some(old) = cards.iter_mut().find(|c| same(c)) {
                 needs_you.retain(|m| *m != old.message);
                 *old = card.clone();
-            } else if cards.iter().filter(|c| c.pending()).count() >= CARDS_PER_RUN {
-                return Err(AppError::conflict(format!("This run already has {CARDS_PER_RUN} cards waiting. Put the rest in your report.")));
             } else {
+                room_for_one(cards)?;
                 cards.push(card.clone());
             }
             needs_you.push(card.message.clone());
@@ -833,6 +919,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
                 let (mut cards, mut needs_you) = (std::mem::take(&mut a.cards), std::mem::take(&mut a.needs_you));
                 let done = put(&mut cards, &mut needs_you);
                 (a.cards, a.needs_you) = (cards, needs_you);
+                self.keep_cards(run_id, a);
                 return done.map(|_| first);
             }
         }
@@ -869,9 +956,14 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
 
     /// Closes the caller's cards about `key` still waiting on you (`Card::waiting`), ones put off with Later too: it was
     /// settled without you, so they never come back. That takes in the loose-ends card OmegaStar raised on one of their
-    /// runs (`cards::close_key`). Rows left with nothing open leave your Inbox, news you have not seen aside.
+    /// runs (`cards::close_key`). Rows left with nothing open leave your Inbox, news you have not seen aside. One already
+    /// answered or closed has nothing left to do, so only a key they never used is refused, with the keys they can close.
     pub fn close_ask_tool(&self, caller: &Employee, key: &str, reason: &str) -> Result<Value> {
-        let closed = self.withdraw(caller, &cards::close_key(key)?, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
+        let topic = cards::close_key(key)?;
+        let closed = self.withdraw(caller, &topic, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
+        if closed == 0 && !self.own_cards(caller, &topic)?.is_empty() {
+            return Ok(json!({ "closed": 0, "note": "That card was closed already, so there is nothing to do." }));
+        }
         if closed == 0 {
             let open: Vec<String> = self.db().open_cards(&caller.id)?.iter().flat_map(|r| r.cards.iter().filter(|c| c.pending()).filter_map(|c| c.key.clone())).collect();
             let open: Vec<&str> = open.iter().map(|k| cards::key_label(k)).collect();
@@ -883,7 +975,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
 
     /// Closes the caller's cards about `topic` still waiting on you (`close_ask_tool`) as `how`, with `reason`, but those
     /// on run `keep`. Returns how many.
-    fn withdraw(&self, caller: &Employee, topic: &str, how: AnswerHow, reason: &str, keep: Option<&str>) -> Result<usize> {
+    pub(super) fn withdraw(&self, caller: &Employee, topic: &str, how: AnswerHow, reason: &str, keep: Option<&str>) -> Result<usize> {
         let answer = CardAnswer { at: now(), how, text: reason.to_string(), held: false };
         let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic);
         let close = |c: &mut Card| {
@@ -915,10 +1007,14 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             })?;
             (runs, said)
         };
-        for (_, a) in lock(&self.0.active).iter_mut().filter(|(id, a)| a.employee_id == caller.id && keep != Some(id.as_str())) {
+        for (id, a) in lock(&self.0.active).iter_mut().filter(|(id, a)| a.employee_id == caller.id && keep != Some(id.as_str())) {
+            let before = closed;
             for c in a.cards.iter_mut().filter(|c| about(c)) {
                 close(c);
                 closed += 1;
+            }
+            if closed > before {
+                self.keep_cards(id, a);
             }
         }
         // A run left with nothing open hears the answers you gave its other cards, as a tap would have sent them.
@@ -1178,7 +1274,7 @@ you as a new run. Never create the hire any other way."
                     "{ceo} is not in this run, so nothing opens on their screen. Put the link on your card instead: a sign-in page goes in the chore's url."
                 )));
             };
-            let root_id = run.reply_to().unwrap_or(&run.id).to_owned();
+            let root_id = run.thread_root().to_owned();
             (ceo, root_id)
         };
         let target = open_target(&self.employee_dir(&caller.id), &caller.workspaces, target.trim())?;
@@ -1216,6 +1312,14 @@ pub(super) fn card_file_path(employee_dir: &Path, workspaces: &[String], raw: &s
         return Err(AppError::invalid(format!("'{raw}' is not plain text, so the card cannot show it.")));
     }
     Ok(path)
+}
+
+/// Refuses one more card on a run whose `cards` already hold as many waiting as a run may raise. Pure.
+fn room_for_one(cards: &[Card]) -> Result<()> {
+    if cards.iter().filter(|c| c.pending()).count() >= CARDS_PER_RUN {
+        return Err(AppError::conflict(format!("This run already has {CARDS_PER_RUN} cards waiting. Put the rest in your report.")));
+    }
+    Ok(())
 }
 
 /// What `open` opens: an https link as it is, or a path (full, or from the employee's folder as their runs see it),
@@ -1397,6 +1501,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_long_last_message_goes_back_once_while_its_run_is_live() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let office = held_office(&o).await;
+        office.working_on(Run::new(&ada.id, RunKind::Manual, "Count the jars.".into(), now()), &[]);
+        let long = "Jars. ".repeat(60);
+        let ask = |token: &str, text: &str, again: bool| office.closing(token, claude::Closing::Report, &json!({ "last_assistant_message": text, "stop_hook_active": again }));
+
+        let back = ask("t", &long, false);
+        assert_eq!(back["decision"], "block");
+        assert!(back["reason"].as_str().unwrap().contains("a report in Pat's Inbox has at most 300"), "{back}");
+        assert_eq!(ask("t", "Forty jars.", false), json!({}));
+        assert_eq!(ask("t", &long, true), json!({}), "once is enough");
+        assert_eq!(ask("gone", &long, false), json!({}), "the run is no longer live");
+        assert_eq!(office.closing("t", claude::Closing::Report, &json!({})), json!({}), "it ended without a message");
+    }
+
+    #[tokio::test]
     async fn every_file_a_card_carries_is_kept_by_the_same_guard() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);
@@ -1421,7 +1543,6 @@ mod tests {
         let full = |name: &str| fs::canonicalize(clips.join(name)).unwrap().to_string_lossy().into_owned();
         assert_eq!((cards[0].files[0].path.clone(), cards[0].files[1].label.as_str()), (full("old.mp4"), "After"), "kept as full paths");
         assert_eq!(cards[1].file_at("item/0"), Some(full("c1.mp4").as_str()));
-        drop(office);
     }
 
     #[tokio::test]
@@ -1463,7 +1584,6 @@ mod tests {
             let read = rx.recv_timeout(Duration::from_secs(5)).expect("a pipe put in its place never holds the read");
             assert!(read.unwrap_err().message.starts_with("Nothing is at"));
         }
-        drop(office);
     }
 
     /// The Office on `o`'s store, held so nothing it queues starts, keeping its notifications in the sink it returns.
@@ -1505,7 +1625,6 @@ mod tests {
         assert_eq!((used.title.as_str(), used.description.as_str()), ("Member of technical staff", "Runs the test machines."));
         assert!(replies[0].prompt.ends_with("Used: your profile reads your update now, and your handbook shows it from your next run."), "{}", replies[0].prompt);
         assert_eq!(told.0.lock().unwrap().len(), 1);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1550,7 +1669,6 @@ mod tests {
         assert!(waiting(&tap.id).is_empty(), "a change with you replaces the card");
         let now = profile();
         assert_eq!((now.title.as_str(), now.description.as_str()), (ada.title.as_str(), "Verifies every PR."));
-        drop(office);
     }
 
     #[test]
@@ -1563,6 +1681,60 @@ mod tests {
         assert!(moved.contains("`what-you-own.md` in your folder"), "an objective is sent to the page that holds it now: {moved}");
         let change = cards::profile_change(&json!({ "title": "Lead", "name": "Someone else", "clearance": "full" })).unwrap();
         assert_eq!(change, ProfileChange { title: Some("Lead".into()), ..Default::default() }, "only title and description");
+    }
+
+    #[test]
+    fn starters_are_few_and_short_and_an_unfinished_one_waits_for_the_rest() {
+        let set = |rows: Value| cards::starters(&json!({ "starters": rows }));
+        let row = |label: &str, text: &str| json!({ "label": label, "text": text });
+        let texts = |rows: Value| set(rows).unwrap().unwrap().into_iter().map(|s| (s.label, s.text)).collect::<Vec<_>>();
+        let two = json!([row(" Fix a\nlabel ", " This label is wrong:  "), row("Count the stock", "What is running low?")]);
+        assert_eq!(texts(two), [("Fix a label".to_string(), "This label is wrong: ".to_string()), ("Count the stock".into(), "What is running low?".into())]);
+        let quoted = json!([row("Quote it", "What does \"No shows\" mean?"), row("Name it", "Tell them \"We open at nine.\""), row("Send it", "Send them \"the menu\"")]);
+        assert_eq!(texts(quoted).into_iter().map(|(_, t)| t.ends_with(' ')).collect::<Vec<_>>(), [false, false, true], "a sentence can end in a quote");
+        assert_eq!(set(json!([])).unwrap(), Some(vec![]), "an empty list clears them");
+        assert_eq!(cards::starters(&json!({ "title": "Lead" })).unwrap(), None);
+        assert_eq!(texts(json!(vec![row(&"é".repeat(40), &"é".repeat(200)); 4])).len(), 4, "counted in characters");
+        for bad in [json!("Fix it"), json!([{ "label": "Fix it" }]), json!([row(" ", "Fix: ")]), json!([row("Fix it", "\n")]), json!([row(&"x".repeat(41), "Fix: ")]), json!([row("Fix it", &"x".repeat(201))]), json!(vec![row("Fix it", "Fix: "); 5])] {
+            assert!(set(bad.clone()).unwrap_err().to_string().contains("at most 4"), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn starters_are_saved_at_once_from_any_run_and_a_save_from_the_app_keeps_them() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let alone = saved_run(&o.db, &ada, standup("s1"), "Review your week.", RunState::Succeeded, 5, None);
+        let (office, _told) = told_office(&o).await;
+        let profile = || office.db().employee(&ada.id).unwrap().unwrap();
+        let labels = || profile().starters.into_iter().map(|s| s.label).collect::<Vec<_>>();
+        let starters = json!([{ "label": "Fix a label", "text": "This label is wrong:" }]);
+
+        let v = office.update_profile_tool(&alone.id, &ada, &json!({ "starters": starters })).unwrap();
+        assert_eq!(v["updated"], true, "{v}");
+        assert_eq!(labels(), ["Fix a label"]);
+        assert!(saved(&o.db, &alone.id).cards.is_empty(), "nobody is asked");
+
+        let both = json!({ "title": "Lead", "starters": [{ "label": "Count the stock", "text": "What is running low?" }] });
+        let v = office.update_profile_tool(&alone.id, &ada, &both).unwrap();
+        assert_eq!(v["updated"], false, "{v}");
+        assert!(v["note"].as_str().unwrap().starts_with("Your starters are saved"), "{v}");
+        assert_eq!((profile().title, labels()), (ada.title.clone(), vec!["Count the stock".to_string()]), "the title waits on its card");
+        assert_eq!(saved(&o.db, &alone.id).cards.len(), 1);
+
+        let bad = json!({ "title": "x".repeat(61), "starters": [] });
+        assert!(office.update_profile_tool(&alone.id, &ada, &bad).is_err());
+        assert!(office.update_profile_tool("gone", &ada, &json!({ "title": "Lead", "starters": [] })).is_err());
+        assert_eq!(labels(), ["Count the stock"], "a refused call changes nothing");
+
+        let before = profile().draft();
+        let draft = EmployeeDraft { description: "Runs the stock room.".into(), ..before.clone() };
+        office.save_profile(&ada.id, before, draft, None).unwrap();
+        office.update_employee(Employee { starters: vec![], hue: 90, ..profile() }).unwrap();
+        assert_eq!((profile().description.as_str(), profile().hue, labels()), ("Runs the stock room.", 90, vec!["Count the stock".to_string()]));
+
+        office.update_profile_tool(&alone.id, &ada, &json!({ "starters": [] })).unwrap();
+        assert!(labels().is_empty());
     }
 
     #[tokio::test]
@@ -1583,6 +1755,14 @@ mod tests {
         let CardAsk::Items { items, .. } = saved(&o.db, &later.id).cards.remove(0).ask else { panic!("items") };
         let items: Vec<(&str, &str)> = items.iter().map(|i| (i.id.as_str(), i.text.as_str())).collect();
         assert_eq!(items, vec![("pr:1", "Fix the footer."), ("pr:2", "New prices, with tax."), ("pr:3", "Faster search.")], "the newer text wins");
+        assert!(!grown["note"].as_str().unwrap().contains("edited"), "{grown}");
+        office.save_card_item(&later.id, 0, "pr:1", "Fix the footer.", "Fix the footer links.").unwrap();
+        office.save_card_item(&later.id, 0, "pr:3", "Faster search.", "Search in half the time.").unwrap();
+        let again = office.notify_tool(&later.id, &ada, &list(&[("pr:2", "New prices."), ("pr:3", "Quicker search.")])).unwrap();
+        assert!(again["note"].as_str().unwrap().contains(" Pat edited pr:3 on the card, so it keeps their words there, not yours. Finish"), "only what it raised again: {again}");
+        let CardAsk::Items { items, .. } = saved(&o.db, &later.id).cards.remove(0).ask else { panic!("items") };
+        let items: Vec<(&str, bool)> = items.iter().map(|i| (i.text.as_str(), i.edited)).collect();
+        assert_eq!(items, vec![("Fix the footer links.", true), ("New prices.", false), ("Search in half the time.", true)]);
 
         // Asking again with the same key edits the card in place, and so does raising it again soon after closing it.
         let venue = |why: &str| json!({ "message": "Book the hall?", "key": "venue", "why": why, "choices": [{ "label": "Book it" }] });
@@ -1593,7 +1773,119 @@ mod tests {
         office.close_ask_tool(&ada, "venue", "Asked it wrongly.").unwrap();
         assert_eq!(office.notify_tool(&later.id, &ada, &venue("Cheapest in July.")).unwrap()["notified"], false, "soon after closing it");
         assert_eq!(told.0.lock().unwrap().clone(), vec!["Merge these?".to_string(), "Book the hall?".to_string()]);
-        drop(office);
+    }
+
+    #[tokio::test]
+    async fn a_card_you_answered_since_the_run_started_is_not_asked_again_unless_something_changed() {
+        let o = office();
+        let (ada, bo) = (employee(&o.db, "Ada", None), employee(&o.db, "Bo", None));
+        let began = |e: &Employee, ago: i64| {
+            let mut r = saved_run(&o.db, e, RunKind::Manual, "Review the pull requests.", RunState::Succeeded, 60, None);
+            r.started_at = Some(now() - chrono::Duration::minutes(ago));
+            o.db.save_run(&r).unwrap();
+            r
+        };
+        let (asker, beside, bos) = (began(&ada, 60), began(&ada, 30), began(&bo, 60));
+        let (office, told) = told_office(&o).await;
+        let ask = |key: &str| json!({ "message": format!("Merge {key}?"), "key": key, "choices": [{ "label": "Merge" }] });
+        let raise = |r: &Run, args: &Value| office.notify_tool(&r.id, if r.employee_id == bo.id { &bo } else { &ada }, args).unwrap();
+        let open = |r: &Run| saved(&o.db, &r.id).cards.iter().filter(|c| c.is_open()).count();
+        let answer = |r: &Run, reply: CardReply| {
+            let index = saved(&o.db, &r.id).cards.iter().rposition(|c| c.is_open()).unwrap();
+            office.answer_card(&r.id, index, reply).unwrap();
+        };
+        let text = |t: &str| CardReply::Text { text: t.into() };
+
+        // Settled by a tap, by No or in your own words: neither the run that asked nor another of theirs that was
+        // working then asks again, and each hears what you said.
+        for (key, reply, said) in [("pr:1", CardReply::Choice { index: 0 }, "Chose: Merge."), ("pr:2", CardReply::Reject, "No. Do not do it"), ("pr:3", text("Only on Friday."), "\"Only on Friday.\"")] {
+            raise(&asker, &ask(key));
+            answer(&asker, reply);
+            let before = told.0.lock().unwrap().len();
+            for r in [&asker, &beside] {
+                let v = raise(r, &ask(key));
+                let note = v["note"].as_str().unwrap();
+                assert_eq!(v["notified"], false, "{key}: {v}");
+                assert!(note.starts_with("Pat already answered this on ") && note.contains(said) && note.contains("What changed"), "{key}: {note}");
+                assert_eq!(open(r), 0, "{key}: nothing raised");
+            }
+            assert_eq!(told.0.lock().unwrap().len(), before, "{key}");
+        }
+        // A run that starts after your answer asks again under the same key, as a daily card does, and so does a colleague.
+        let next = began(&ada, -1);
+        raise(&next, &ask("pr:1"));
+        raise(&bos, &ask("pr:1"));
+        assert_eq!((open(&next), open(&bos)), (1, 1));
+
+        // Saying what changed since asks again. While that card is open, changing it needs no such words.
+        let mut changed = ask("pr:2");
+        changed["why"] = "The checks pass. What changed: nothing.".into();
+        assert_eq!(raise(&beside, &changed)["notified"], false, "it starts with it, or it does not count");
+        changed["why"] = "what changed: the checks pass now.".into();
+        assert_eq!(raise(&beside, &changed)["notified"], true);
+        raise(&beside, &ask("pr:2"));
+        assert_eq!(open(&beside), 1);
+        assert!(saved(&o.db, &beside.id).cards.last().unwrap().why.is_none(), "changed in place");
+
+        // Another question under the same key is one you have not answered: other words, other choices, or another file.
+        let about = |message: &str, choice: &str, link: &str| json!({ "message": message, "key": "launch", "link": link, "choices": [{ "label": choice }] });
+        let (draft, pull) = (about("Draft the email to customers?", "Go on", "https://a.test/1"), "https://a.test/1");
+        raise(&asker, &draft);
+        answer(&asker, CardReply::Choice { index: 0 });
+        assert_eq!(raise(&asker, &about("draft the  email to customers?", "Go on", pull))["notified"], false, "the same words, however they are spaced");
+        for other in [about("Send the email to all 4,000 customers?", "Go on", pull), about("Draft the email to customers?", "Send it", pull), about("Draft the email to customers?", "Go on", "https://a.test/2")] {
+            assert_eq!(raise(&asker, &other)["notified"], true, "{other}");
+            answer(&asker, CardReply::Reject);
+        }
+        raise(&asker, &json!({ "message": "Draft the email to customers?", "key": "launch", "question": true }));
+        assert_eq!(open(&asker), 1, "an open question is not the choice you made");
+        answer(&asker, text("On Friday."));
+
+        // A question of yours, or Later, settles nothing.
+        raise(&asker, &ask("pr:4"));
+        answer(&asker, text("What does it cost? I like it."));
+        raise(&asker, &ask("pr:4"));
+        assert_eq!(open(&asker), 1, "the follow-up to your question");
+        answer(&asker, CardReply::Later { until: now() + chrono::Duration::days(1) });
+        raise(&asker, &ask("pr:4"));
+        assert_eq!(open(&asker), 1, "a card put off is changed in place");
+        answer(&asker, CardReply::Choice { index: 0 });
+
+        // A list asks for what you have not decided yet, and news about a settled card still reaches you.
+        let list = |ids: &[&str]| json!({ "message": "Merge these?", "key": "merges", "items": ids.iter().map(|id| json!({ "id": id, "text": "Ready." })).collect::<Vec<_>>() });
+        raise(&asker, &list(&["pr:7", "pr:8"]));
+        answer(&asker, CardReply::Items { picks: vec![ItemPick { id: "pr:7".into(), tick: true, note: None }, ItemPick { id: "pr:8".into(), tick: false, note: None }] });
+        assert_eq!(raise(&asker, &list(&["pr:8", "pr:9"]))["notified"], false);
+        assert_eq!(open(&asker), 0, "pr:8 is decided");
+        raise(&asker, &list(&["pr:9"]));
+        assert_eq!(open(&asker), 1);
+        let v = raise(&asker, &json!({ "message": "PR 1 is live", "key": "pr:1", "news": true }));
+        assert!(v["note"].as_str().unwrap().starts_with("Recorded."), "{v}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_a_working_run_heard_is_not_asked_for_again_by_it() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let mut asker = saved_run(&o.db, &ada, RunKind::Manual, "Review it.", RunState::Succeeded, 60, None);
+        let (office, _) = told_office(&o).await;
+        let mut working = saved_run(&o.db, &ada, RunKind::Manual, "Review it.", RunState::Running, 60, None);
+        for r in [&mut asker, &mut working] {
+            r.started_at = Some(now() - chrono::Duration::minutes(60));
+            o.db.save_run(r).unwrap();
+        }
+        let (input, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        lock(&office.0.active).insert(working.id.clone(), Active { token: "t".into(), employee_id: ada.id.clone(), input: Some(input), ..Default::default() });
+        let ask = json!({ "message": "Merge PR 1?", "key": "pr:1", "choices": [{ "label": "Merge" }] });
+        office.notify_tool(&asker.id, &ada, &ask).unwrap();
+        office.notify_tool(&working.id, &ada, &ask).unwrap();
+        office.answer_card(&asker.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        assert!(heard.try_recv().unwrap().contains("Chose: Merge."));
+        // Only the working run has the answer now.
+        o.db.save_run(&Run { cards: vec![], ..saved(&o.db, &asker.id) }).unwrap();
+        let v = office.notify_tool(&working.id, &ada, &ask).unwrap();
+        assert!(v["note"].as_str().unwrap().contains("Chose: Merge."), "{v}");
+        assert!(lock(&office.0.active)[&working.id].cards.iter().all(|c| !c.is_open()));
     }
 
     #[tokio::test]
@@ -1610,7 +1902,9 @@ mod tests {
         assert_eq!(office.close_ask_tool(&ada, &key, "Every episode went out.").unwrap()["closed"], 1);
         let card = saved(&o.db, &run.id).cards.remove(0);
         assert_eq!(card.answer.map(|a| (a.how, a.text)), Some((AnswerHow::Withdrawn, "Every episode went out.".to_string())));
-        drop(office);
+        let again = office.close_ask_tool(&ada, &key, "Again.").unwrap();
+        assert_eq!((again["closed"].as_u64(), again["note"].as_str()), (Some(0), Some("That card was closed already, so there is nothing to do.")));
+        assert_eq!(saved(&o.db, &run.id).cards[0].answer.as_ref().unwrap().text, "Every episode went out.", "its answer stays");
     }
 
     #[tokio::test]
@@ -1629,7 +1923,6 @@ mod tests {
         assert_eq!(office.notify_tool(&old.id, &ada, &ask("Add a Sunday shift?", "sunday")).unwrap()["notified"], false, "your reply a minute ago");
         assert_eq!(told.0.lock().unwrap().len(), 1);
         assert_eq!(saved(&o.db, &fresh.id).cards.len(), 1, "the card is raised all the same");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1664,7 +1957,6 @@ mod tests {
             std::os::unix::fs::symlink(home.join("workspace/shots/notes.md"), home.join("workspace/shots/fake.png")).unwrap();
             assert!(refused("workspace/shots/fake.png").contains("is not a png, jpg, gif or webp file"), "judged by where a link leads");
         }
-        drop(office);
     }
 
     #[tokio::test]
@@ -1685,7 +1977,6 @@ mod tests {
         let not_a_list = json!({ "section": "Who to ask", "line": "Cy signs off refunds.", "why": "Bo moved.", "replaces": "Bo signs off refunds." });
         assert!(office.propose_company_line_tool(&r.id, &ada, &not_a_list).unwrap_err().message.starts_with("replaces is a list"));
         assert_eq!(told.0.lock().unwrap().len(), 1);
-        drop(office);
     }
 
     #[tokio::test]
@@ -1731,7 +2022,6 @@ mod tests {
         let why = settled[0].1.answer.as_ref().unwrap().text.clone();
         assert!(why.starts_with(&format!("It replaced \"{daily}\", which is no longer on the company page.")), "{why}");
         assert_eq!((waiting(&rb).len(), waiting(&rc).len()), (1, 1), "the kitchen and the refunds still wait: other subjects");
-        drop(office);
     }
 
     /// The company lines on `run`'s cards still waiting on you, in order.
@@ -1780,7 +2070,6 @@ mod tests {
             let named = card.brief.iter().any(|r| r.text.contains(&format!("\"{theirs}\"")));
             assert_eq!(named, conflict, "{mine}: a card names the waiting line it conflicts with, and only that: {:?}", card.brief);
         }
-        drop(office);
     }
 
     #[tokio::test]
@@ -1813,7 +2102,6 @@ mod tests {
             office.answer_card(&ra.id, 0, CardReply::Choice { index: 0 }).unwrap();
             assert_eq!(waiting_lines(&o, &rb), [opposite], "approving {first} leaves the opposite waiting");
         }
-        drop(office);
     }
 
     #[tokio::test]
@@ -1839,7 +2127,6 @@ mod tests {
             assert!(note.contains(&format!("{line}. {said}")), "{day}: {note}");
         }
         assert_eq!(note.matches("no room").count(), 1, "{note}");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1872,7 +2159,6 @@ mod tests {
         assert!(office.company_page().unwrap().text.contains(&format!("- {mondays}")));
         assert_eq!(waiting_lines(&o, &rb), [fridays], "a conflict is yours to settle, so it still waits");
         assert_eq!(waiting_lines(&o, &rc), ["Publish LinkedIn posts on Fridays."], "another channel still waits");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1915,7 +2201,6 @@ mod tests {
         let apart = at_once("Publish Instagram posts on Mondays.", "Publish LinkedIn posts on Fridays.");
         assert!(apart.iter().all(Result::is_ok), "{apart:?}");
         assert_eq!(waiting(), 3, "two decisions are two cards");
-        drop(office);
     }
 
     #[tokio::test]
@@ -1933,7 +2218,6 @@ mod tests {
         assert_eq!(draft["clearance"], "supervised");
         assert_eq!(draft["skills"], json!({ "builtins": true, "keys": [] }));
         assert_eq!(draft["workspaces"], json!([]));
-        drop(office);
     }
 
     /// The arguments of a `propose_hire` that also offers giving `section` to `who`.
@@ -1996,7 +2280,6 @@ mod tests {
         assert_eq!(o.db.employees().unwrap().len(), 2, "still nobody hired");
         assert_eq!(office.own_page(&mae.id).as_deref(), Some(page));
         assert_eq!(office.hire_ask(&r.id).unwrap(), HireAsk::Proposed { proposal: Box::new(office.proposals().unwrap().remove(0)) }, "the sheet sees it answered");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2026,7 +2309,6 @@ mod tests {
         assert!(told.prompt.starts_with("Pat chose the other way in your hire proposal: you take on \"Support\", and nobody was hired."), "{}", told.prompt);
         assert!(told.prompt.ends_with("It is under What you own from your next run. Finish with a short report on how you will cover it."), "{}", told.prompt);
         assert!(!told.prompt.contains("ask_colleague"), "{}", told.prompt);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2080,41 +2362,6 @@ mod tests {
         assert!(!plain["note"].as_str().unwrap().contains("both ways"));
         let bo = plain["proposal"]["id"].as_str().unwrap();
         assert_eq!(office.extend_proposal(bo, None).unwrap_err().message, "This proposal only offers a hire.");
-        drop(office);
-    }
-
-    #[tokio::test]
-    async fn a_card_read_back_after_a_restart_shows_its_file_only_if_notify_would_have() {
-        let o = office();
-        let ada = employee(&o.db, "Ada", None);
-        let r = saved_run(&o.db, &ada, RunKind::Manual, "Draft the replies.", RunState::Running, 10, None);
-        let home = o.dir.join("employees").join(&ada.id);
-        fs::create_dir_all(home.join("workspace")).unwrap();
-        fs::write(home.join("workspace/reply.md"), "Hi").unwrap();
-        fs::write(o.dir.join("outside.md"), "Not theirs").unwrap();
-        let ask = |key: &str, file: &str| {
-            let input = json!({ "message": "Send it?", "key": key, "file": file, "choices": [{ "label": "Send", "recommended": true }] });
-            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": key, "name": "mcp__omega__notify", "input": input }] } }).to_string()
-        };
-        let done = json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 2, "duration_ms": 900, "result": "Drafted.", "permission_denials": [] });
-        fs::write(home.join("workspace/clip.mp4"), [0x00]).unwrap();
-        fs::write(o.dir.join("outside.mp4"), [0x00]).unwrap();
-        let compare = json!({ "message": "Which cut?", "key": "cut", "choices": [{ "label": "Use it", "recommended": true }],
-            "files": [{ "label": "Ours", "path": "workspace/clip.mp4" }, { "label": "Theirs", "path": "../../outside.mp4" }] });
-        let list = json!({ "message": "Post these?", "key": "clips", "items": [{ "id": "c1", "text": "Ours.", "file": "workspace/clip.mp4" }, { "id": "c2", "text": "Theirs.", "file": "../../outside.mp4" }] });
-        let raw = |id: &str, input: Value| json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{ "type": "tool_use", "id": id, "name": "mcp__omega__notify", "input": input }] } }).to_string();
-        let transcript = [ask("ours", "workspace/reply.md"), ask("theirs", "../../outside.md"), raw("cut", compare), raw("clips", list), done.to_string()].join("\n");
-        fs::create_dir_all(o.dir.join("runs").join(&r.id)).unwrap();
-        fs::write(o.dir.join("runs").join(&r.id).join("transcript.jsonl"), transcript).unwrap();
-
-        let office = open_office(&o.dir).await;
-        let cards = o.db.run(&r.id).unwrap().unwrap().run.cards;
-        let files: Vec<_> = cards.iter().map(|c| c.file.clone()).collect();
-        assert_eq!(files[..2], [Some(fs::canonicalize(home.join("workspace/reply.md")).unwrap().to_string_lossy().into_owned()), None]);
-        let clip = fs::canonicalize(home.join("workspace/clip.mp4")).unwrap().to_string_lossy().into_owned();
-        assert_eq!(cards[2].files, vec![LabelledFile { label: "Ours".into(), path: clip.clone() }], "only the files notify would have kept");
-        assert_eq!((cards[3].file_at("item/0"), cards[3].file_at("item/1")), (Some(clip.as_str()), None));
-        drop(office);
     }
 
     #[test]
@@ -2142,7 +2389,6 @@ mod tests {
         let cleared = office.schedule_tool("r0", &ada, &json!({ "id": id, "condition": "" })).unwrap();
         assert!(cleared["schedule"].get("condition").is_none(), "{cleared}");
         assert_eq!(office.schedule_tool("r0", &bo, &watch).unwrap_err().message, CONDITION_NEEDS_AUTONOMY);
-        drop(office);
     }
 
     /// Ada (autonomous, reports to you) with Bo and Eve reporting to her, Cy reporting to Bo, and Di reporting to you.
@@ -2224,7 +2470,6 @@ mod tests {
         let stored = o.db.schedule(&id).unwrap().unwrap().0;
         assert_eq!((stored.cron.as_str(), stored.label.as_str(), stored.set_by_manager), ("30 8 * * 1-5", "Supplier", true));
         assert_eq!(office.unschedule_tool(&ada, &id).unwrap(), json!({ "deleted": id }));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2265,7 +2510,6 @@ mod tests {
         assert!(!o.db.schedule(&own_id).unwrap().unwrap().0.set_by_manager);
         // Di, who is not Ada's report, hears nothing about Ada's routines.
         assert_eq!(office.unschedule_tool(&di, &id).unwrap_err().message, format!("'{id}' is not one of your schedules. Call schedules() for the list."));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2304,7 +2548,6 @@ mod tests {
         let when = second["when"].as_str().unwrap().trim_end_matches('.');
         assert_eq!(cards[1].why.as_deref(), Some(format!("{when}. Answer the café's posts.").as_str()), "when it runs, then what it does");
         assert!(saved(&o.db, &talk.id).cards.is_empty() && saved(&o.db, &tapped.id).cards.is_empty());
-        drop(office);
     }
 
     #[tokio::test]
@@ -2329,7 +2572,6 @@ mod tests {
         assert_eq!(repeated, 5, "four clock times, five runs");
         assert_eq!(office.schedule_tool(&alone.id, &ada, &drafts(&night("0-4"))).unwrap_err().message, cap);
         office.schedule_tool(&alone.id, &ada, &drafts(&night("0-3"))).unwrap();
-        drop(office);
     }
 
     #[tokio::test]
@@ -2372,7 +2614,6 @@ mod tests {
         saved_run(&o.db, &ada, task("About Bo"), "How is Bo doing?", RunState::Running, 0, None);
         office.tick(at).unwrap();
         assert!(queued(&later));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2397,7 +2638,6 @@ mod tests {
         assert_eq!(named(&mine["yourReports"], "Supplier drafts")["setByYou"], false, "{mine}");
         let own = "'Supplier drafts' is Bo's own routine, so only Bo can change or remove it: hand Bo a task if it should change.";
         assert_eq!(office.schedule_tool(&talk.id, &ada, &json!({ "id": id, "enabled": false })).unwrap_err().message, own);
-        drop(office);
     }
 
     #[tokio::test]
@@ -2415,7 +2655,6 @@ mod tests {
         let id = office.schedule_tool(&talk.id, &ada, &drafts("0 8 * * *")).unwrap()["schedule"]["id"].as_str().unwrap().to_string();
         assert!(office.schedule_tool(&full.id, &ada, &json!({ "id": id, "cron": "0 9 * * *" })).is_err());
         assert_eq!(o.db.schedule(&id).unwrap().unwrap().0.cron, "0 8 * * *", "the change is put back");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2441,7 +2680,6 @@ mod tests {
         office.name_thread_tool(&report.id, "Weekly numbers").unwrap();
         assert_eq!(saved(&o.db, &report.id).title.as_deref(), Some("Weekly numbers"));
         assert_eq!(lock(&office.0.active)[&report.id].title.as_deref(), Some("Weekly numbers"));
-        drop(office);
     }
 
     #[tokio::test]
@@ -2467,7 +2705,6 @@ mod tests {
         office.report_number_tool(&review.id, &without).unwrap();
         let score = lock(&office.0.active)[&review.id].score.clone().unwrap();
         assert_eq!((score.next_change.as_str(), score.stop.as_str()), ("", ""), "both are optional");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2495,7 +2732,6 @@ mod tests {
         assert_eq!(score.last_change, "Send Zoë's digest at 9 am", "what last week's review proposed, as OmegaStar found it");
         let longer = json!({ "metric": "Signups", "value": "42", "change": "+3", "didntWork": "é".repeat(201) });
         assert_eq!(office.report_number_tool(&this.id, &longer).unwrap_err().message, "didntWork is at most 200 characters.");
-        drop(office);
     }
 
     #[tokio::test]
@@ -2509,7 +2745,6 @@ mod tests {
         office.report_number_tool(&review.id, &json!({ "metric": "Signups", "value": "42", "change": "first count" })).unwrap();
         let score = lock(&office.0.active)[&review.id].score.clone().unwrap();
         assert_eq!((score.worked.as_str(), score.didnt_work.as_str(), score.last_change.as_str()), ("", "", ""));
-        drop(office);
     }
 
     /// Records what it opens, and the notes files it shows as "beside {root}: {path}", and fails on anything ending
@@ -2614,6 +2849,5 @@ mod tests {
         let office = held_office(&o).await;
         assert!(office.open_tool(&talking.id, &ada, "workspace").unwrap_err().message.starts_with("It did not open: there is no screen to open it on."));
         assert!(office.open_tool(&talking.id, &ada, "workspace/RUN.TXT").unwrap_err().message.starts_with("It did not open: there is no screen to show it on."));
-        drop(office);
     }
 }

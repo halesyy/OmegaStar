@@ -56,7 +56,7 @@
 
 /* ------------------------------------------------ popover: opens from its anchor, sized before its first frame */
 .popover {
-  position: fixed; z-index: 60; background: var(--float); border-radius: var(--r-card);
+  position: fixed; z-index: 60; overflow: auto; background: var(--float); border-radius: var(--r-card);
   box-shadow: var(--shadow-float); padding: 12px; animation: m-pop-in var(--d-panel) var(--ease) both;
 }
 @media (prefers-reduced-motion: reduce) { .popover { animation: m-fade-in var(--d-fade) linear both; } }
@@ -110,6 +110,7 @@
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--err-fill); color: #ffffff;
   font-size: var(--t-xs); font-weight: 650; display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums;
 }
+.tab-count { font-size: var(--t-sm); font-weight: 500; color: var(--muted); }
 /* One pixel wide, scaled to the tab: the underline slides and resizes on transform alone. */
 .tabs-bar { position: absolute; bottom: -1px; left: 0; width: 1px; height: 2px; background: var(--ink); transform-origin: 0 0; transition: transform var(--d-ui) var(--ease); }
 

@@ -3,7 +3,7 @@
 import type { Transport } from "../api/client";
 import type {
   Alert, AnswerHow, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HireProposal, HumanRequest, OrgSnapshot,
-  RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread,
+  RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread, Work,
 } from "../api/types";
 import { asksBack } from "../lib/cardAnswers";
 import { heldUntil } from "../lib/usage";
@@ -15,6 +15,7 @@ import { dayKey } from "../lib/teamStats";
 import { setTheme } from "../lib/theme";
 import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/threads";
 import { toast } from "../lib/toasts";
+import { workTitle } from "../lib/workTitle";
 import {
   ahead, cannedAnswer, CRAFT, emptyCompanyPage, emptyOffice, firstRunOffice, fullOffice, HOME, inboxMoreOffice, init, iso, largeOffice, liveMoreOffice, mk, NOW,
   onDay, own, ownsChangeOffice, ownsSection, quietOffice, review, reviewCardsOffice, setupStatus, teamWeekOffice, tool, type World,
@@ -284,6 +285,36 @@ export function previewTransport(): Transport {
       ...e, live, lastRun, working: live.filter((r) => r.state === "running").length,
       presence: live.some((r) => r.state === "running") ? "working" : live.length ? "queued" : attention ? "attention" : "idle",
       nextFire: fires[0] ?? null, lastWorkedAt: ended[0]?.endedAt ?? null, status: w.status[e.id] ?? { number: null, score: null, lastReport: null, next: null },
+    };
+  }
+  /** The last whole message of `r`, as far as the app keeps one: a message held back goes. */
+  function lastSaid(r: Run): string | null {
+    const said: string[] = [];
+    for (const ev of w.events[r.id] ?? []) {
+      if (ev.type === "text") said.push(ev.text);
+      else if (ev.type === "heldBack") said.pop();
+    }
+    return said.pop()?.trim().slice(0, 240) ?? null;
+  }
+  /** What `e` is on, what is up next and what they last finished, by the rules of the app's `Office::work`. */
+  function workOf(e: Employee): Work {
+    const { live } = view(e);
+    const people = w.people.map((p) => ({ ...p, openRequests: 0 }));
+    const what = (r: Run) => byId(rootOf(r))?.title ?? workTitle(r, w.employees.map(view), people);
+    const listed = new Set(live.map(rootOf));
+    const recent = w.runs
+      .filter((r) => r.employeeId === e.id && r.endedAt && r.state !== "cancelled" && r.kind.type !== "replyCheck" && r.kind.type !== "waitLook")
+      .sort((a, b) => b.endedAt!.localeCompare(a.endedAt!))
+      .filter((r) => !listed.has(rootOf(r)) && listed.add(rootOf(r)));
+    const ran = new Set(w.runs.flatMap((r) => (r.kind.type === "scheduled" ? [r.kind.scheduleId] : [])));
+    const next = w.settings.paused ? [] : [
+      ...w.schedules.filter((s) => s.employeeId === e.id && s.enabled && s.nextFire).map((s) => ({ what: s.label, at: s.nextFire! })),
+      ...w.checks.filter((c) => c.employeeId === e.id && c.state === "open" && !ran.has(`check:${c.id}`)).map((c) => ({ what: `${c.wait ? "Waiting for" : "Check"}: ${c.what}`, at: c.dueAt })),
+    ].sort((a, b) => a.at.localeCompare(b.at));
+    return {
+      jobs: live.map((r) => ({ runId: r.id, what: what(r), state: r.state, startedAt: r.startedAt, said: lastSaid(r) })),
+      next: next.slice(0, 3),
+      recent: recent.slice(0, 3).map((r) => ({ runId: r.id, what: what(r), at: r.endedAt!, state: r.state })),
     };
   }
   function snapshot(): OrgSnapshot {
@@ -632,7 +663,7 @@ export function previewTransport(): Transport {
       const current = w.employees.find((e) => e.id === employeeId);
       if (!current) throw notFound("Employee not found.");
       if ((Object.keys(before) as (keyof typeof before)[]).some((k) => JSON.stringify(before[k]) !== JSON.stringify(current[k]))) {
-        throw { code: "conflict", message: "Reopen Details to see the latest version." };
+        throw { code: "conflict", message: "Open their profile again to see the latest version." };
       }
       if (owns) await h.save_skill_file({ employeeId, skill: "@own", file: "what-you-own.md", ...owns });
       const employee = { ...current, ...draft };
@@ -862,10 +893,33 @@ export function previewTransport(): Transport {
       emitRun(r);
       return null;
     },
+    save_card_item: ({ runId, card, item, base, text }) => {
+      const r = need(runId);
+      const c = r.cards[card];
+      const i = c?.ask.type === "items" ? c.ask.items.find((x) => x.id === item) : undefined;
+      const words = text.trim();
+      if (!i) throw notFound("That card has no such item.");
+      if (c.answer && !c.parked) throw { code: "conflict", message: "That card was already answered." };
+      if (isLive(r)) throw { code: "conflict", message: "It is still working, so edit the item when it finishes." };
+      if (i.text !== base) throw { code: "conflict", message: "The item changed since you opened it, so your text was not saved. Copy it, then press Edit again." };
+      if (!words) throw { code: "invalid", message: "There is no text to save. To leave this one out, press Cancel and untick it." };
+      if ([...words].length > 2000) throw { code: "invalid", message: `An item is at most 2000 characters, and this has ${[...words].length}. Shorten it, then save it again.` };
+      if (words === base) return null;
+      const file = i.file ? w.textFiles[i.file]?.split(base) : undefined;
+      if (i.file && file?.length === 2) w.textFiles[i.file] = file.join(words);
+      Object.assign(i, { text: words, edited: true });
+      emitRun(r);
+      return null;
+    },
     card_media: () => {
       throw notFound("The preview plays a card's file from its address.");
     },
     parked_runs: () => w.runs.filter((r) => r.cards.some((c) => c.parked)),
+    employee_work: ({ employeeId }) => {
+      const e = w.employees.find((x) => x.id === employeeId);
+      if (!e) throw notFound("employee not found");
+      return workOf(e);
+    },
     employee_skills: ({ employeeId }) => w.skills[employeeId] ?? [],
     checks: ({ employeeId }) => w.checks.filter((c) => c.employeeId === employeeId),
     drop_check: ({ checkId }) => {
@@ -908,8 +962,12 @@ export function previewTransport(): Transport {
     },
     skill_history: ({ employeeId }) => w.revisions[employeeId] ?? [],
     revert_revision: ({ revisionId }) => {
-      const rev = Object.values(w.revisions).flat().find((r) => r.id === revisionId);
-      if (!rev) throw notFound("That change could not be found.");
+      const [employeeId, rev] = Object.entries(w.revisions).flatMap(([id, all]) => all.map((r) => [id, r] as const)).find(([, r]) => r.id === revisionId) ?? [];
+      if (!employeeId || !rev) throw notFound("That change could not be found.");
+      const key = `${employeeId}/${rev.skill}/${rev.file}`;
+      if (rev.before === null) delete w.files[key];
+      else w.files[key] = rev.before;
+      changed();
       return { ...rev, id: nextId("rev"), at: iso(Date.now()), before: rev.after, after: rev.before };
     },
     promote_skill: ({ skill }) => {

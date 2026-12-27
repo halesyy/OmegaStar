@@ -150,8 +150,9 @@ export function ConfirmButton({ label, confirmLabel, question, onConfirm, icon, 
 
 // ---------------------------------------------------------------- Popover
 
-/** Opens below its anchor, or with `side="right"` beside it, its bottom level with the anchor's (for the sidebar's foot).
- *  `alignTo` lines it up with another element instead, such as the group of controls the anchor sits in. */
+/** Opens below its anchor (above it when the anchor is low on the window), or with `side="right"` beside it, its bottom
+ *  level with the anchor's (for the sidebar's foot). `alignTo` lines it up with another element instead, such as the
+ *  group of controls the anchor sits in. */
 export function Popover({ anchor, alignTo, open, onClose, children, align = "end", width = 320, side = "below", label }: {
   anchor: React.RefObject<HTMLElement | null>; alignTo?: React.RefObject<HTMLElement | null>; open: boolean; onClose: () => void; children: ReactNode;
   align?: "start" | "end"; width?: number; side?: "below" | "right"; label?: string;
@@ -167,8 +168,10 @@ export function Popover({ anchor, alignTo, open, onClose, children, align = "end
       setPos({ left: r.right + 14, bottom, maxHeight: `calc(100vh - ${bottom + 12}px)` });
       return;
     }
-    const left = align === "end" ? Math.max(8, r.right - width) : Math.min(window.innerWidth - width - 8, r.left);
-    setPos({ top: r.bottom + 6, left });
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, align === "end" ? r.right - width : r.left));
+    // Low on the window there is more room above it.
+    if (r.bottom > window.innerHeight * 0.6) setPos({ bottom: window.innerHeight - r.top + 6, left, maxHeight: r.top - 14 });
+    else setPos({ top: r.bottom + 6, left, maxHeight: window.innerHeight - r.bottom - 14 });
   }, [open, anchor, alignTo, align, width, side]);
 
   useEffect(() => {
@@ -232,6 +235,9 @@ export function Overlay({ label, onClose, onKey, children }: {
 /** How long a leaving toast stays mounted while it fades (--d-ui, or --d-fade under reduced motion, both shorter). */
 const TOAST_LEAVE_MS = 160;
 
+/** For `onMouseDown` on a button pressed while you type: you stay in the box, so its words aren't saved half written. */
+export const holdFocus = (ev: React.MouseEvent) => ev.preventDefault();
+
 /** Toasts land from just above, one line each, and fade where they are when they go: nothing pops. */
 export function Toasts() {
   const toasts = useToasts();
@@ -260,8 +266,8 @@ export function Toasts() {
           <div key={t.id} className={`toast toast-${t.tone} ${out ? "toast-leave" : ""}`} aria-hidden={out || undefined}>
             {t.tone === "ok" ? <Icon name="checkCircle" size={14} /> : t.tone === "err" ? <Icon name="alert" size={14} /> : null}
             <span>{t.text}</span>
-            {t.action ? <button className="toast-action" tabIndex={out ? -1 : undefined} onClick={() => { t.action?.run(); dismissToast(t.id); }}>{t.action.label}</button> : null}
-            {t.ms === null ? <button className="toast-close" tabIndex={out ? -1 : undefined} aria-label="Dismiss" onClick={() => dismissToast(t.id)}><Icon name="close" size={13} /></button> : null}
+            {t.action ? <button className="toast-action" tabIndex={out ? -1 : undefined} onMouseDown={holdFocus} onClick={() => { t.action?.run(); dismissToast(t.id); }}>{t.action.label}</button> : null}
+            {t.ms === null ? <button className="toast-close" tabIndex={out ? -1 : undefined} aria-label="Dismiss" onMouseDown={holdFocus} onClick={() => dismissToast(t.id)}><Icon name="close" size={13} /></button> : null}
           </div>
         );
       })}
@@ -289,9 +295,7 @@ export function TipLayer() {
     const show = (el: HTMLElement, now: boolean) => {
       window.clearTimeout(timer);
       current = el;
-      // A `.tip-words` inside says the same as the tip: the tip shows only while a narrow layout hides those words.
-      const said = (el.querySelector<HTMLElement>(":scope > .tip-words")?.offsetWidth ?? 0) > 0;
-      const go = () => { if (current === el && el.dataset.tip && !said) setTip({ el, text: el.dataset.tip, key: el.dataset.tipKey }); };
+      const go = () => { if (current === el && el.dataset.tip) setTip({ el, text: el.dataset.tip, key: el.dataset.tipKey }); };
       if (now) go(); else timer = window.setTimeout(go, TIP_DELAY_MS);
     };
     const hide = () => { window.clearTimeout(timer); current = null; setTip(null); };
@@ -380,15 +384,19 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 
 // ---------------------------------------------------------------- Tabs
 
+/** One row of tabs. `badge`: a red number for what needs you. `count`: a quiet number of what the tab holds, with the words
+ *  a screen reader hears for it; nothing at 0. */
 export function Tabs<T extends string>({ tabs, value, onChange, className }: {
-  tabs: { id: T; label: string; badge?: number | string | null }[]; value: T; onChange: (t: T) => void; className?: string;
+  tabs: { id: T; label: string; badge?: number | string | null; count?: { n: number; spoken: string } }[]; value: T; onChange: (t: T) => void; className?: string;
 }) {
   const refs = useRef(new Map<T, HTMLButtonElement>());
   const [bar, setBar] = useState<{ left: number; width: number } | null>(null);
+  // A number that changes moves every tab after it.
+  const numbers = tabs.map((t) => `${t.badge ?? ""}/${t.count?.n ?? ""}`).join();
   useLayoutEffect(() => {
     const el = refs.current.get(value);
     if (el) setBar({ left: el.offsetLeft, width: el.offsetWidth });
-  }, [value, tabs.length]);
+  }, [value, tabs.length, numbers]);
   return (
     <div className={`tabs ${className ?? ""}`} role="tablist">
       {tabs.map((t, i) => (
@@ -405,6 +413,7 @@ export function Tabs<T extends string>({ tabs, value, onChange, className }: {
         >
           {t.label}
           {t.badge ? <span className="tab-badge">{t.badge}</span> : null}
+          {t.count?.n ? <><span className="tab-count num" aria-hidden>{t.count.n}</span><span className="sr-only">, {t.count.spoken}</span></> : null}
         </button>
       ))}
       {bar ? <span className="tabs-bar" style={{ transform: `translateX(${bar.left}px) scaleX(${bar.width})` }} /> : null}

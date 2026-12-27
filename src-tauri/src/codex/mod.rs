@@ -96,7 +96,7 @@ fn login_var(name: &str) -> Option<OsString> {
 }
 
 /// A child process as `claude::command` makes one (no console window, the login shell's PATH, no Anthropic
-/// credentials or Claude proxy settings), with the login shell's `CODEX_HOME`.
+/// credentials or Claude proxy settings), with the Codex home (`codex_home`).
 pub(crate) fn command(program: &Path) -> tokio::process::Command {
     let mut c = claude::command(program);
     if let Some(h) = codex_home() {
@@ -143,7 +143,7 @@ pub(crate) fn response_to(v: &Value, id: u64) -> Option<std::result::Result<Valu
 }
 
 /// Starts `codex app-server`, opens the session and asks each of `calls` in turn: each answer, or why it failed.
-/// The server is stopped when the answers are in. Asked from an empty folder, so no project config loads.
+/// The server is stopped when the answers are in. Asked from the system's temp folder, outside any project.
 async fn ask(program: &Path, calls: &[(&str, Value)]) -> Result<Vec<std::result::Result<Value, String>>> {
     let mut c = command(program);
     c.args(["app-server"]).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
@@ -391,12 +391,6 @@ pub fn is_codex_model(model: &str) -> bool {
     m.starts_with("gpt") || m.starts_with("codex") || (m.starts_with('o') && m[1..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// The model and effort a run of `kind` asks Codex for. A reply check or a look takes Codex's default model at low
-/// effort. Pure.
-fn model_effort(kind: &RunKind, e: &Employee) -> (Option<String>, Option<Effort>) {
-    crate::harness::selection(Harness::Codex, kind, e)
-}
-
 /// Render exactly one opening after the app-server has verified the history.
 pub fn opening_message(s: &mut Snapshot, run: &Run, resumed: bool) -> String {
     s.resume = resumed;
@@ -414,7 +408,7 @@ pub fn prepare(s: &Snapshot, run: &Run) -> Invocation {
     let mut instruction_files = vec![handbook_path.clone()];
     // The company page beside the employees' folders, which Claude Code finds by itself.
     instruction_files.extend(s.employee_dir.parent().map(|p| p.join("CLAUDE.md")));
-    let (model, effort) = model_effort(&run.kind, e);
+    let (model, effort) = crate::harness::selection(Harness::Codex, &run.kind, e);
     let autonomous = e.clearance == Clearance::Autonomous;
     let config = BridgeConfig {
         codex: s.program.clone(),
@@ -519,14 +513,38 @@ pub fn keep_thread(threads: &Path, session: &str, thread: &str) -> std::io::Resu
 /// Asks Codex whether the messages in `prompt` answer the ask, as `claude::judge` asks Claude: one bare turn at low
 /// effort, read-only, nothing saved, its answer bound to the judge's schema. `cwd` is an empty folder.
 pub async fn judge(program: &Path, cwd: &Path, prompt: &str) -> Result<(Verdict, String)> {
+    claude::verdict_of(&bare(Turn { who: "the judge", effort: "low", limit: claude::JUDGE_LIMIT, files: cwd }, program, cwd, prompt, claude::JUDGE_SCHEMA).await?)
+}
+
+/// Asks Codex `prompt` in the folder `cwd`, whose files it can read, as `claude::ask` asks Claude. The turn's own files go
+/// beside that folder, so a turn that reads it never finds them.
+pub async fn ask_model(program: &Path, cwd: &Path, prompt: &str, schema: &str) -> Result<Value> {
+    bare(Turn { who: "the test", effort: "medium", limit: claude::ASK_LIMIT, files: cwd.parent().unwrap_or(cwd) }, program, cwd, prompt, schema).await
+}
+
+/// How a `bare` turn runs.
+struct Turn<'a> {
+    /// What an error calls it.
+    who: &'a str,
+    effort: &'a str,
+    limit: Duration,
+    /// Where its schema and answer are written while it runs.
+    files: &'a Path,
+}
+
+/// One bare, read-only turn of Codex, given `prompt` on stdin: the object it answers, bound to `schema`. Stopped after
+/// its limit, or when the caller stops waiting.
+async fn bare(turn: Turn<'_>, program: &Path, cwd: &Path, prompt: &str, schema: &str) -> Result<Value> {
+    let Turn { who, effort, limit, files } = turn;
     let tag = uuid::Uuid::new_v4().simple().to_string();
-    let schema = cwd.join(format!("judge-schema-{tag}.json"));
-    let answer = cwd.join(format!("judge-answer-{tag}.json"));
-    std::fs::write(&schema, claude::JUDGE_SCHEMA)?;
+    let (schema_file, answer) = (files.join(format!("schema-{tag}.json")), files.join(format!("answer-{tag}.json")));
+    std::fs::write(&schema_file, schema)?;
     let mut c = command(program);
     c.arg("exec")
-        .args(["--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-c", "model_reasoning_effort=\"low\"", "--output-schema"])
-        .arg(&schema)
+        .args(["--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-c"])
+        .arg(format!("model_reasoning_effort=\"{effort}\""))
+        .arg("--output-schema")
+        .arg(&schema_file)
         .arg("-o")
         .arg(&answer)
         .arg("-C")
@@ -535,7 +553,8 @@ pub async fn judge(program: &Path, cwd: &Path, prompt: &str) -> Result<(Verdict,
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(unix)]
     c.process_group(0);
     let spawned = c.spawn();
@@ -554,7 +573,7 @@ pub async fn judge(program: &Path, cwd: &Path, prompt: &str) -> Result<(Verdict,
             }
             errors
         };
-        let answered = tokio::time::timeout(claude::JUDGE_LIMIT, talk).await;
+        let answered = tokio::time::timeout(limit, talk).await;
         if answered.is_err() {
             if let Some(pid) = pid {
                 claude::kill_tree(pid);
@@ -562,15 +581,13 @@ pub async fn judge(program: &Path, cwd: &Path, prompt: &str) -> Result<(Verdict,
         }
         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
         let Ok(errors) = answered else {
-            return Err(AppError::internal("the judge did not answer within two minutes"));
+            return Err(AppError::internal(format!("{who} did not answer within {} minutes", limit.as_secs() / 60)));
         };
         let out = std::fs::read_to_string(&answer).unwrap_or_default();
-        let v = serde_json::from_str::<Value>(out.trim())
-            .map_err(|_| AppError::internal(format!("the judge gave no result: {}", claude::clip(&claude::one_line(&errors), 300))))?;
-        claude::verdict_of(&v)
+        serde_json::from_str::<Value>(out.trim()).map_err(|_| AppError::internal(format!("{who} gave no result: {}", claude::clip(&claude::one_line(&errors), 300))))
     }
     .await;
-    let _ = std::fs::remove_file(&schema);
+    let _ = std::fs::remove_file(&schema_file);
     let _ = std::fs::remove_file(&answer);
     result
 }

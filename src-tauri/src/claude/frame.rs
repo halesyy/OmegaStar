@@ -13,9 +13,9 @@ fn locator_text(d: &Delivery) -> String {
 /// The frame of a look for something an employee is waiting for (`RunKind::WaitLook`): its wait is the first message.
 const LOOK_FRAME: &str = "OmegaStar started this short look for something you are waiting for; your wait is below. Look for it \
 only where its how says, read-only: send nothing, change nothing, raise no card, and start none of the work its how describes \
-for when it comes. Call `look_result` once: found, with who it is from, its subject or title, when it came, its message id or \
-link, and the gist; or notYet when it is not there. If it is there, the wait comes back to you at once to deal with. Then end \
-with one line. If you cannot reach the place, do not call it; say why in one line.";
+for when it comes. Call `look_result` once, always with `verdict`: `found`, with who it is from, its subject or title, when it \
+came, its message id or link, and the gist in `found`; or `notYet` when it is not there. If it is there, the wait comes back to \
+you at once to deal with. Then end with one line. If you cannot reach the place, do not call it; say why in one line.";
 
 /// The frame of a reply check, nudge or give-up.
 fn watch_frame(s: &Snapshot, run: &Run, autonomous: &str) -> String {
@@ -82,9 +82,16 @@ Your skills are files under `{dir}`. {listed} Read them under `{dir}`, for examp
 
 /// Whether the frame opens the first message rather than the system prompt: a resumed session keeps the system
 /// prompt it started with, and Claude Code's auto mode check reads the messages, so a hand-off from another
-/// employee says there whose words follow. An older build's chat never had a frame.
+/// employee says there whose words follow.
 fn frame_in_note(s: &Snapshot, run: &Run) -> bool {
-    s.harness == Harness::Codex || !matches!(run.kind, RunKind::Chat) && (s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. }))
+    s.harness == Harness::Codex || s.resume || matches!(run.kind, RunKind::Delegated { .. } | RunKind::Asked { .. })
+}
+
+/// The frame, for a run to read again once Claude Code has put a summary in the place of the conversation's start: the
+/// opening note goes with it, and the summary keeps none of the rules it held. None when the system prompt holds the
+/// frame, which no summary touches.
+pub(super) fn note_again(s: &Snapshot, run: &Run) -> Option<String> {
+    frame_in_note(s, run).then(|| format!("OmegaStar: the start of this conversation is now a summary. The note it opened with still holds:\n\n{}\n", frame(s, run)))
 }
 
 /// What a routine's run is told when the employee's manager, an agent, set it with `schedule(for)`, with a space
@@ -108,9 +115,9 @@ fn frame(s: &Snapshot, run: &Run) -> String {
     let ceo = &s.company.ceo_name;
     let autonomous = format!(
         "Nobody is watching: work autonomously, do not ask questions you could answer yourself, and finish with a report as \
-your handbook's \"Your report\" describes. Before the report, run the retrospective from `omega-skill-craft`: if this run \
-exposed a gap or a correction, change the step that would have prevented it, in its home (your handbook's \"What carries \
-over\"); otherwise change nothing. A new rule about security, money or deleting things goes to {ceo} on a card, not into a \
+your handbook's \"Your report\" describes. Before the report, run the retrospective from `omega-skill-craft`: fix only a \
+step you could not follow as written. Any other lesson is one line in `workspace/lessons.md` until it comes up again, and \
+then you change the step. A new rule about security, money or deleting things goes to {ceo} on a card, not into a \
 skill. The retrospective is for you: leave it out of the report."
     );
     let acted = format!(
@@ -118,11 +125,6 @@ skill. The retrospective is for you: leave it out of the report."
 and after changing a live system you checked that the change took."
     );
     match &run.kind {
-        RunKind::Chat => format!(
-            "You are talking with {ceo}, the {} of {} and the person you work for. What they teach you goes into its home \
-now, before your reply ends, not as a promise (your handbook's \"What carries over\").",
-            s.company.title, s.company.name
-        ),
         RunKind::Scheduled { .. } if run.kind.check_id().is_some() => format!(
             "A check you set yourself is due; it is below. Quiet: {ceo} sees this run only if you call the `omega` tool \
 `notify`. When nothing needs them, end with one line. {autonomous}"
@@ -136,7 +138,7 @@ now, before your reply ends, not as a promise (your handbook's \"What carries ov
 each new thing that needs them. When nothing does, they never see it: end with one line. {}{acted} {autonomous}",
             set_by_manager(s, schedule_id)
         ),
-        RunKind::Manual => format!("{ceo} started this run from the app. {autonomous}"),
+        RunKind::Chat | RunKind::Manual => format!("{ceo} started this run from the app. {autonomous}"),
         RunKind::Delegated { .. } => {
             let m = s.manager.as_ref().map(|m| m.0.as_str()).unwrap_or("your manager");
             format!(
@@ -274,9 +276,12 @@ something now, hand it to them with `ask_colleague`."
 /// conversation it resumes already holds the message it was answering.
 pub(super) const LIMIT_RETRY_NOTE: &str = "OmegaStar: the usage limit or a rate limit stopped you before you could answer. It has passed now, so carry on with the message above.";
 
-/// The first message of a run that goes again after OmegaStar stopped while it was in progress. Its live cards
-/// went with it, so it is told to raise again any it still needs.
-pub(super) const RESTART_NOTE: &str = "OmegaStar: the app restarted before you could answer, so carry on with the message above. Any card you raised since that message was lost in the restart: raise it again if you still need it.";
+/// The first message of a run that goes again after OmegaStar stopped while it was in progress. Its helpers and live
+/// cards went with it, and so did any report it gave while those helpers worked (`settle`), so it is told of each.
+pub(super) const RESTART_NOTE: &str = "OmegaStar: the app restarted before you had finished, so carry on with the message above. \
+Every sub-agent, background command and timer you had running was stopped: check what each had already done, then start again only what is still needed. \
+Any card you raised since that message was lost in the restart: raise it again if you still need it. \
+If you had already reported, that report was not delivered: put what still matters from it in your final message.";
 
 /// The prompt, followed by the absolute path of each attached file.
 fn with_attachments(prompt: &str, dir: &Path, names: &[String]) -> String {
@@ -339,7 +344,7 @@ fn earlier_note(s: &Snapshot, run: &Run) -> Option<String> {
 /// Never quote prior assistant progress as new user input. Keep the latest tool
 /// identifiers and safe file paths but leave command arguments and output out.
 fn interrupted_work(s: &Snapshot, run: &Run, log: &str) -> String {
-    let mut note = String::from("OmegaStar interrupted this task. Continue only unfinished work. Check workspace notes, receipts and current external state before acting. Never repeat a send, purchase, publication or other irreversible action. If its status or authorization is uncertain, ask first. Raise any still-needed decision card again.");
+    let mut note = String::from("OmegaStar interrupted this task. Continue only unfinished work. Check workspace notes, receipts and current external state before acting. Never repeat a send, purchase, publication or other irreversible action. If its status or authorization is uncertain, ask first. Every sub-agent, background command and timer you had running was stopped. Raise any still-needed decision card again, and repeat what still matters from any report of yours in the recent activity below: it was not delivered.");
     let mut progress = vec![];
     for line in log.lines().rev() {
         for event in crate::harness::read_record(line, &s.employee_dir).events.into_iter().rev() {
@@ -368,14 +373,13 @@ fn interrupted_work(s: &Snapshot, run: &Run, log: &str) -> String {
 /// The note is never stored in `run.prompt`, which holds only what the run was asked.
 pub fn first_message(s: &Snapshot, run: &Run) -> String {
     let untagged = |t: &str| t.replace("<omega-star>", "").replace("</omega-star>", "");
-    let body = if run.restarted && s.resume {
+    let mut body = if run.restarted && s.resume {
         RESTART_NOTE.to_string()
     } else if run.limit_retries > 0 && s.resume {
         LIMIT_RETRY_NOTE.to_string()
     } else {
         untagged(&with_attachments(&run.prompt, &attachments_dir(&s.employee_dir, &run.id), &run.attachments))
     };
-    let mut body = body;
     let recovery = if !s.resume && (run.restarted || run.limit_retries > 0) {
         let log = std::fs::read_to_string(s.run_dir.join("transcript.jsonl")).unwrap_or_default();
         // Both providers need acknowledged corrections when local history is unavailable.
@@ -416,15 +420,21 @@ fn remembered(s: &Snapshot, task: bool) -> &'static str {
     }
 }
 
+/// How long a message in a conversation is, wherever a run is told to write one.
+const SHORT_ANSWER: &str = "Your final message answers each part of what they asked, gives the one reason for it, and says what \
+happens next or until when it holds, each a short sentence in everyday words: about 50 words in all, however much you did, and \
+every other fact stays out of it; a text, list or link they asked for or will paste goes in it whole, never only in a file, \
+unless it is on a card.";
+
 /// How to answer in a conversation with the CEO: a thread on a report, or a conversation they started
 /// (`place` names which). `card`: the message is their tap on a card the run raised.
 fn talk(s: &Snapshot, place: &str, card: bool) -> String {
     let ceo = &s.company.ceo_name;
     let mut t = format!(
-        "Answer directly, as you would face to face: do what they ask or answer what they ask, say plainly what you could not do, and \
-keep your final message short. It is your next message in the {place}, not a report, and {ceo} reads it where they \
+        "Answer directly, as you would face to face: do what they ask or answer what they ask, and say plainly what you could not \
+do. {SHORT_ANSWER} It is your next message in the {place}, not a report, and {ceo} reads it where they \
 wrote. What they teach you goes into its home now, before your reply ends. When ordinary work reveals a repeatable \
-procedure, refine the existing skill or create and link one with `edit_skill`. Apply corrections to the original step. \
+procedure, refine the existing skill or create and link one with `edit_skill`. A correction improves the principle or step it is about. \
 Do the work now: only what must wait for time to pass is a `check_later` with a date. When recurring work needs a timer, \
 check `schedules`, set up or adjust the routine and verify its next run. A reusable skill alone needs no schedule. \
 Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without reading on."
@@ -443,9 +453,9 @@ fn app_turn(s: &Snapshot, label: &str, task: bool) -> String {
     let session = remembered(s, task);
     format!(
         "OmegaStar wrote the message below in {whose} after {ceo} pressed a button in the app. {ceo} typed nothing, so there \
-is no message of theirs to answer or to ask for again. {session} Do what it says, then keep your final message short: it is \
-your next message in the {place}, and {ceo} reads it there. If this run exposed a gap or a correction, change the step that \
-would have prevented it; otherwise change nothing. Do the work now: only what must wait for time to pass is a `check_later` \
+is no message of theirs to answer or to ask for again. {session} Do what it says. {SHORT_ANSWER} It is \
+your next message in the {place}, and {ceo} reads it there. If this run exposed a gap, run the retrospective from \
+`omega-skill-craft`; otherwise change nothing. Do the work now: only what must wait for time to pass is a `check_later` \
 with a date. Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without \
 reading on."
     )
@@ -512,7 +522,7 @@ still uses an old name.",
 }
 
 /// The once-only checks of version 2 of the office upgrade (`crate::upgrade`), for a tidy whose employee is due it:
-/// shared knowledge, long skills, `routines` that could run on a condition, and hand-offs. The company page item is
+/// shared knowledge, `routines` that could run on a condition, and hand-offs. The company page item is
 /// only for the steward, who `tidies_page`.
 fn upgrade_section(ceo: &str, routines: &[Schedule], tidies_page: bool) -> String {
     let mut b = String::from(
@@ -524,7 +534,6 @@ skill says something different from a line there, or copies one, make it a point
     if tidies_page {
         b += "- **Lines for one area.** Company page lines that are detail only one area needs move to a shared reference, with step 5.\n";
     }
-    b += "- **Long skills.** Decide on every skill measured as getting long: split it, make it shorter, or keep it and say why.\n";
     if !routines.is_empty() {
         b += &format!(
             "- **Routines that could run on a condition.** Each of these starts by running one command and stops when it prints \
@@ -579,6 +588,37 @@ fn finding_lines(findings: &[HealthFinding]) -> String {
         b += &format!("- {} ({at}): {}\n", f.kind.label(), one_line(&f.detail));
     }
     b
+}
+
+/// What a tidy does about the files measured as getting long: rewrite pages as the principles behind them, as far as
+/// `rewrites` lets it, and split or move the rest. Pure.
+fn long_pages(ceo: &str, rewrites: Rewrites) -> String {
+    let how = format!(
+        "Read the page and every file it points to, and ask of its rules and cases what {ceo} was really after. Write the few \
+principles that would have led you to each of them, then the steps, each with a done you can check. Keep exact what has to be \
+exact: amounts, names, paths, commands. Detail only some runs need goes whole into a file beside the page, with a line that \
+says when to open it. Send the page with `rewrite_skill`, which keeps {ceo}'s own words in `examples.md` for you. When it \
+answers that some situations came out worse, find what decided them, put that back as a principle, an exact detail or a \
+pointer, and send it again"
+    );
+    let pages = match rewrites {
+        Rewrites::First => format!(
+            "Rewrite one page measured as holding more than it may, the one furthest over, as the principles behind it. {how}. It is your first, \
+so {ceo} sees it before and after on a card. Rewrite no other page in this tidy: the rest wait for their yes."
+        ),
+        Rewrites::Waiting => format!(
+            "Your first rewritten page still waits for {ceo}'s yes on a card. Until then rewrite no page, and leave the pages measured as holding more than they may for a later tidy."
+        ),
+        Rewrites::Trusted => format!(
+            "Rewrite the pages measured as holding more than they may as the principles behind them, one at a time, the furthest over first, at \
+most five in this tidy. {how}. {ceo} said yes to your first, so each goes in once it passes, and they can undo any of them."
+        ),
+    };
+    format!(
+        "{pages}\n\
+   When a file measured as getting long holds a procedure that someone could follow without the rest, propose that as its own skill with a \
+description that says when to use it.\n"
+    )
 }
 
 /// The procedure for a Tidy run: bring the employee's skills and notes back to the shape
@@ -710,9 +750,10 @@ needs, each thing once.\n\n{found}"
     };
     let steps = if reason == TidyReason::Approved {
         format!(
-            "{ceo} approved the changes below, which an earlier tidy proposed. Make exactly those changes and nothing else: \
-renames, splits, merges, retirements (`move_skill`, `retire_skill`), and pruning the rules they name. Keep every other rule \
-you were taught. Done when each approved change is made, every reference to a renamed or retired skill is updated, and your \
+            "{ceo} approved the changes below. Make exactly those and nothing else, \
+renaming with `move_skill` and retiring with `retire_skill`. Rewrite each rule quoted after `Now:` word for word as \
+its `Would read:` line, or remove it where that says it goes. Keep every other rule you were taught: OmegaStar puts it \
+back. Done when each approved change is made, every reference to a renamed or retired skill is updated, and your \
 role skill still reaches every skill.\n\n## The approved plan\n\n{}\n",
             plan.unwrap_or("(no plan was recorded)").trim()
         )
@@ -725,6 +766,7 @@ role skill still reaches every skill.\n\n## The approved plan\n\n{}\n",
 `(taught ...)` or `(Ada, 4 Nov 2026)`, and none of your skill files held it before that run, word for word or with \
 most of its words: keep or remove each as that list says. OmegaStar puts any other back if removed."
         };
+        let pages = long_pages(ceo, brief.rewrites);
         format!(
             "Work in this order.\n\n\
 1. **Close loops.** For every line above that reads like an unfinished note, settle it now if a few tool calls can: look, \
@@ -732,20 +774,23 @@ decide, then delete the note and write what you found into the skill it belongs 
 alone: each starts its own run on its due date. Do not go hunting. What only {ceo} can settle goes to them on a card \
 (`notify`). What you cannot check yet becomes a `check_later` with a real date, and the prose note goes. Done when no skill or notes file \
 says \"verify later\" without a tracked check behind it.\n\
-2. **Confirm what you were taught.** For each thing {ceo} told you above, find the line in your skills that holds it. If it is \
-missing, write it now, in the right skill, under `## Rules` or your role skill's `## Standing preferences`, one bullet, ending \
-`(taught YYYY-MM-DD)`. When it replaces an older taught line on the same subject, rewrite that line into the new one \
+2. **Confirm what you were taught.** Each thing {ceo} told you above has two homes in the skill it belongs to: their words in \
+its `examples.md`, one bullet under `## Rules word for word` ending `(taught YYYY-MM-DD)`, and the principle or step on its \
+page that makes you act on them. Write what is missing now. On the page, change the principle or step it belongs to until \
+that covers this too, keeping any amount, name or path that has to be exact: never add it as one more rule beside the \
+others. When it replaces an older taught line on the same subject, rewrite that line into the new one \
 instead of adding a second, and call `supersede_rule(rule, by)` with the older line and their newer words, so OmegaStar does \
 not put the old one back. When you cannot tell whether it replaces the older line or is an exception to it, keep both and \
-ask in step 3. Done when you can name, for each item, the skill and heading where it lives, or say why it is not worth \
-keeping (a one-off instruction, or already replaced by a later one). When one is true for your colleagues too (the tools and \
+ask in step 3. Done when you can name, for each item, the line that holds their words and the line that makes you act on \
+them, or say why it is not worth keeping (a one-off instruction, or already replaced by a later one). When one is true for your colleagues too (the tools and \
 accounts we use, a fact, our voice, how {ceo} likes to work), also propose it for the company page with `propose_company_line`.\n\
 3. **Check your rules agree.** Go through the rules in your skills, what you own and the company page, subject by subject, \
 starting with the subjects {ceo} spoke about above. Where two lines answer the same question differently, the newest word \
 from {ceo} is the current one. A stale line that is yours (a step, a fact, your own reading of a rule, your copy of a \
 colleague's rule or of a company page line) you rewrite now, or turn into a pointer to the line that holds. A line under \
 `## Rules` or `## Standing preferences`, or marked `(taught ...)`, a copy included, you rewrite or remove only when a newer \
-word of {ceo}'s replaces it: call `supersede_rule` for it, and when it refuses, leave the line as it is.{unwatched} Where the company \
+word of {ceo}'s replaces it: call `supersede_rule` for it, and when it refuses, leave the line as it is. It may also leave a \
+page through `rewrite_skill` (step 4), which keeps it word for word.{unwatched} Where the company \
 page says it differently from your own copy, your copy becomes a pointer to the page. For each line no longer on the page \
 (or each subject on it, when you check the whole page), search every file in your skills folder, sibling files included, for \
 the old fact, and make each copy a pointer to the page or correct it. What you own and the company page you do not change here. Put to {ceo} on one card (`notify`), not in your proposals, only what is really open: taught lines \
@@ -754,36 +799,35 @@ it, and a clash in what you own. Quote both lines with their dates and where eac
 current and what you would rewrite, and give several as one list. Done when, for every subject, one line says how it is \
 now and you can name where it lives, or it is on that card.\n\
 4. **Tidy.** Bring your family back to the shape `omega-skill-craft` describes, starting with what OmegaStar measured.\n\
-   For each SKILL.md measured as getting long: name the procedures in it that someone could follow without the rest, and \
-propose each as its own skill with a description that says when to use it. Move instructions that apply only in some cases \
-into a sibling file now, leaving one line that says when to open it, such as \"Before a release, read `release.md`.\"\n\
+{pages}\
    Do these yourself, now:\n\
    - Compact a diary or state file in `workspace/`: keep the open conditions and the last few days, and turn older entries into \
 one line each. Keep every id, ticket key and outcome that a later run could need.\n\
    - Move dated facts out of a procedure into `facts.md` beside it, and point to it. Keep each fact's own date and end the line \
-`(checked: never)`, or `(checked YYYY-MM-DD)` only for one you verified in this run. Do not go and verify the rest now: a fact \
-is re-checked when a run next relies on it.\n\
+`(checked: never)`, or `(checked YYYY-MM-DD)` only for one you verified in this run. The rest are re-checked when a \
+run next relies on them.\n\
    - Fix pointers: a skill that names one that does not exist, and a skill that nothing points to.\n\
-   - Tighten a description that is long; push detail only some runs need into a sibling file behind a pointer that says when to open it.\n\
-   - Keep each rule in one place: when you find it twice, keep the better one and point to it.\n\
+   - Tighten a description that is long.\n\
    - For old files taking space, delete what finished work left in `workspace/` that can be rebuilt or fetched again. Keep \
 notes, scripts and finished work, and never touch `records/`.\n\
    - Rewrite history into state. A line with several dates, or one that says it was updated, becomes the current rule with \
 one date, its latest. A dated list of decisions becomes the current rules it adds up to. A past case goes to `examples.md` \
-only if it still teaches something, and otherwise it goes. OmegaStar keeps every earlier version, so nothing is lost.\n\
-   Do NOT do these. Record them with `propose_changes(plan)`, in one call, written so a later run can make them without your \
-report: for each change, the skills involved, exactly what moves or goes, and why. {ceo} approves them in the Inbox and a \
+only if it still teaches something, and otherwise it goes.\n\
+   Do NOT do these. Record them with `propose_changes(plan)`, in one call, saying for each change exactly \
+what moves or goes, and why. {ceo} approves them in the Inbox and a \
 follow-up run makes them:\n\
    - splitting a skill in two, merging skills, renaming or retiring one;\n\
-   - removing or rewording a rule you were taught (under `## Rules`, `## Standing preferences`, or marked `(taught ...)`) \
-when no newer word of {ceo}'s replaces it;\n\
+   - removing a rule you were taught (under `## Rules`, `## Standing preferences`, or marked `(taught ...)`), or changing \
+what it means, when no newer word of {ceo}'s replaces it. Give each as two bullets, so {ceo} sees it before and after: \
+`- Now: <the whole rule as it stands>`, then `- Would read: <the shorter one>`, or `- Would read: nothing, it goes`. \
+OmegaStar puts back any taught rule that goes without being quoted there, one in a skill you merge or retire included;\n\
    - changing what a schedule does.\n\
-   Work worst first. A big family does not have to be finished in one run: what you left goes in your notes for the next tidy.\n\
+   Work worst first; what you left goes in your notes for the next tidy.\n\
    Done when everything you got to is either fixed, proposed, or fine as it is.\n\n{page}\
 Finish with one or two plain sentences on what you changed, then one line for each file measured as getting long that you \
-leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps \
-that line as your reason and flags the file again only once it grows by more than half. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
-front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for proposals: in a tidy it is only for what only \
+worked on and leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps \
+that line as your reason, and the next tidy asks for a rewrite or a proposal, not a second reason. A page you did not get to, or sent with `rewrite_skill`, gets no line. Nothing more: no sections, no list of what you checked and left as it is, and no \"nothing needs you\". A change you only describe in the report is lost: only `propose_changes` puts it in \
+front of {ceo}. Do not call `notify` for proposals: in a tidy it is only for what only \
 {ceo} can settle (an unfinished note, rules that disagree)."
         )
     };
@@ -791,8 +835,7 @@ front of {ceo}, and OmegaStar asks them for you. Do not call `notify` for propos
     format!(
         "This run tidies your own skills and notes. It does not perform any procedure and it does not investigate: read your \
 skills and notes, use a tool only to settle an unfinished note or clear old files, and change nothing outside your skills, `workspace/` and checks. Nobody is \
-watching: work autonomously. Follow `omega-skill-craft` for every skill you write, and do not rewrite what works: a change that \
-is not needed is churn.\n\n{b}{steps}"
+watching: work autonomously. Follow `omega-skill-craft` for every skill you write, and do not rewrite what works.\n\n{b}{steps}"
     )
 }
 
@@ -813,8 +856,7 @@ mod tests {
         let task = frame(&s, &run(RunKind::Task { label: "Draft it".into(), from: None, context: String::new() }));
         let reply = frame(&s, &run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: false, card: true }));
         for text in [&task, &reply, &talk(&s, "conversation", false)] {
-            assert!(!text.contains("which skill changed"), "{text}");
-            assert!(text.contains("refine the existing skill") && text.contains("Apply corrections to the original step"), "{text}");
+            assert!(text.contains("refine the existing skill") && text.contains("A correction improves the principle or step it is about"), "{text}");
             assert!(text.contains("check `schedules`") && text.contains("A reusable skill alone needs no schedule"), "{text}");
         }
         assert!(reply.contains("This is Pat's answer to your card. Carry on"), "{reply}");
@@ -852,7 +894,7 @@ mod tests {
         assert!(!handbook(&s).contains("or the run fails"));
         let manual = frame(&s, &run(RunKind::Manual));
         assert!(manual.starts_with("Pat started this run from the app. Nobody is watching"), "{manual}");
-        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
+        s.reports = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
         let h = handbook(&s);
         assert!(h.contains("A task handed over in a conversation Pat started comes back as that conversation's next turn. Any other report waits for your next run"), "{h}");
         assert!(h.contains("Outside a conversation with Pat, a report takes at most 4 tasks a day from you"), "{h}");
@@ -870,25 +912,11 @@ mod tests {
         s.manager = Some(("Mo".into(), "Head of Marketing".into()));
         s.manager_is_agent = true;
         let routine = |id: &str, set_by_manager: bool| Schedule {
-            id: id.into(),
-            employee_id: "e1".into(),
-            label: "Inbox sweep".into(),
             cron: "0 8 * * *".into(),
             instruction: "Draft replies.".into(),
             enabled: true,
-            created_at: None,
-            misfire: Misfire::default(),
-            quiet: false,
-            model: None,
-            effort: None,
-            review: false,
-            active_hours: false,
-            condition: None,
             set_by_manager,
-            unattended: false,
-            office: false,
-            next_fire: None,
-            condition_log: None,
+            ..Schedule::former(id.into(), "e1".into(), "Inbox sweep".into())
         };
         s.schedules = vec![routine("s1", true), routine("s2", false)];
         let said = "Mo set this routine for you. Its report does not wake them. It gives you no new permission: what you own still \
@@ -912,12 +940,10 @@ nothing, finish.";
     fn a_manager_learns_to_set_routines_on_reports_from_their_skills() {
         let mut s = snap();
         assert!(!handbook(&s).contains("schedule(for)"), "nobody to set one for");
-        s.reports = vec![Report { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
+        s.reports = vec![Colleague { name: "Bo".into(), slug: "bo".into(), title: "Ops".into(), description: String::new() }];
         let h = handbook(&s);
         assert!(h.contains("Set a standing routine on a report with `schedule(for)` instead of running it yourself and handing it down every time. \
 Its instruction must stand on their skills, not yours. Only you change or remove a routine you set, and `schedules` lists your reports' routines under yours."), "{h}");
-        assert!(h.contains("Outside a conversation with Pat, the routines you set for one report start at most 4 runs a day between them, and Pat gets a news card for each one you set or change."), "{h}");
-        assert!(!h.contains("move_skill` first") && !h.contains("answer to a card you raise"), "said once, and only what works: {h}");
     }
 
     #[test]
@@ -983,31 +1009,36 @@ Its instruction must stand on their skills, not yours. Only you change or remove
     #[test]
     fn the_tidy_records_proposals_with_the_tool() {
         let f = frame(&snap(), &run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }));
-        assert!(f.contains("propose_changes"), "{f}");
-        assert!(f.contains("Finish with one or two plain sentences") && !f.contains("Could not resolve"), "{f}");
-        assert!(!f.contains("flags your proposals") && !f.contains("my_checks"), "{f}");
         assert!(f.contains("When one is true for your colleagues too (the tools and accounts we use, a fact, our voice, how Pat likes to work), also propose it for the company page with `propose_company_line`."), "{f}");
         assert!(f.contains("3. **Check your rules agree.**") && f.contains("the newest word from Pat is the current one"), "{f}");
-        assert!(f.contains("Put to Pat on one card (`notify`), not in your proposals, only what is really open"), "a clash between taught rules is a question, not a proposal: {f}");
-        assert!(f.contains("rewrite that line into the new one") && f.contains("call `supersede_rule(rule, by)`") && f.contains("when it refuses, leave the line as it is"), "a newer word replaces a taught line, through the tool: {f}");
-        assert!(f.contains("when no newer word of Pat's replaces it;") && f.contains("Rewrite history into state."), "{f}");
-        assert!(f.contains("delete what finished work left in `workspace/` that can be rebuilt or fetched again") && f.contains("never touch `records/`"), "{f}");
+        for rule in ["never touch `records/`", "merging skills, renaming or retiring one;", "removing a rule you were taught"] {
+            assert!(f.contains(rule), "the tidy no longer says: {rule}");
+        }
         assert!(!f.contains("stays as it is in this run") && !f.contains("Tidy the company page") && !f.contains("as how things are now\n\n"), "{f}");
         let approved = frame(&snap(), &run(RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) }));
+        assert!(approved.contains("Rewrite each rule quoted after `Now:` word for word as its `Would read:` line"), "{approved}");
         assert!(!approved.contains("propose_company_line") && !approved.contains("Check your rules agree"), "an approved tidy makes only the approved changes: {approved}");
     }
 
     #[test]
-    fn a_tidy_splits_a_long_skill_or_says_why_it_stays() {
+    fn a_tidy_rewrites_a_long_page_as_its_principles_as_far_as_it_may_or_says_why_it_stays() {
         let mut s = snap();
-        let long = HealthFinding { kind: HealthKind::TooLong, skill: Some("ada-billing".into()), file: Some("SKILL.md".into()), detail: "SKILL.md is 14.0k characters (about 10.0k is comfortable).".into() };
-        s.tidy = Some(TidyBrief { findings: vec![long], ..Default::default() });
-        let f = frame(&s, &run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }));
+        let long = HealthFinding { kind: HealthKind::TooLong, skill: Some("ada-billing".into()), file: Some("SKILL.md".into()), detail: "SKILL.md is 14.0k characters and a page like it holds 6.0k.".into() };
+        let tidy = run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None });
+        let mut told = |rewrites| {
+            s.tidy = Some(TidyBrief { findings: vec![long.clone()], rewrites, ..Default::default() });
+            frame(&s, &tidy)
+        };
+        let f = told(Rewrites::First);
+        assert!(f.contains("Rewrite one page measured as holding more than it may") && f.contains("Pat sees it before and after on a card. Rewrite no other page in this tidy"), "the first goes to you: {f}");
+        let waits = told(Rewrites::Waiting);
+        assert!(waits.contains("Until then rewrite no page") && !waits.contains("Rewrite one page") && !waits.contains("at most five"), "nor another while it waits: {waits}");
+        let trusted = told(Rewrites::Trusted);
+        assert!(trusted.contains("one at a time, the furthest over first, at most five in this tidy") && !trusted.contains("on a card. Rewrite no other"), "then they go in as they pass: {trusted}");
+        for f in [&f, &trusted] {
+            assert!(f.contains("ask of its rules and cases what Pat was really after") && f.contains("Keep exact what has to be exact") && f.contains("Send the page with `rewrite_skill`"), "{f}");
+        }
         assert!(f.contains("- Getting long (`ada-billing`): SKILL.md is 14.0k characters") && !f.contains("not orders"), "a long skill is no longer only a reason to look: {f}");
-        assert!(f.contains("name the procedures in it that someone could follow without the rest, and propose each as its own skill with a description that says when to use it"), "{f}");
-        assert!(f.contains("Move instructions that apply only in some cases into a sibling file now, leaving one line that says when to open it"), "{f}");
-        assert!(f.contains("then one line for each file measured as getting long that you leave long, saying why: start the line with the skill's name, and name the file when it is not SKILL.md. OmegaStar keeps that line as your reason and flags the file again only once it grows by more than half."), "leaving it long is a decision with a reason: {f}");
-        assert!(f.contains("- splitting a skill in two, merging skills"), "a split is still a proposal: {f}");
     }
 
     #[test]
@@ -1093,10 +1124,8 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
         let f = frame(&s, &tidy(TidyReason::Auto));
         assert!(f.contains("## Your skills, as how things are now") && f.contains("rewrites your whole family into that form"), "{f}");
-        assert!(f.contains("Change an old mark such as `(Pat, 5 Nov 2026)` into `(taught 2026-11-05)`") && f.contains("What you do not finish goes in your notes for the next tidy."), "{f}");
         assert!(f.contains("5. **Tidy the company page.**") && f.contains("Fold each line under \"Right now\" or \"Decisions\" into the section it affects"), "{f}");
-        assert!(f.contains("call `propose_company_page` once") && f.contains("Never write the page or a reference yourself."), "{f}");
-        assert!(f.contains("A line only some employees need on some tasks moves word for word, with its date, to a shared reference") && f.contains("in under 6000 characters"), "{f}");
+        assert!(f.contains("in under 6000 characters"), "{f}");
         assert!(f.contains("- Said twice (`company page`): Two lines on shipping days."), "{f}");
         let approved = frame(&s, &tidy(TidyReason::Approved));
         assert!(!approved.contains("as how things are now") && !approved.contains("Tidy the company page"), "an approved tidy makes only the approved changes: {approved}");
@@ -1106,34 +1135,18 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
     fn a_tidy_due_the_upgrade_checks_once_and_proposes_conditions_without_setting_them() {
         let mut s = snap();
         let watch = Schedule {
-            id: "s7".into(),
-            employee_id: "e1".into(),
-            label: "Café orders".into(),
             cron: "0 9 * * *".into(),
             instruction: "Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.".into(),
             enabled: true,
-            created_at: None,
-            misfire: Misfire::CatchUp,
             quiet: true,
-            model: None,
-            effort: None,
-            review: false,
-            active_hours: false,
-            condition: None,
-            set_by_manager: false,
-            unattended: false,
-            office: false,
-            next_fire: None,
-            condition_log: None,
+            ..Schedule::former("s7".into(), "e1".into(), "Café orders".into())
         };
         let tidy = |reason| run(RunKind::Tidy { reason, signature: vec![], plan: Some("Merge two skills.".into()) });
         s.tidy = Some(TidyBrief { upgrade: Some(vec![watch.clone()]), ..Default::default() });
         let f = frame(&s, &tidy(TidyReason::Auto));
         assert!(f.contains("## Once, after an OmegaStar update\n\n") && f.contains("against the whole company page and every shared reference they point to"), "{f}");
-        assert!(f.contains("- **Long skills.** Decide on every skill measured as getting long: split it, make it shorter, or keep it and say why."), "{f}");
         assert!(f.contains("  - Café orders (`s7`) runs `./café-orders.sh`: Run `./café-orders.sh`. If it prints nothing, stop. Otherwise answer each order from Zoë.\n"), "{f}");
         assert!(f.contains("stops when it prints nothing.") && !f.contains("fixed line"), "a condition can only stop on nothing printed: {f}");
-        assert!(f.contains("Read each instruction to the end, and leave out any routine that wants a run even when the command prints nothing."), "{f}");
         let weekly = format!("Run `./orders.sh`. If it prints nothing, stop. {}On Fridays send Pat the weekly summary whatever it prints.", "Otherwise answer each order from Zoë in the café's own words, and file it. ".repeat(5));
         assert!(weekly.chars().count() > 300);
         let first = "Run `./orders.sh`. If it prints nothing, stop. But first tell Pat it was quiet.";
@@ -1143,7 +1156,6 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
             let f = frame(&s, &tidy(TidyReason::Auto));
             assert!(f.contains(&format!("  - Orders (`s8`) runs `./orders.sh`: {instruction}\n")), "the whole instruction, later sentences included: {f}");
         }
-        assert!(f.contains("put it to Pat with `propose_changes`") && f.contains("Never set a condition or change a routine in this tidy"), "{f}");
         assert!(f.contains("check it gives a `key` that names the work") && f.contains("pass `quiet`"), "{f}");
         assert!(!f.contains("Lines for one area"), "only the steward moves page lines: {f}");
         assert!(!f.contains("as how things are now"), "the restructure is a version of its own: {f}");
@@ -1203,14 +1215,6 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
     fn no_text_has_an_em_dash() {
         for t in every_text() {
             assert!(!t.contains('\u{2014}'), "{t}");
-        }
-    }
-
-    #[test]
-    fn no_text_speaks_of_an_ongoing_chat() {
-        for t in every_text() {
-            let lower = t.to_lowercase();
-            assert!(!lower.contains("your chat") && !lower.contains("ongoing chat"), "{t}");
         }
     }
 

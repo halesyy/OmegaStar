@@ -19,12 +19,13 @@ fn chore_key(subject: &str) -> String {
 pub struct Card {
     /// The question, as the Inbox item's title.
     pub message: String,
-    /// One line on why it matters, under the question.
+    /// The one text under the question. On a card that asks, what a yes does and then the catch; on news and chores,
+    /// one line.
     #[serde(default)]
     pub why: Option<String>,
     /// What it is about, so the same question from anyone is one Inbox item and asking again replaces it:
     /// `ask:<what the employee named it>`, `chore:<subject>`, or for a proposal OmegaStar raised `company:`,
-    /// `owns:` or `company-page:` and what it is about, or `loose-ends:<run id>`. None on cards asked before keys.
+    /// `owns:`, `company-page:` or `skill-rewrite:` and what it is about, `loose-ends:<run id>`, or `work:<work id>`. None on cards asked before keys.
     #[serde(default)]
     pub key: Option<String>,
     /// The file it is about, e.g. a draft to approve, which the card shows as it is now: a full path in the
@@ -55,12 +56,15 @@ pub struct Card {
     /// What OmegaStar does when you go ahead: the card is its proposal, not an employee's ask.
     #[serde(default)]
     pub proposal: Option<Proposal>,
-    /// The facts needed to decide, each said once in a labelled row; the Inbox shows it under the card. Empty on cards
-    /// without one.
+    /// Labelled rows shown under the card: what a proposal OmegaStar raised conflicts with, or the facts to decide on
+    /// from a card asked before `why` held them. `notify` no longer takes it, so it is empty on every new ask.
     #[serde(default)]
     pub brief: Vec<BriefRow>,
     #[serde(default)]
     pub edited: bool,
+    /// When OmegaStar put this line on a turn that had already ended (`office::work_lines`). None on a card its own run raised.
+    #[serde(default)]
+    pub said_at: Option<Ts>,
 }
 
 /// One of a card's files to compare: a short label shown above it, and its full path.
@@ -112,6 +116,7 @@ impl Card {
             proposal: None,
             brief: vec![],
             edited: false,
+            said_at: None,
         }
     }
 
@@ -185,7 +190,21 @@ pub enum Proposal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
-    /// Starts one run that finishes only what `helpers` were doing when Claude Code stopped them (`Run::loose_ends`).
+    /// Puts the employee's shorter version of `page` in their skill `skill` in place, saved as the card's After file,
+    /// together with the skill's other `files` it adds or changes, saved by path in a `beside` folder next to it
+    /// (`rewrite_skill`). `id` is also written in the base file saved with them, as for a company page.
+    Skill {
+        skill: String,
+        page: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        id: String,
+    },
+    /// Makes the shared reference `name`, which nobody has yet, from the card's file, and its proposer the keeper.
+    Reference { name: String },
+    /// Puts `new` in place of `old` in the shared reference `name`, which nobody keeps (`edit_reference`).
+    ReferenceChange { name: String, old: String, new: String },
+    /// Starts one run that finishes only what `helpers` were doing when they were stopped (`Run::loose_ends`).
     Resume { helpers: Vec<String> },
     /// Changes the employee's own title or description (`update_profile`).
     Profile(ProfileChange),
@@ -300,6 +319,9 @@ pub struct CardItem {
     /// `file` is.
     #[serde(default)]
     pub file: Option<String>,
+    /// You changed its text yourself with Edit before answering, so `text` is your words.
+    #[serde(default)]
+    pub edited: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -406,7 +428,7 @@ mod tests {
             json!({
                 "message": "Boost it?", "why": null, "key": null, "file": null, "files": [], "link": null, "images": [],
                 "ask": { "type": "choices", "choices": ["Not now", "Try it"], "recommended": 0, "details": [] }, "answer": null,
-                "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": [], "edited": false
+                "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": [], "edited": false, "saidAt": null
             })
         );
         assert_eq!(serde_json::from_value::<Card>(v).unwrap(), card);
@@ -436,6 +458,9 @@ mod tests {
         let with = Proposal::CompanyPage { references: vec!["forums.md".into()], id: Some("p1".into()) };
         assert_eq!(serde_json::to_value(&with).unwrap(), json!({ "type": "companyPage", "references": ["forums.md"], "id": "p1" }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "companyPage", "references": ["forums.md"], "id": "p1" })).unwrap(), with);
+        let skill = Proposal::Skill { skill: "ada-invoices".into(), page: "SKILL.md".into(), files: vec!["examples.md".into()], id: "s1".into() };
+        assert_eq!(serde_json::to_value(&skill).unwrap(), json!({ "type": "skill", "skill": "ada-invoices", "page": "SKILL.md", "files": ["examples.md"], "id": "s1" }));
+        assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "skill", "skill": "ada-invoices", "page": "SKILL.md", "files": ["examples.md"], "id": "s1" })).unwrap(), skill);
         let resume = Proposal::Resume { helpers: vec!["Check the totals".into()] };
         assert_eq!(serde_json::to_value(&resume).unwrap(), json!({ "type": "resume", "helpers": ["Check the totals"] }));
         assert_eq!(serde_json::from_value::<Proposal>(json!({ "type": "resume", "helpers": ["Check the totals"] })).unwrap(), resume);
@@ -463,7 +488,7 @@ mod tests {
         let CardAsk::Choices { details, .. } = old.ask else { panic!("choices") };
         assert!(details.is_empty(), "choices saved before details");
         let item: CardItem = serde_json::from_value(json!({ "id": "d1", "text": "Post it." })).unwrap();
-        assert_eq!((item.file, item.when), (None, None), "an item saved before item files and times");
+        assert_eq!((item.file, item.when, item.edited), (None, None, false), "an item saved before item files, times and Edit");
         assert_eq!(ask(json!({ "type": "task", "steps": "Sign it." })), CardAsk::Task { steps: "Sign it.".into(), url: None, after: None }, "a task saved before after");
         let detailed = CardAsk::Choices { choices: vec!["Go".into(), "Wait".into()], recommended: 0, details: vec![Some("Starts today.".into()), None] };
         assert_eq!(serde_json::to_value(&detailed).unwrap(), json!({ "type": "choices", "choices": ["Go", "Wait"], "recommended": 0, "details": ["Starts today.", null] }));
@@ -475,7 +500,7 @@ mod tests {
 
     #[test]
     fn a_card_finds_each_of_its_files_by_slot() {
-        let item = |id: &str, file: Option<&str>| CardItem { id: id.into(), text: "Post it.".into(), about: None, recommended: false, file: file.map(String::from), when: None };
+        let item = |id: &str, file: Option<&str>| CardItem { id: id.into(), text: "Post it.".into(), about: None, recommended: false, file: file.map(String::from), when: None, edited: false };
         let mut card = Card::new("Post these?", None, Some("ask:clips".into()), CardAsk::Items { verb: "Post".into(), items: vec![item("a", Some("/w/a.mp4")), item("b", None)] });
         card.file = Some("/w/draft.md".into());
         card.files = vec![LabelledFile { label: "Before".into(), path: "/w/before.mp4".into() }, LabelledFile { label: "After".into(), path: "/w/after.mp4".into() }];

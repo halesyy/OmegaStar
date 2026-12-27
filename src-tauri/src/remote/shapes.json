@@ -13,6 +13,7 @@
       "check": "null",
       "contextTokens": "null",
       "costUsd": "null",
+      "crashes": "number",
       "createdAt": "string",
       "deliveredAt": "null",
       "denials": [],
@@ -71,6 +72,7 @@
     "check": "null",
     "contextTokens": "null",
     "costUsd": "null",
+    "crashes": "number",
     "createdAt": "string",
     "deliveredAt": "null",
     "denials": [],
@@ -152,6 +154,7 @@
     "check": "null",
     "contextTokens": "null",
     "costUsd": "null",
+    "crashes": "number",
     "createdAt": "string",
     "deliveredAt": "null",
     "denials": [],
@@ -266,6 +269,12 @@
       "keys": []
     },
     "slug": "string",
+    "starters": [
+      {
+        "label": "string",
+        "text": "string"
+      }
+    ],
     "title": "string",
     "workspaces": []
   },
@@ -306,8 +315,20 @@
                   "string"
                 ],
                 "details": [],
+                "items": [
+                  {
+                    "about": "string",
+                    "edited": "boolean",
+                    "file": "null",
+                    "id": "string",
+                    "recommended": "boolean",
+                    "text": "string",
+                    "when": "null"
+                  }
+                ],
                 "recommended": "number",
-                "type": "string"
+                "type": "string",
+                "verb": "string"
               },
               "backAt": "null",
               "brief": [
@@ -323,11 +344,12 @@
               "images": [
                 "string"
               ],
-              "key": "null",
+              "key": "null|string",
               "link": "null",
               "message": "string",
               "parked": "boolean",
               "proposal": "null",
+              "saidAt": "null",
               "timesBack": "number",
               "why": "string"
             }
@@ -336,6 +358,7 @@
           "check": "null",
           "contextTokens": "null",
           "costUsd": "null",
+          "crashes": "number",
           "createdAt": "string",
           "deliveredAt": "null",
           "denials": [
@@ -471,6 +494,7 @@
       "state": "string"
     }
   ],
+  "reply_image": "string",
   "reply_to_run": {
     "aboutCard": "boolean",
     "allowOnce": [],
@@ -484,6 +508,7 @@
     "check": "null",
     "contextTokens": "null",
     "costUsd": "null",
+    "crashes": "number",
     "createdAt": "string",
     "deliveredAt": "null",
     "denials": [],
@@ -539,6 +564,7 @@
     "check": "null",
     "contextTokens": "null",
     "costUsd": "null",
+    "crashes": "number",
     "createdAt": "string",
     "deliveredAt": "null",
     "denials": [],
@@ -582,6 +608,7 @@
     "turns": "null"
   },
   "save_card_file": "null",
+  "save_card_item": "null",
   "set_archived": [
     "string"
   ],
@@ -598,6 +625,7 @@
     "check": "null",
     "contextTokens": "null",
     "costUsd": "null",
+    "crashes": "number",
     "createdAt": "string",
     "deliveredAt": "null",
     "denials": [],
@@ -650,14 +678,109 @@
       "hasImage": "boolean",
       "hue": "number",
       "id": "string",
+      "jobs": [
+        {
+          "runId": "string",
+          "said": "null|string",
+          "startedAt": "null|string",
+          "state": "string",
+          "what": "string"
+        }
+      ],
       "name": "string",
+      "next": [
+        {
+          "at": "string",
+          "what": "string"
+        }
+      ],
       "project": "null",
+      "recent": [
+        {
+          "at": "string",
+          "runId": "string",
+          "state": "string",
+          "what": "string"
+        }
+      ],
+      "starters": [
+        {
+          "label": "string",
+          "text": "string"
+        }
+      ],
       "title": "string"
     }
   ],
   "thread": {
+    "live": {
+      "runId": "string",
+      "said": [
+        {
+          "at": "string",
+          "text": "string"
+        }
+      ]
+    },
     "related": [],
-    "replies": [],
+    "replies": [
+      {
+        "aboutCard": "boolean",
+        "allowOnce": [],
+        "approvedAt": "null",
+        "archivedAt": "null",
+        "attachments": [],
+        "attemptFrom": "number",
+        "build": "null",
+        "cards": [],
+        "chain": "null",
+        "check": "null",
+        "contextTokens": "null",
+        "costUsd": "null",
+        "crashes": "number",
+        "createdAt": "string",
+        "deliveredAt": "null",
+        "denials": [],
+        "durationMs": "null",
+        "employeeId": "string",
+        "endedAt": "null",
+        "error": "null",
+        "id": "string",
+        "key": "null",
+        "kind": {
+          "card": "boolean",
+          "label": "string",
+          "task": "boolean",
+          "toRunId": "string",
+          "type": "string"
+        },
+        "limitRetries": "number",
+        "limited": "boolean",
+        "looseEnds": "null",
+        "needsYou": [],
+        "notBefore": "null",
+        "notedIn": "null",
+        "omegaWrote": "boolean",
+        "prompt": "string",
+        "proposed": "null",
+        "quiet": "boolean",
+        "redelivered": "number",
+        "repliedAt": "null",
+        "reports": [],
+        "restarted": "boolean",
+        "restarts": "number",
+        "score": "null",
+        "skillChanges": [],
+        "startedAt": "string",
+        "state": "string",
+        "steered": "boolean",
+        "summary": "null",
+        "title": "null",
+        "tokens": [],
+        "transientRetries": "number",
+        "turns": "null"
+      }
+    ],
     "root": {
       "aboutCard": "boolean",
       "allowOnce": [],
@@ -696,6 +819,7 @@
           "message": "string",
           "parked": "boolean",
           "proposal": "null",
+          "saidAt": "null",
           "timesBack": "number",
           "why": "string"
         }
@@ -704,6 +828,7 @@
       "check": "null",
       "contextTokens": "null",
       "costUsd": "null",
+      "crashes": "number",
       "createdAt": "string",
       "deliveredAt": "null",
       "denials": [],
@@ -714,6 +839,9 @@
       "id": "string",
       "key": "null",
       "kind": {
+        "context": "string",
+        "from": "null",
+        "label": "string",
         "type": "string"
       },
       "limitRetries": "number",
@@ -739,7 +867,7 @@
       "state": "string",
       "steered": "boolean",
       "summary": "string",
-      "title": "null",
+      "title": "null|string",
       "tokens": [],
       "transientRetries": "number",
       "turns": "null"

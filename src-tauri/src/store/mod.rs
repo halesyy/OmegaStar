@@ -99,6 +99,8 @@ const RESTRUCTURE_DUE: &str = "restructure_due";
 
 /// The meta key of the office upgrade (`upgrade::Upgrades`).
 const UPGRADE: &str = "office_upgrade";
+/// The meta key of the ids of the employees whose first rewritten page you said yes to (`approve_rewrites`).
+const REWRITES: &str = "skill_rewrites_approved";
 
 /// The meta key of the last backup's outcome, which the backup's own hash leaves out.
 pub const BACKUP_STATUS: &str = "backup_status";
@@ -118,6 +120,64 @@ enum AskState {
     /// You took it up or said no thanks, so it never asks again.
     Answered,
 }
+
+/// The kinds of finished run the Inbox and Archive list as reports (`Store::reports`), as SQL terms. `json_valid`
+/// goes first: a JSON function on a row that is not JSON fails the whole query.
+macro_rules! report_kind {
+    () => {
+        "json_valid(data) AND lane = 'work'
+                 AND json_extract(data, '$.kind.type') IS NOT 'reply'
+                 AND json_extract(data, '$.kind.type') IS NOT 'replyCheck'
+                 AND json_extract(data, '$.kind.type') IS NOT 'waitLook'
+                 AND json_extract(data, '$.kind.type') IS NOT 'task'"
+    };
+}
+
+/// A run you have not archived that might need you (`threads::could_need_you`), as SQL terms.
+macro_rules! could_need_you {
+    () => {
+        "json_extract(data, '$.archivedAt') IS NULL
+                 AND CASE WHEN json_valid(data) THEN
+                       COALESCE(json_array_length(data, '$.needsYou'), 0) > 0
+                       OR (COALESCE(json_array_length(data, '$.denials'), 0) > 0 AND json_extract(data, '$.kind.type') IS NOT 'tidy')
+                       OR state IN ('failed', 'lost')
+                       OR json_extract(data, '$.repliedAt') IS NOT NULL
+                       OR json_extract(data, '$.steered') = 1
+                     ELSE 0 END"
+    };
+}
+
+/// A conversation you started and have not archived, as SQL terms.
+macro_rules! open_task {
+    () => {
+        "json_valid(data) AND json_extract(data, '$.kind.type') = 'task' AND json_extract(data, '$.archivedAt') IS NULL"
+    };
+}
+
+/// A run with a card you put off with Later (`Card::put_off`), as SQL terms.
+macro_rules! put_off {
+    () => {
+        "json_valid(data) AND (instr(json_extract(data, '$.cards'), '\"parked\":true') > 0
+                 OR instr(json_extract(data, '$.cards'), '\"backAt\":\"') > 0)"
+    };
+}
+
+/// The indexes the Inbox reads through, so it opens only the runs it shows however long the office's history is. An
+/// office keeps an index it already has, so one whose terms change needs a new name, and a `DROP` of the old one.
+const INBOX_INDEXES: &str = concat!(
+    "CREATE INDEX IF NOT EXISTS runs_that_could_need_you ON runs(created_at) WHERE ",
+    report_kind!(),
+    " AND ",
+    could_need_you!(),
+    ";
+CREATE INDEX IF NOT EXISTS runs_open_tasks ON runs(created_at) WHERE ",
+    open_task!(),
+    ";
+CREATE INDEX IF NOT EXISTS runs_put_off ON runs(created_at) WHERE ",
+    put_off!(),
+    ";
+CREATE INDEX IF NOT EXISTS runs_by_answer_to ON runs(json_extract(data, '$.kind.askedRunId')) WHERE json_valid(data);"
+);
 
 /// The states of a run not finished yet (`RunState::is_finished`), as an SQL list.
 macro_rules! active {
@@ -230,7 +290,7 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
+        conn.execute_batch(&format!("BEGIN; {SCHEMA} {INBOX_INDEXES} COMMIT;"))?;
         let store = Store { conn };
         store.migrate_cards()?;
         store.drop_unrecorded_revisions()?;
@@ -312,6 +372,10 @@ impl Store {
                 None => (Upgrades::from_restructure(self.meta(RESTRUCTURE_DUE)?), false),
             };
             let hired: Vec<String> = self.employees()?.into_iter().map(|e| e.id).collect();
+            if u.version < crate::upgrade::REWRITE {
+                // What tidies decided about long files under the old limit: a reason to keep one then is none now.
+                self.conn.execute("DELETE FROM size_decisions", [])?;
+            }
             if u.bring_up(&hired, chrono::Utc::now()) || !stored {
                 self.set_meta(UPGRADE, &u)?;
             }
@@ -324,12 +388,35 @@ impl Store {
         Ok(self.meta(UPGRADE)?.unwrap_or_default())
     }
 
-    /// `employee_id` did the upgrade versions that were due when their tidy started at `through`, so later tidies are
-    /// ordinary ones.
-    pub fn upgraded(&self, employee_id: &str, through: Ts) -> Result<()> {
+    /// `employee_id` did the upgrade versions that were due when their tidy started at `through`, but `unfinished`. Once
+    /// none is left, their later tidies are ordinary ones.
+    pub fn upgraded(&self, employee_id: &str, through: Ts, unfinished: Option<u32>) -> Result<()> {
         self.tx(|| {
             let mut u = self.upgrades()?;
-            if u.done(employee_id, through) {
+            if u.done(employee_id, through, unfinished) {
+                self.set_meta(UPGRADE, &u)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Whether you said yes to a rewritten page of `employee_id`'s, so their later ones go in without a card.
+    pub fn rewrites_approved(&self, employee_id: &str) -> Result<bool> {
+        Ok(self.meta::<Vec<String>>(REWRITES)?.is_some_and(|ids| ids.iter().any(|id| id == employee_id)))
+    }
+
+    /// Records your first yes to a rewritten page of `employee_id`'s, at `at`. The rest of their pages then need not wait
+    /// for their next weekly tidy (`Upgrades::again`). Call it outside a transaction.
+    pub fn approve_rewrites(&self, employee_id: &str, at: Ts) -> Result<()> {
+        self.tx(|| {
+            let mut ids: Vec<String> = self.meta(REWRITES)?.unwrap_or_default();
+            if ids.iter().any(|id| id == employee_id) {
+                return Ok(());
+            }
+            ids.push(employee_id.to_string());
+            self.set_meta(REWRITES, &ids)?;
+            let mut u = self.upgrades()?;
+            if u.again(employee_id, crate::upgrade::REWRITE, at) {
                 self.set_meta(UPGRADE, &u)?;
             }
             Ok(())

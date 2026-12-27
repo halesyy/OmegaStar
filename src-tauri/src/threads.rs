@@ -24,7 +24,7 @@ const TASK_LABEL_CHARS: usize = 120;
 pub fn group(replies: Vec<Run>) -> HashMap<String, Vec<Run>> {
     let mut out: HashMap<String, Vec<Run>> = HashMap::new();
     for r in replies {
-        let root = r.reply_to().unwrap_or(&r.id).to_string();
+        let root = r.thread_root().to_string();
         out.entry(root).or_default().push(r);
     }
     for v in out.values_mut() {
@@ -45,12 +45,11 @@ fn assemble(roots: Vec<Run>, replies: Vec<Run>) -> Vec<Thread> {
         .collect()
 }
 
-/// When a thread last moved: its newest reply (sent or finished), else the report itself.
+/// When a thread last moved: its newest reply (sent or finished) or line put on it since, else the report itself.
 pub fn activity_at(root: &Run, replies: &[Run]) -> Ts {
-    replies
-        .iter()
-        .map(|r| r.ended_at.unwrap_or(r.created_at))
-        .chain(std::iter::once(root.ended_at.unwrap_or(root.created_at)))
+    std::iter::once(root)
+        .chain(replies)
+        .flat_map(|r| r.cards.iter().filter_map(|c| c.said_at).chain([r.ended_at.unwrap_or(r.created_at)]))
         .max()
         .unwrap_or(root.created_at)
 }
@@ -197,7 +196,7 @@ fn continues_from<'a>(r: &'a Run, conversation: &HashMap<String, Run>) -> Option
 }
 
 /// The first run of the row `r` belongs to: a report, or an ask a report made. Follows
-/// `continues_from` through `conversation` (every conversation run by id); a link to a run that is not
+/// `continues_from` through `conversation` (the conversation runs linked to it, by id); a link to a run that is not
 /// in it is the report the conversation started from.
 fn anchor<'a>(r: &'a Run, conversation: &'a HashMap<String, Run>) -> &'a str {
     let mut cur = r;
@@ -223,8 +222,8 @@ pub struct Row {
 /// Files runs into rows. A row is a report with everything it set off in conversation (your replies,
 /// colleagues' asks made inside that conversation, and their answers), or an ask a report made with
 /// everything that came back from it. `starts` are the runs rows are wanted for; `conversation` is every
-/// conversation run; `lookup` loads any other run; `top` holds the employees who report to you. Rows
-/// come in the order their first run appears in `starts`.
+/// conversation run linked to them (`Store::conversation_runs`); `lookup` loads any other run; `top` holds
+/// the employees who report to you. Rows come in the order their first run appears in `starts`.
 pub fn file(starts: &[Run], conversation: Vec<Run>, lookup: impl Fn(&str) -> Option<Run>, top: &HashSet<String>) -> Vec<Row> {
     let conversation: HashMap<String, Run> = conversation.into_iter().map(|r| (r.id.clone(), r)).collect();
     let mut by_anchor: HashMap<String, Vec<&Run>> = HashMap::new();

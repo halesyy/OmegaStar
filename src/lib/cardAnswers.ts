@@ -2,7 +2,7 @@ import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, Run } from "../api/types";
 import { whenInline } from "./format";
 import { createStore, useStore } from "./store";
-import { isOpen } from "./threads";
+import { asks, isOpen } from "./threads";
 import { toast } from "./toasts";
 
 /** How long an answer waits, with Undo, before it goes. */
@@ -34,11 +34,11 @@ export function undoLatest(): boolean {
   return !!p;
 }
 
-/** Your own words that end in a question: they answer the card, but its row stays in the Inbox for the reply. */
-export const asksBack = (reply: CardReply): boolean => reply.type === "text" && reply.text.trim().endsWith("?");
+/** Your own words that ask something: they answer the card, but its row stays in the Inbox for the reply. */
+export const asksBack = (reply: CardReply): boolean => reply.type === "text" && asks(reply.text);
 
 /** One of `run`'s cards was answered with a question in your own words, so its row waits in the Inbox for the reply. */
-export const askedBack = (run: Run): boolean => run.cards.some((c) => c.answer?.how === "typed" && c.answer.text.endsWith("?"));
+export const askedBack = (run: Run): boolean => run.cards.some((c) => c.answer?.how === "typed" && asks(c.answer.text));
 
 /** Your answer on the card at `index` of `run`'s cards. It waits `UNDO_MS`, shown as on its way with Undo, then goes,
  *  and says what went. Resolves true once it went; false when you took it back, or when it failed, having said why. */
@@ -81,8 +81,12 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
   }
   const ask = card?.ask;
   const to = replies.length > 1 ? `${name} and ${replies.length - 1} more` : name;
+  // OmegaStar puts a rewritten skill page in itself, so neither answer to one reaches them.
+  const page = card?.proposal?.type === "skill" ? card.proposal : null;
   const said =
-    reply.type === "choice" ? `Sent to ${to}: ${ask?.type === "choices" ? ask.choices[reply.index] : ""}.`
+    page && reply.type === "choice" ? `${name}'s new ${page.skill} page is in.`
+    : page && reply.type === "reject" ? `${name}'s ${page.skill} page stays as it is.`
+    : reply.type === "choice" ? `Sent to ${to}: ${ask?.type === "choices" ? ask.choices[reply.index] : ""}.`
     : asksBack(reply) ? `Sent to ${to}. The answer comes back to your Inbox.`
     : reply.type === "items" || reply.type === "text" ? `Sent to ${to}.`
     : reply.type === "done" ? (replies.length > 1 ? `Done. ${replies.length} runs carry on.` : `Done. ${name} carries on.`)
@@ -107,11 +111,11 @@ function saying(card: Card | undefined, reply: CardReply): string {
       const ticked = reply.picks.filter((p) => p.tick).length;
       return ticked && ask?.type === "items" ? `${ask.verb} ${ticked}` : "Notes";
     }
-    case "done": return "I've done it";
-    case "cant": return "Can't";
+    case "done": return "Done";
+    case "cant": return "Can't do this";
     case "seen": return "Got it";
     case "dismiss": return "Not now";
-    case "reject": return ask?.type === "items" ? `Don't ${ask.verb.toLowerCase()}` : card?.proposal?.type === "resume" ? "Dismiss" : "No";
+    case "reject": return card?.proposal?.type === "resume" ? "Dismiss" : "No";
     case "later": return card?.timesBack ? "Later (parks it)" : `Later (${backDay(reply.until)})`;
     case "text":
     case "ask": return `"${reply.text}"`;

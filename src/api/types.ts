@@ -28,8 +28,12 @@ export type Employee = {
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
   chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
   hiredAt: string;
+  starters?: Starter[];                     // at most four, set by them alone; unset: none yet
 };
-export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt">;
+/** A job a new conversation offers: its row's words, and the message a tap starts. A text that ends in a space waits for
+ *  the rest to be typed; any other can be sent as it is. */
+export type Starter = { label: string; text: string };
+export type EmployeeDraft = Omit<Employee, "id" | "slug" | "chatSession" | "hiredAt" | "starters">;
 /** One section of what an employee owns, as a proposal to widen someone's role shows it (`HireExtend`): its name is the
  *  section's heading. routines: the schedules it names. decides: what they may decide alone in it. */
 export type Responsibility = {
@@ -220,8 +224,8 @@ export type SkillChange = { skill: string; file: string; change: SkillChangeKind
 /** What a run asks you with the answer built in. A run can ask several; each message is also in needsYou. */
 /** One thing on a list to tick. text: what goes out; about: one line on what it answers; when: a short time for it,
  *  e.g. "Mon 7 Dec, 2 am"; file: its own draft, video or recording, shown inside it (`card_file` or `omega-media` at
- *  slot `item/<its index>`). */
-export type CardItem = { id: string; text: string; about: string | null; when: string | null; recommended: boolean; file: string | null };
+ *  slot `item/<its index>`); edited: its text is your own words, from Edit (`save_card_item`). */
+export type CardItem = { id: string; text: string; about: string | null; when: string | null; recommended: boolean; file: string | null; edited: boolean };
 export type CardAsk =
   // recommended: the index of the one they recommend; details: one line per choice by index, empty when none has one
   | { type: "choices"; choices: string[]; recommended: number; details: (string | null)[] }
@@ -236,23 +240,31 @@ export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replace
 export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boolean };   // text: the fixed answer sent, empty when nothing was
 /** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
  *  bullets already on the page it takes the place of, without their leading "- ", empty when it only adds), or a new
- *  version of what the employee owns or of the company page, which the card's file holds. profile: the employee's own
+ *  version of what the employee owns or of the company page, which the card's file holds. reference: a new shared
+ *  reference, whose text the card's file holds, kept by the employee who proposed it. profile: the employee's own
  *  title or description, each given one replacing theirs; the card's file shows each now and proposed (objective: only on
  *  a card an older build raised, and it goes onto what they own). responsibility: a card an older build raised, which
  *  now writes that section of what they own from before (none: new) to exactly after (none: dropped). resume: one run that
- *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. */
+ *  finishes what the run's stopped helpers left (`Run.looseEnds`); its No reads Dismiss. skill: a page of one of their
+ *  own skills, rewritten as the principles behind it; the card's files are the page before and after, and files names
+ *  the others it writes beside it. */
 export type Proposal =
   | { type: "companyLine"; section: string; line: string; replaces: string[] } | { type: "owns" } | { type: "companyPage"; references?: string[]; id?: string }
+  | { type: "reference"; name: string }
+  | { type: "referenceChange"; name: string; old: string; new: string }
   | { type: "resume"; helpers: string[] }
+  | { type: "skill"; skill: string; page: string; files?: string[]; id: string }
   | { type: "profile"; title?: string; description?: string; objective?: string }
   | { type: "responsibility"; before?: Responsibility; after?: Responsibility };
-/** message: the question. why: one line on why it matters. key: what it is about (`ask:<name>` or `chore:<subject>`),
- *  so the same question from anyone is one Inbox item; null on cards asked before keys. file: the file it is about, as
- *  a full path: a draft (`card_file` reads it) or a video or recording (it plays from `omega-media`). files: two to four
- *  labelled files to compare, in place of file (slot `files/<n>`). link: a web address it is about, such as a
- *  pull request. images: up to 3 full local image paths. backAt: when a card you put off comes back; timesBack: how
- *  often it has; parked: you put it off again once it came back, so it waits in Later, marked parked, and never comes back by itself.
- *  edited: you changed its file yourself with Edit before answering (`save_card_file`). */
+/** message: the question. why: its one text: what a yes does and the catch. key: what it is about (`ask:<name>` or
+ *  `chore:<subject>`), so the same question from anyone is one Inbox item; null on cards asked before keys. file: the
+ *  file it is about, as a full path: a draft (`card_file` reads it) or a video or recording (it plays from
+ *  `omega-media`). files: two to four labelled files to compare, in place of file (slot `files/<n>`). link: a web address it
+ *  is about, such as a pull request. images: up to 3 full local image paths. backAt: when a card you put off comes
+ *  back; timesBack: how often it has; parked: you put it off again once it came back, so it waits in Later, marked
+ *  parked, and never comes back by itself. edited: you changed its file yourself with Edit before answering
+ *  (`save_card_file`). saidAt: when OmegaStar put this line on a turn that had
+ *  already ended; null on a card its own run raised. */
 export type Card = {
   message: string; why: string | null; key: string | null; file: string | null; files: LabelledFile[]; ask: CardAsk; answer: CardAnswer | null;
   link: string | null; images: string[];
@@ -260,11 +272,12 @@ export type Card = {
   proposal: Proposal | null;
   brief: BriefRow[];
   edited: boolean;
+  saidAt: string | null;
 };
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };
 /** A row of a card's brief: a short label, its text (simple markdown), and which of the card's attachments it shows
- *  under the text. A card with a brief shows it in place of its why and the run's report. */
+ *  under the text. Only cards asked before `why` became the card's one text have rows, and the app's own proposals. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
 /** A weekly review's one number, for the Inbox's team week, with the review's lines:
  *  what worked, what didn't, the change it proposes, the work to stop, and the change the review before proposed
@@ -309,7 +322,7 @@ export type Run = {
   limited: boolean;            // it failed on the usage limit, which OmegaStar waits out itself
   contextTokens: number | null; // the context size after its last top-level message
   costUsd: number | null;      // what it cost in US dollars as Claude Code reckons it, over all its attempts; null when unknown
-  looseEnds?: string[] | null; // it succeeded, but Claude Code stopped these helpers still working (empty: it named none)
+  looseEnds?: string[] | null; // it succeeded, but these helpers were stopped still working (empty: it named none)
   work?: string; // the id of the piece of work it belongs to
 };
 export type NewAttachment = { name: string; data: string /* base64 */ };
@@ -328,6 +341,13 @@ export type Conversations = {
 /** The routine an open card on a weekly review names: the card (`runId`, `card` index), the routine's name and whose
  *  it is. The computer picks it once for both apps. */
 export type CardRoutine = { runId: string; card: number; label: string; ownerId: string };
+/** What an employee is working on. `jobs`: every run working or waiting to start, working ones first, then the oldest
+ *  first. `next`: their next routines and checks, soonest first. `recent`: the last conversations to finish, newest first. */
+export type Work = { jobs: Job[]; next: ComingUp[]; recent: Finished[] };
+/** `startedAt`: null while it waits. `said`: the start of the last message they wrote in it, in their markdown. */
+export type Job = { runId: string; what: string; state: RunState; startedAt: string | null; said: string | null };
+export type ComingUp = { what: string; at: string };
+export type Finished = { runId: string; what: string; at: string; state: RunState };
 /** The Archive: its threads, newest first, and the routine each card you answered on a weekly review named, so a
  *  filed week can say which routine you said yes to stop. */
 export type Archive = { threads: Thread[]; routines?: CardRoutine[] };
@@ -352,7 +372,7 @@ export type Check = {
   wait?: { arrived: { at: string; by: string; found: string } | null };
   work?: string; // the id of the piece of work the run it brings back joins
 };
-/** What undoing a run did: files put back, and files left as they are because the place it changed has changed again since. */
+/** What undoing a run did: files put back, and files left as they are because the place it changed, in them or in a file changed together with them, has changed again since. */
 export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
 export type SkillRevision = SkillChange & {
   id: string; runId: string | null; at: string; before: string | null; after: string | null;
@@ -373,6 +393,7 @@ export type RunEvent =
   | { type: "requested"; requestId: string; personId: string; kind: RequestKind; message: string }
   | { type: "proposedHire"; proposalId: string; name: string; title: string }
   | { type: "skillChanged"; skill: string; file: string; change: SkillChangeKind }
+  | { type: "heldBack" }                           // the message just written did not go out: they write it again
   | { type: "visual"; id: string; title: string }   // a page the employee showed (show), served on omega-visual
   // A sub-agent's lifecycle. The start marks its position in the transcript. Later events update its row.
   | { type: "taskStarted"; taskId: string; toolUseId: string; name: string }
@@ -473,7 +494,7 @@ export type BusinessHours = { startMinute: number; endMinute: number; days: IsoW
 export type WatchSettings = { hours: BusinessHours; frequency: CheckFrequency; nudgeAfterDays: number; giveUpAfterDays: number };
 
 export type BackupFrequency = "off" | "hourly" | "daily" | "weekly";
-export type BackupSettings = { includeProxyKeys: boolean; frequency: BackupFrequency; dir: string; keep: number };   // keep 1-100
+export type BackupSettings = { frequency: BackupFrequency; dir: string; keep: number };   // keep 1-100
 export type BackupStatus = {
   running: boolean;
   lastAt: string | null;          // the last successful backup
@@ -613,9 +634,13 @@ export type Commands = {
   /** Saves your change to a card's one file, made with Edit before answering, and marks the card edited, so your answer tells the
    *  employee to use it as it is now. `base`: the text you started from; a file changed since is refused, never overwritten. */
   save_card_file: { args: { runId: string; card: number; base: string; text: string }; ret: null };
+  /** Saves your words for one item (`item`: its id) of a list card, made with Edit before answering, and marks it edited, so your
+   *  answer gives the employee those words to use exactly. `base` as in `save_card_file`: an item changed since is refused. */
+  save_card_item: { args: { runId: string; card: number; item: string; base: string; text: string }; ret: null };
   card_media: { args: { runId: string; card: number; slot: string }; ret: ArrayBuffer };
   /** Runs with a card you parked: put off again after it came back, so it never comes back by itself. */
   parked_runs: { args: Record<string, never>; ret: Run[] };
+  employee_work: { args: { employeeId: string }; ret: Work };
   employee_skills: { args: { employeeId: string }; ret: OwnSkill[] };
   checks: { args: { employeeId: string }; ret: Check[] };
   drop_check: { args: { checkId: string }; ret: Check };

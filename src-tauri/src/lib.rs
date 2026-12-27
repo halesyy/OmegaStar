@@ -23,6 +23,7 @@ mod proxy;
 mod quick_ask;
 mod reader;
 mod remote;
+mod rewrite;
 mod sandbox;
 mod schedule;
 mod store;
@@ -121,6 +122,7 @@ impl EventSink for TauriSink {
     }
     fn run_events(&self, run_id: &str, events: &[RunEvent]) {
         let _ = self.app.emit("run:event", serde_json::json!({ "runId": run_id, "events": events }));
+        self.remote.wrote(events);
     }
     fn request_updated(&self, request: &HumanRequest) {
         let _ = self.app.emit("request:updated", request);
@@ -539,8 +541,10 @@ pub fn run() {
             commands::ask_about_cards,
             commands::card_file,
             commands::save_card_file,
+            commands::save_card_item,
             commands::card_media,
             commands::parked_runs,
+            commands::employee_work,
             commands::employee_skills,
             commands::tidy,
             commands::approve_tidy,

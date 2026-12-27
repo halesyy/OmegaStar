@@ -1,10 +1,11 @@
 //! Everything that knows the Claude Code CLI: locating it, account status, turning a run into an
 //! invocation (argv, files), spawning and killing it, and probing usage. The handbook lives
-//! in `handbook`, framing in `frame`, the opening note in `note`, the per-run settings in
-//! `settings`, stream-json parsing in `stream`, and the reply judge in `judge`.
+//! in `handbook`, framing in `frame`, the opening note in `note`, the check on a run's last message in `closing`, the
+//! per-run settings in `settings`, stream-json parsing in `stream`, and the reply judge in `judge`.
 
 #[cfg(test)]
 mod fixtures;
+mod closing;
 mod frame;
 mod handbook;
 mod judge;
@@ -12,6 +13,7 @@ mod note;
 mod settings;
 mod stream;
 
+pub use closing::*;
 pub use frame::*;
 pub use handbook::*;
 pub use judge::*;
@@ -299,6 +301,7 @@ pub fn prepare_with_role(s: &Snapshot, run: &Run, role: &str) -> Invocation {
     let settings_path = s.run_dir.join("settings.json");
     let prompt_path = s.run_dir.join("system-prompt.md");
     let mcp_path = s.run_dir.join("mcp.json");
+    let note_path = s.run_dir.join("note-again.md");
     // `--replay-user-messages`: Claude Code echoes each message it takes from stdin, which is how a message you send
     // while it works is known to have gone in (`RunEvent::Heard`).
     let mut args: Vec<String> =
@@ -322,6 +325,9 @@ pub fn prepare_with_role(s: &Snapshot, run: &Run, role: &str) -> Invocation {
     for w in workspace_dirs(&e.workspaces, &s.employee_dir) {
         args.extend(["--add-dir".into(), path_arg(&w)]);
     }
+    let note = note_again(s, run);
+    let mut settings = s.settings.clone();
+    settings["hooks"] = hooks(Closing::of(s, run).map(|c| c.hook(&s.mcp_url)), note.is_some().then_some(&note_path));
     let mcp = json!({ "mcpServers": { "omega": { "type": "http", "url": s.mcp_url } } });
     let mut env = vec![("MCP_TOOL_TIMEOUT".into(), "900000".into())];
     env.extend(s.proxy_env.iter().cloned());
@@ -331,12 +337,15 @@ pub fn prepare_with_role(s: &Snapshot, run: &Run, role: &str) -> Invocation {
         cwd: s.employee_dir.clone(),
         env,
         stdin: first_message(s, run),
-        files: vec![
+        files: [
             (s.employee_dir.join("CLAUDE.md"), handbook(s)),
-            (settings_path, serde_json::to_string_pretty(&s.settings).unwrap()),
+            (settings_path, serde_json::to_string_pretty(&settings).unwrap()),
             (prompt_path, instructions),
             (mcp_path, serde_json::to_string_pretty(&mcp).unwrap()),
-        ],
+        ]
+        .into_iter()
+        .chain(note.map(|n| (note_path, n)))
+        .collect(),
     }
 }
 
@@ -533,11 +542,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn login_path_ignores_greetings_and_times_out() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let shell = dir.path().join("shell");
-        std::fs::write(&shell, "#!/bin/sh\necho hello\nPATH='/first dir:/second'\neval \"$2\"\n").unwrap();
-        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        fixtures::program(&shell, "#!/bin/sh\necho hello\nPATH='/first dir:/second'\neval \"$2\"\n");
         assert_eq!(login_path(shell.as_os_str(), Duration::from_secs(3)), Some(OsString::from("/first dir:/second")));
         std::fs::write(&shell, "#!/bin/sh\nexec sleep 30\n").unwrap();
         assert!(login_path(shell.as_os_str(), Duration::from_millis(50)).is_none());
@@ -637,6 +644,35 @@ mod tests {
     }
 
     #[test]
+    fn a_run_reads_its_opening_note_again_after_a_summary() {
+        let reply = Run::new("e1", RunKind::Reply { to_run_id: "r1".into(), label: "Codeword".into(), task: true, card: false }, "What was it?".into(), chrono::Utc::now());
+        let hooks = |inv: &Invocation| serde_json::from_str::<Value>(file(inv, "settings.json")).unwrap()["hooks"].clone();
+
+        let resumed = prepare(&snapshot(None, true), &reply);
+        let read = &hooks(&resumed)["SessionStart"][0];
+        assert_eq!(read["matcher"], "compact");
+        let (path, note) = resumed.files.iter().find(|(p, _)| p.ends_with("note-again.md")).unwrap();
+        assert_eq!(read["hooks"][0]["command"], format!("cat \"{}\"", path.display()));
+        assert!(note.contains("is now a summary") && note.contains("Answer directly, as you would face to face"), "{note}");
+        assert!(note.chars().count() < 10_000, "Claude Code cuts a hook's words there: {}", note.chars().count());
+
+        let fresh = prepare(&snapshot(None, false), &reply);
+        assert_eq!(hooks(&fresh)["SessionStart"], Value::Null, "its system prompt holds the frame");
+        assert!(!fresh.files.iter().any(|(p, _)| p.ends_with("note-again.md")));
+    }
+
+    #[test]
+    fn a_run_asks_about_its_last_message_only_when_you_read_it() {
+        let stop = |kind| {
+            let inv = prepare(&snap(), &run(kind));
+            serde_json::from_str::<Value>(file(&inv, "settings.json")).unwrap()["hooks"]["Stop"][0]["hooks"][0].clone()
+        };
+        assert_eq!(stop(scheduled("s1", false)), json!({ "type": "http", "url": "http://127.0.0.1:1/mcp/t/closing/report", "timeout": 10 }));
+        assert_eq!(stop(RunKind::Task { label: "Draft it".into(), from: None, context: String::new() })["url"], "http://127.0.0.1:1/mcp/t/closing/conversation");
+        assert_eq!(stop(scheduled("s1", true)), Value::Null);
+    }
+
+    #[test]
     fn the_frame_reaches_a_resumed_run_in_its_first_message() {
         let fresh = Run::new("e1", scheduled("s1", false), "Sweep the inbox.".into(), chrono::Utc::now());
         let before = fresh.prompt.clone();
@@ -665,12 +701,6 @@ mod tests {
         let card = Run { kind: RunKind::Reply { to_run_id: "r0".into(), label: "Inbox sweep".into(), task: false, card: true }, ..pressed.clone() };
         let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &card);
         assert!(inv.stdin.contains("This is Pat's answer to your card"), "a card's answer is still yours");
-
-        let chat = Run::new("e1", RunKind::Chat, "Where are we on the launch?".into(), chrono::Utc::now());
-        let inv = prepare(&snapshot(Some(now_opening(Some(chrono::Utc::now()))), true), &chat);
-        assert!(!inv.stdin.contains("You are talking with Pat"));
-        assert!(!file(&inv, "system-prompt.md").contains("You are talking with Pat"));
-        assert!(inv.stdin.ends_with("Where are we on the launch?"));
 
         let mut retried = reply.clone();
         retried.limit_retries = 1;

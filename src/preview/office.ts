@@ -115,7 +115,7 @@ const CODEX: CodexStatus = {
 const SETTINGS: AppSettings = {
   harness: "claude", codexPath: null,
   maxConcurrentRuns: 3, claudePath: null, dataDir: `${HOME}/Library/Application Support/OmegaStar`, paused: false,
-  backup: { includeProxyKeys: false, frequency: "daily", dir: `${HOME}/Backups/OmegaStar`, keep: 14 },
+  backup: { frequency: "daily", dir: `${HOME}/Backups/OmegaStar`, keep: 14 },
   watch: { hours: { startMinute: 9 * 60, endMinute: 17 * 60 + 30, days: [1, 2, 3, 4, 5] }, frequency: "normal", nudgeAfterDays: 2, giveUpAfterDays: 5 },
   proxy: { url: "", apiKey: "", managementKey: "" },
   transcriptDays: 90,
@@ -201,7 +201,7 @@ export function mk(id: string, employeeId: string, kind: RunKind, prompt: string
 }
 
 function card(message: string, ask: CardAsk, extra: Partial<Card> = {}): Card {
-  return { message, why: null, key: null, file: null, files: [], ask, answer: null, link: null, images: [], backAt: null, timesBack: 0, parked: false, proposal: null, brief: [], edited: false, ...extra };
+  return { message, why: null, key: null, file: null, files: [], ask, answer: null, link: null, images: [], backAt: null, timesBack: 0, parked: false, proposal: null, brief: [], edited: false, saidAt: null, ...extra };
 }
 
 const sched = (s: Schedule, slot: string): RunKind => ({ type: "scheduled", scheduleId: s.id, slot, label: s.label, quiet: s.quiet, ...(s.review ? { review: true } : {}) });
@@ -306,12 +306,14 @@ export function fullOffice(): World {
       objective: "Make sure nothing important slips: every open loop has an owner, a date and a next step.",
       skills: { builtins: true, keys: ["user:meeting-notes", "user:brand-voice"] }, hue: 212,
       allowRules: ["Read(~/Fernbrook/**)", "Bash(git log:*)"], workspaces: ["~/Fernbrook/ops"], hiredAt: onDay(-58, 10),
+      starters: [{ label: "Catch me up on the week", text: "What moved this week, and what is stuck?" }, { label: "Chase someone", text: "Chase this for me: " }, { label: "Get me ready for a meeting", text: "Get me ready for my meeting with " }],
     }),
     employee("otto", "Otto Lindqvist", "Cloud Engineer", { project: "Booking app",
       description: "Runs the servers, the database and the deploys.",
       objective: "Keep Fernbrook up, fast and cheap to run, and say so before anything expires.",
       managerId: "juniper", skills: { builtins: true, keys: ["user:incident-runbook", "user:sql-reports"] }, hue: 18, effort: "high", clearance: "autonomous",
       allowRules: ["Bash(kubectl get:*)", "Bash(terraform plan:*)", "Read(~/Fernbrook/infra/**)"], workspaces: ["~/Fernbrook/infra"], hiredAt: onDay(-51, 9),
+      starters: [{ label: "Fix something that's broken", text: "This is broken: " }, { label: "Look into something slow", text: "This felt slow: " }, { label: "Check what we spend on servers", text: "What did our servers cost us this month, and what changed?" }, { label: "Get a release out", text: "Get this release out: " }],
     }),
     employee("rafi", "Rafi Mendel", "QA Engineer", {
       description: "Tests every release and keeps the test suite honest.",
@@ -324,12 +326,14 @@ export function fullOffice(): World {
       objective: "Every studio gets a clear answer within a day, and nobody has to ask the same question twice.",
       managerId: "juniper", skills: { builtins: true, keys: ["user:brand-voice", "synced:spreadsheets"] }, hue: 335, browser: true,
       allowRules: ["Edit(~/Fernbrook/help-centre/**)"], workspaces: ["~/Fernbrook/help-centre"], hiredAt: onDay(-45, 9),
+      starters: [{ label: "Answer a studio", text: "Draft a reply to this studio: " }, { label: "Rewrite a help article", text: "Rewrite the help article about " }, { label: "Find what studios ask most", text: "What did studios ask about most this month?" }],
     }),
     employee("theo", "Theo Marchetti", "Growth Marketer", { project: "Growth",
       description: "Writes the newsletter, runs the blog and watches trial signups.",
       objective: "Grow trial signups from studios without discounting.",
       skills: { builtins: true, keys: ["user:brand-voice", "plugin:chart-kit"] }, hue: 46,
       workspaces: ["~/Fernbrook/marketing"], hiredAt: onDay(-38, 9),
+      starters: [{ label: "Draft the newsletter", text: "Draft the next newsletter about " }, { label: "Check trial signups", text: "How are trial signups going this week, and why?" }],
     }),
     employee("ines", "Ines Duarte", "Bookkeeper", { project: "Finance",
       description: "Reconciles payouts, chases receipts and keeps the books ready for Lena.",
@@ -487,17 +491,11 @@ export function fullOffice(): World {
   add(mk("pg-1", "otto", sched(S.backups, lastAt(2, 30)), S.backups.instruction, {
     end: lastAt(2, 41), mins: 11, summary: pgSummary,
     cards: [card("Upgrade the staging database to Postgres 16 this weekend?", {
-      type: "choices", choices: ["Upgrade Saturday night", "Wait until after the price change"], recommended: 0,
-      details: ["Staging is down about 20 minutes while nobody books. Production isn't touched.", "Staging runs a week without security fixes."],
+      type: "choices", choices: ["Upgrade on Saturday night", "Wait until after the price change"], recommended: 0,
+      details: ["About 20 minutes with no staging, while nobody books", "No security fixes until then"],
     }, {
-      why: "Postgres 14 stops getting security fixes next week. Staging would be down for about 20 minutes.", key: "ask:staging-db:upgrade",
-      link: "https://code.fernbrook.app/fernbrook/infra/pulls/88",
-      brief: [
-        { label: "The problem", text: "Staging still runs Postgres 14, which stops getting security fixes next week. Production is already on 16.", shows: null },
-        { label: "The fix", text: "Upgrade staging to 16 on Saturday night, when nobody books classes. The change is ready to merge.", shows: "link" },
-        { label: "If you go ahead", text: "Staging is down for about 20 minutes. Production and bookings aren't touched.", shows: null },
-        { label: "Checked", text: "- Last night's backup restored cleanly on the test server (3.1 GB, 4 minutes)\n- The upgrade ran on that restored copy with no errors", shows: null },
-      ],
+      why: "Staging, the copy we test on, runs a database version that stops getting security fixes next week. A yes moves it to the version bookings already use. If the move fails, testing waits until Monday.",
+      key: "ask:staging-db:upgrade", link: "https://code.fernbrook.app/fernbrook/infra/pulls/88",
     })],
   }), [init(8), ...tool("g1", "Bash", "pg_restore --list nightly.dump", "Restored to test-db"), ...tool("g2", "Bash", "psql -c 'select version()'", "PostgreSQL 14.13"), said(pgSummary)]);
   const slowAnswer = "One slow query made the booking page drag on Tuesday evening. It's fixed: the page opens in 310 ms again, down from 2.3 s.\n\n- The class list counted every past booking, with no index to help.\n- I added the index and limited the count to the last 90 days.\n- Three studios noticed. Mae has answered all three.\n\nThe timings and what's still open: `~/Fernbrook/ops/slow-booking-tuesday.md`";
@@ -557,12 +555,12 @@ export function fullOffice(): World {
     end: lastAt(1, 38), mins: 38, summary: flakySummary,
     cards: [card("Quarantine these flaky tests until I fix them?", {
       type: "items", verb: "Quarantine", items: [
-        { id: "t1", text: "booking/waitlist-promotes-next-in-line", about: "Fails when two people cancel within a second", when: null, recommended: true, file: null },
-        { id: "t2", text: "calendar/drag-across-midnight", about: "A time-zone edge case on the test machines", when: null, recommended: true, file: null },
-        { id: "t3", text: "payments/partial-refund", about: "Waits on a slow test card service", when: null, recommended: false, file: null },
-        { id: "t4", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", when: null, recommended: true, file: null },
+        { id: "Waitlist", text: "booking/waitlist-promotes-next-in-line", about: "Fails when two people cancel within a second", when: null, recommended: true, file: null, edited: false },
+        { id: "Calendar", text: "calendar/drag-across-midnight", about: "A time-zone edge case on the test machines", when: null, recommended: true, file: null, edited: false },
+        { id: "Refunds", text: "payments/partial-refund", about: "Guards real money, so I'd leave it running", when: null, recommended: false, file: null, edited: false },
+        { id: "Reminders", text: "reminders/sms-24h-before", about: "Clock drift on the test machines", when: null, recommended: true, file: null, edited: false },
       ],
-    }, { why: "They fail about one run in five and hide real failures.", link: "https://ci.fernbrook.app/runs/2291" })],
+    }, { why: "These tests fail about one run in five and hide real failures. A yes stops them holding up a release until each one is fixed. Until then, nothing checks the parts you tick.", link: "https://ci.fernbrook.app/runs/2291" })],
   }));
   const posts = `${HOME}/Fernbrook/social/next-week`;
   const waitlistPost = "Your 6 am class filled up? Join the waitlist and we'll text you the moment a spot opens.";
@@ -573,11 +571,11 @@ export function fullOffice(): World {
     cards: [
       card("Schedule next week's posts?", {
         type: "items", verb: "Schedule", items: [
-          { id: "Waitlists", when: "Mon 9:00 am", text: waitlistPost, about: "Join the waitlist and get a text when a spot opens", recommended: true, file: `${posts}/waitlists.txt` },
-          { id: "Moving a class", when: "Tue 12:30 pm", text: "Move a class and only the people booked hear about it. Nobody else gets an email.", about: "Only the people booked hear about it", recommended: true, file: null },
-          { id: "Studio story", when: "Wed 9:00 am", text: "Harbour Yoga runs 40 classes a week with two people on the desk. Here's how waitlists filled 31 spots for them in October.", about: "How one studio filled 31 spots with waitlists", recommended: true, file: `${posts}/story.md` },
-          { id: "Reminders", when: "Thu 5:00 pm", text: "Reminders now go out a day before class. Fewer no-shows, no extra work.", about: "Reminders a day before, fewer no-shows", recommended: true, file: null },
-          { id: "Pricing FAQ", when: "Fri 10:00 am", text: "Can I pay yearly? Yes. Ask us and we'll set it up.", about: "Yes, you can pay yearly", recommended: false, file: null },
+          { id: "Waitlists", when: "Mon 9:00 am", text: waitlistPost, about: "Join the waitlist and get a text when a spot opens", recommended: true, file: `${posts}/waitlists.txt`, edited: false },
+          { id: "Moving a class", when: "Tue 12:30 pm", text: "Move a class and only the people booked hear about it. Nobody else gets an email.", about: "Only the people booked hear about it", recommended: true, file: null, edited: false },
+          { id: "Studio story", when: "Wed 9:00 am", text: "Harbour Yoga runs 40 classes a week with two people on the desk. Here's how waitlists filled 31 spots for them in October.", about: "How one studio filled 31 spots with waitlists", recommended: true, file: `${posts}/story.md`, edited: false },
+          { id: "Reminders", when: "Thu 5:00 pm", text: "Reminders now go out a day before class. Fewer no-shows, no extra work.", about: "Reminders a day before, fewer no-shows", recommended: true, file: null, edited: false },
+          { id: "Pricing FAQ", when: "Fri 10:00 am", text: "Can I pay yearly? Yes. Ask us and we'll set it up.", about: "Yes, you can pay yearly", recommended: false, file: null, edited: false },
         ],
       }, { key: "ask:posts:next-week", why: "One a day keeps the accounts growing. Pricing waits until the price change is out." }),
       card("Send the studio photo for Wednesday's post", { type: "task", after: "Studio story", url: "https://drive.example.com/fernbrook/social", steps: "Drop the front-desk photo into the social folder." }),
@@ -651,7 +649,7 @@ export function fullOffice(): World {
       why: "Resume has Mae finish only that work, checking first what is already done.", key: "loose-ends:loose-1",
       proposal: { type: "resume", helpers: cutOff },
       brief: [
-        { label: "Cut off", text: `Claude Code stopped these before they finished: ${cutOff.map((n) => `"${n}"`).join(", ")}.`, shows: null },
+        { label: "Cut off", text: `These were stopped before they finished: ${cutOff.map((n) => `"${n}"`).join(", ")}.`, shows: null },
         { label: "Resume", text: "Mae finishes only that work, and checks first what is already done, so nothing is sent, merged or paid twice.", shows: null },
       ],
     })],
@@ -679,11 +677,7 @@ export function fullOffice(): World {
         ],
       }),
       card("Send it Tuesday or Thursday morning?", { type: "choices", choices: ["Tuesday 7 am", "Thursday 7 am"], recommended: 1, details: [] }, {
-        why: "Thursday sends got 9% more opens over the last six issues.", key: "ask:newsletter:day",
-        brief: [
-          { label: "The numbers", text: "Thursday sends got 9% more opens over the last six issues.", shows: null },
-          { label: "If Thursday", text: "It goes out at 7 am on Thursday. Nothing else is due to studios that week.", shows: null },
-        ],
+        why: "It goes to all 212 studios and can't be called back. Thursday's sends were opened a little more often, though six issues is a small sample.", key: "ask:newsletter:day",
       }),
     ],
   }), [
@@ -699,6 +693,12 @@ export function fullOffice(): World {
   add(mk("pp-2", "theo", { type: "manual" }, "Write the pricing FAQ.", {
     end: ago(170), mins: 8, summary: "Eight questions, most of them from Mae's tickets.",
     cards: [card("Keep \"Can I pay yearly?\" now that yearly is by request?", { type: "choices", choices: ["Keep it", "Take it out"], recommended: 0, details: [] }, { key: "ask:pricing-page:faq", why: "Two studios asked this week." })],
+  }));
+  // ---- Theo: a job Maren asked for in a conversation, finished in another run: OmegaStar says so here in one line
+  add(mk("story-1", "theo", { type: "task", label: "Riverbend case study", from: null, context: "" },
+    "Can you get the Riverbend Pilates case study onto the blog?", { end: onDay(-2, 11, 20), mins: 9, title: "Riverbend case study",
+    summary: "The draft is written and with Riverbend for their OK. I'll publish it once they say yes.",
+    cards: [card("Done: Riverbend case study on the blog", { type: "news" }, { key: "work:w-story", why: "Riverbend approved it this morning and it's live, with their two photos.", saidAt: ago(95) })],
   }));
   add(mk("stats-1", "theo", { type: "manual" }, "Pull October's signup numbers for the board update.", {
     end: ago(410), mins: 2, summary: "I need you to sign in first; the analytics session ran out.",
@@ -720,8 +720,8 @@ export function fullOffice(): World {
     end: onDay(-3, 9, 48), mins: 48, summary: "October is closed apart from one thing only you can do. Everything else is in the pack for Lena.",
     cards: [card("Pay Lena's October invoice", {
       type: "task", url: "https://bank.example.com/payments/new", after: null,
-      steps: "1. Sign in to the business account\n2. Pay $1,180 to Fischbach & Partners\n3. Use the reference INV-2291 so Lena can match it\n4. Tap I've done it here. It's due on Friday.",
-    }, { why: "It's the last thing holding up October's close." })],
+      steps: "1. Sign in to the business account\n2. Pay $1,180 to Fischbach & Partners\n3. Use the reference INV-2291 so Lena can match it",
+    }, { why: "October's books can't close until Lena is paid, and only you can approve a payment at the bank. It's due on Friday." })],
   }));
   add(mk("nudge-1", "ines", { type: "nudge", requestId: "req-lena", personId: "lena" }, "Nudge Lena about the annual-plan question.", {
     end: ago(185), mins: 1, summary: "Sent Lena a short reminder on Teams.", omegaWrote: true,
@@ -732,8 +732,8 @@ export function fullOffice(): World {
 
   // ---- Juniper: a tidy waiting on your OK, a board update put off till tomorrow, last Monday's report
   add(mk("tidy-1", "juniper", { type: "tidy", reason: "auto", signature: ["looseNotes", "repeatedEntries"], plan: null }, "Tidy your skills and notes.", {
-    end: ago(205), mins: 5, summary: "Merged two rules about the Monday report that said the same thing, and moved 3 loose notes into skills. Two bigger changes need your OK.",
-    proposed: "Split **weekly-report** in two:\n\n- **weekly-report** keeps the format and the status line\n- **board-update** gets the investor version, which has grown rules of its own\n\nAnd retire **old-launch-checklist**, which nothing has used since the spring launch.",
+    end: ago(205), mins: 5, summary: "Merged two rules about the Monday report that said the same thing, and moved 3 loose notes into skills. Three bigger changes need your OK.",
+    proposed: "Split **weekly-report** in two:\n\n- **weekly-report** keeps the format and the status line\n- **board-update** gets the investor version, which has grown rules of its own\n\nAnd retire **old-launch-checklist**, which nothing has used since the spring launch.\n\nAnd shorten a rule you taught in **weekly-report**, which every run reads:\n\n- Now: Always start the Monday report with the one number that moved the most, and say what moved it, because in October the board read three pages before finding out that sign-ups had halved (taught 2026-10-12)\n- Would read: Open the Monday report with the number that moved most, and why (taught 2026-10-12)",
     needsYou: ["Approve Juniper's skill changes?"], skillChanges: [{ skill: "weekly-report", file: "SKILL.md", change: "modified" }],
   }));
   // ---- Juniper: tidying the company page, two lines on the same subject merged into one, shown as the change
@@ -743,6 +743,19 @@ export function fullOffice(): World {
     end: ago(95), mins: 6, summary: "My skills were already in order. The company page said the draft rule twice, so I've proposed one line for it.",
     cards: [card("Use Juniper's change to the company page?", { type: "choices", choices: ["Use it"], recommended: 0, details: [] }, {
       why: "Two lines about drafts for every studio become one.", key: "company-page:juniper", file: pagePath, proposal: { type: "companyPage" },
+    })],
+  }));
+  // ---- Mae: her first skill page rewritten as the principles behind it, before and after
+  const rewritten = `${HOME}/OmegaStar/employees/mae/workspace/proposals/skill`;
+  w.textFiles[`${rewritten}/before.md`] = LONG_REFUNDS;
+  w.textFiles[`${rewritten}/after.md`] = SHORT_REFUNDS;
+  add(mk("tidy-skill-1", "mae", { type: "tidy", reason: "auto", signature: ["tooLong"], plan: null }, "Tidy your skills and notes.", {
+    end: ago(120), mins: 11, summary: "My refunds page had grown a rule for every case. I've rewritten it as the three things those rules are about, and it waits for your yes.",
+    cards: [card("Use Mae's shorter refunds page?", { type: "choices", choices: ["Use it"], recommended: 0, details: [] }, {
+      why: "1,225 characters become 1,049. Tried on 20 situations, it got 20 right and the page now got 19. After a yes, Mae's later rewrites go in without asking, once they pass the same test. You can undo any of them.",
+      key: "skill-rewrite:mae-okonkwo", files: [{ label: "Before", path: `${rewritten}/before.md` }, { label: "After", path: `${rewritten}/after.md` }],
+      proposal: { type: "skill", skill: "refunds", page: "SKILL.md", files: ["examples.md", "wording.md"], id: "rewrite-refunds" },
+      brief: [{ label: "Kept beside it", text: "- `examples.md`: 9 rules word for word, 1,904 characters more\n- `wording.md`: 2,310 characters more", shows: null }],
     })],
   }));
   // ---- Theo: a tidy whose proposal a reply revised, back for your OK
@@ -809,8 +822,8 @@ export function fullOffice(): World {
   w.runs = runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   // ---- where each thread is
-  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "posts-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
-  w.inbox = ["pg-1", "posts-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "posts-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-skill-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.inbox = ["pg-1", "posts-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-skill-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
   w.related = { "recon-3": ["recon-2", "recon-1"], "review-juniper": ["review-otto", "review-rafi", "review-mae", "review-theo", "review-ines"] };
   w.archive = ["monday-1", "review-juniper", "certs-1", "welcome-1", "followup-1", "hired-ines"];
 
@@ -993,6 +1006,59 @@ export function fullOffice(): World {
 /** The busy office's company page. It says the draft rule twice, the way a page that only grows ends up. */
 const COMPANY_PAGE = "# Fernbrook\n\nFernbrook makes booking software for small fitness studios: classes, waitlists, payments and reminders.\n\n## What we sell\n\n- Fernbrook Studio, $29 a month per studio (moving to $34 on 1 March)\n- Annual plans, by request\n\n## What we use\n\n- The web app is in ~/Fernbrook/web, the infrastructure in ~/Fernbrook/infra\n- Support tickets come in to help@fernbrook.app\n- Kofi owns design; ask him on Slack\n\n## How things work here\n\n- Show Maren a draft before anything goes to every studio\n- Studios get 30 days' notice of any price change\n- Anything that goes to every studio waits until Maren has seen a draft (Maren, 2 Oct)\n\n## Voice and style\n\n- Plain and warm. Short sentences. No exclamation marks.\n- Sign messages to people as Maren's AI assistant\n";
 
+/** A skill page that took one rule for every case, and the same page as the principles behind them. */
+const LONG_REFUNDS = `---
+name: refunds
+description: Refunds. Use when a studio asks for money back, disputes a charge, asks about a double payment, or wants to cancel mid-month.
+---
+
+# Refunds
+
+## Rules
+
+- Refund a double charge the same day, without asking (taught 2026-03-02)
+- When a studio was charged after cancelling, refund the whole month and not a part of it (taught 2026-03-19)
+- Do not ask a studio to prove that the app was down. Look it up on the status page first (taught 2026-04-08)
+- If a class was charged twice because the desk pressed Pay twice, refund it even though it was their mistake (taught 2026-04-21)
+- Never write "as a gesture of goodwill" (taught 2026-05-06)
+- Do not say "unfortunately" in the first line (taught 2026-05-06)
+- Refunds over $50 go to Maren on a card first (taught 2026-05-11)
+- When a studio is angry, still give the amount and the day it arrives before anything else (taught 2026-06-03)
+- For the annual plan, refund the unused months, even when the terms do not promise it (taught 2026-07-14)
+
+## Steps
+
+1. Find the charge in the billing page and check it is the studio's.
+2. Decide the amount by the rules above.
+3. Refund it on the same card. It arrives in 5 to 10 days.
+4. Write to the studio.
+`;
+const SHORT_REFUNDS = `---
+name: refunds
+description: Refunds. Use when a studio asks for money back, disputes a charge or cancels mid-month.
+---
+
+# Refunds
+
+## Principles
+
+- **When it's unclear who is at fault, the studio gets the money.** They should never have to prove it or ask twice.
+  Look up what happened yourself.
+- **Say the useful part first**: the amount, and the day it arrives. Write as one person to another, with no
+  apology that hides the answer.
+- **Over $50 is Maren's to decide.** Put it on a card before you promise anything.
+
+When a principle leaves you unsure what Maren meant, open \`examples.md\`: her own words are there.
+
+## Steps
+
+1. Find the charge in the billing page. Done when you can name the charge, its day and its studio.
+2. Decide the amount: the whole of a charge that should not have happened, and the unused months of an annual plan.
+3. Refund it to the same card. It arrives in 5 to 10 days.
+4. Write to the studio. Before a dispute or an angry message, open \`wording.md\`. Done when the first line gives the
+   amount and the day.
+`;
+
 /** Juniper's tidied company page: the two draft lines merged into one. */
 const PROPOSED_PAGE = COMPANY_PAGE
   .replace("- Show Maren a draft before anything goes to every studio\n", "- Anything that goes to every studio waits until Maren has seen and approved a draft\n")
@@ -1072,6 +1138,16 @@ export function inboxMoreOffice(): World {
   // Two more runs break on staging within the hour, so with Rafi's widget check they are one entry.
   addOpen(w, mk("smoke-1", "otto", { type: "manual" }, "Smoke-test staging after this morning's deploy.", { state: "failed", end: ago(70), mins: 1, error: offline }));
   addOpen(w, mk("links-1", "mae", { type: "manual" }, "Check the help-centre links against staging.", { state: "failed", end: ago(61), mins: 1, error: offline }));
+  addOpen(w, mk("replies-1", "mae", { type: "manual" }, "Answer the studios still waiting on a reply.", {
+    end: ago(3), mins: 12, summary: "Three replies are drafted.",
+    cards: [card("Send these replies to Nina, Paul and Grace?", {
+      type: "items", verb: "Send", items: [
+        { id: "Nina", text: "Hi Nina,\n\nGood news, one waitlist can cover both studios. Go to Settings, then Waitlists, and tick the second studio. Anyone already waiting keeps their place.\n\nTexts are included, up to 500 a month. You sent 212 in October, so you're well inside it.\n\nIf a spot opens in both studios at once, the first person in line gets the choice. We don't have a way to change that order yet.\n\nCheers,\nMaren", about: "Runs two studios. Wants one waitlist across both, and asked if texts cost extra.", when: null, recommended: true, file: null, edited: false },
+        { id: "Paul", text: "Hi Paul,\n\nSorry about the 6 pm class. Two bookings landed in the same second and both got the last spot. We've found the cause and the fix goes out this week.\n\nUntil then, setting the class to one below its real size leaves you a spare spot.\n\nCheers,\nMaren", about: "Two people got the last spot in his 6 pm class. Asked if it's fixed.", when: null, recommended: true, file: null, edited: false },
+        { id: "Grace", text: "Hi Grace,\n\nYou can pay for the year up front. I'm checking whether we can take a bank transfer and will come back to you this week.\n\nCheers,\nMaren", about: "Wants to pay yearly by bank transfer. Waits on your answer, so it starts unticked.", when: null, recommended: false, file: null, edited: false },
+      ],
+    }, { key: "ask:replies", why: "They're the only three studios still waiting on a reply." })],
+  }));
   // Theo's two cards about the launch, asked from two runs: listed together.
   addOpen(w, mk("launch-1", "theo", { type: "manual" }, "Plan the waitlist launch post.", {
     end: ago(35), mins: 8, summary: "The launch post is drafted. Two choices about the launch:",
@@ -1180,7 +1256,7 @@ export function ownsChangeOffice(): World {
 /** More live work for conversations: three runs going at once on Juniper's thread (her reply, Otto's billing check
  *  and Mae's help-centre update, both delegated), and a finished answer of Otto's with 22 steps. Otto's check finishes a
  *  few seconds after the page loads (the transport times it). Otto is also looking again at something he said he
- *  would (`chk-6`): that run has no conversation, so his page's list of checks is where it shows. */
+ *  would (`chk-6`), and has just started on slow sign-in emails, with nothing written yet: his page has several jobs. */
 export function liveMoreOffice(): World {
   const w = fullOffice();
   const help = mk("help-1", "mae", { type: "delegated", parentRunId: "plan-2" }, "Update the three help-centre articles that quote $29 so they say $34 from 1 March.", { state: "running", end: ago(1) });
@@ -1200,6 +1276,9 @@ export function liveMoreOffice(): World {
   const recheck = mk("upgrade-check", "otto", { type: "scheduled", scheduleId: "check:chk-6", slot: ago(14), label: `Check: ${what}`, quiet: true }, `It is time to look again: ${what.toLowerCase()}.`, { state: "running", end: ago(4) });
   w.runs.unshift(recheck);
   w.events[recheck.id] = [init(8), said("Reading the upgrade job's log."), ...tool("u1", "Bash", "kubectl logs job/staging-db-upgrade --tail=200", "200 lines")];
+  const emails = mk("emails-1", "otto", { type: "manual" }, "Find out why sign-in emails take so long to arrive. Two studios wrote in about it.", { state: "running", end: ago(0.5) });
+  w.runs.unshift(emails);
+  w.events[emails.id] = [init(8), { type: "toolCall", id: "m1", tool: "Bash", brief: "kubectl logs deploy/mailer --since=24h" }];
   return w;
 }
 
@@ -1226,9 +1305,9 @@ export function reviewCardsOffice(clips: { count: string; bars: string; colours:
     end: ago(40), mins: 31, summary: "Three clips are cut, one for each day.",
     cards: [card("Post these clips this week?", {
       type: "items", verb: "Post", items: [
-        { id: "Mon", text: "Your 6 am class just filled up. Join the waitlist and we'll text you.", about: "The full-class moment", when: null, recommended: true, file: at("clip-monday.mp4", clips.count) },
-        { id: "Wed", text: "Move a class and only the people booked hear about it.", about: "Moving a class", when: null, recommended: true, file: at("clip-wednesday.mp4", clips.bars) },
-        { id: "Fri", text: "Reminders go out a day before. Fewer no-shows, no extra work.", about: "Reminders", when: null, recommended: false, file: at("clip-friday.mp4", clips.colours) },
+        { id: "Mon", text: "Your 6 am class just filled up. Join the waitlist and we'll text you.", about: "The full-class moment", when: null, recommended: true, file: at("clip-monday.mp4", clips.count), edited: false },
+        { id: "Wed", text: "Move a class and only the people booked hear about it.", about: "Moving a class", when: null, recommended: true, file: at("clip-wednesday.mp4", clips.bars), edited: false },
+        { id: "Fri", text: "Reminders go out a day before. Fewer no-shows, no extra work.", about: "Reminders", when: null, recommended: false, file: at("clip-friday.mp4", clips.colours), edited: false },
       ],
     }, { key: "ask:week-clips", why: "One a day keeps the account growing without repeating the same clip." })],
   }));

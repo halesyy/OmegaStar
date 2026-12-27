@@ -16,8 +16,10 @@ const SIGN_IN: &str = "sign-in:";
 const LOOSE_ENDS: &str = "loose-ends:";
 /// A card's question, as the Inbox item's title.
 const QUESTION_CHARS: usize = 80;
-/// The one line under the question.
+/// The one line under the question of news, a chore or a proposal OmegaStar raises.
 pub const WHY_CHARS: usize = 140;
+/// The one text under the question of a card that asks something: what a yes does, and the catch.
+const ASK_WHY_CHARS: usize = 280;
 const KEY_CHARS: usize = 60;
 const MAX_CHOICES: usize = 4;
 /// The buttons every decision card has already, so never one of its choices.
@@ -27,7 +29,7 @@ const DETAIL_CHARS: usize = 140;
 const MAX_ITEMS: usize = 10;
 const ITEM_ID_CHARS: usize = 20;
 /// An item's text in full, never clipped: what you tick is what goes out.
-const ITEM_CHARS: usize = 2000;
+pub const ITEM_CHARS: usize = 2000;
 const ABOUT_CHARS: usize = 200;
 const WHEN_CHARS: usize = 24;
 const VERB_CHARS: usize = 20;
@@ -53,10 +55,8 @@ const IMAGE_KINDS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 /// A company page heading a line is proposed for, and the line.
 const SECTION_CHARS: usize = 60;
 const LINE_CHARS: usize = 300;
-/// A brief's rows, a row's label and its text.
-pub(crate) const BRIEF_ROWS: std::ops::RangeInclusive<usize> = 2..=5;
-const BRIEF_LABEL_CHARS: usize = 24;
-const BRIEF_TEXT_CHARS: usize = 400;
+/// Most labelled rows on a proposal OmegaStar raises.
+pub(crate) const MAX_BRIEF_ROWS: usize = 5;
 /// The question a line for the company page is put to you with.
 pub const ADD_LINE: &str = "Add to the company page?";
 /// The question a line that replaces lines already on the company page is put to you with.
@@ -125,7 +125,7 @@ pub fn close_key(raw: &str) -> Result<String> {
 }
 
 /// The card `notify`'s arguments ask for: exactly one of choices, items, chore, task, question and news, a short
-/// question, an optional line on why, and for anything but a chore a key naming what it is about. Any card may carry a
+/// question, an optional why, and for anything but a chore a key naming what it is about. Any card may carry a
 /// link and up to three images, and any but a chore the file it is about (text, a video or a recording) or two to four
 /// labelled files to compare; files and images are as given (the caller checks where they are). An empty list or text,
 /// or false, counts as left out.
@@ -138,17 +138,11 @@ pub fn card(args: &Value) -> Result<Card> {
     if n > QUESTION_CHARS {
         return Err(AppError::invalid(format!(
             "message is the question itself, at most {QUESTION_CHARS} characters (yours has {n}), e.g. 'Merge PR #12, the pricing page?'. \
-Put the reason in why, at most {WHY_CHARS}."
+What a yes does goes in why."
         )));
     }
     if message.matches('?').count() > 1 {
         return Err(AppError::invalid("A card asks one thing. Raise one card for each decision."));
-    }
-    let why = text("why").map(one_line);
-    if let Some(n) = why.as_ref().map(|w| w.chars().count()).filter(|n| *n > WHY_CHARS) {
-        return Err(AppError::invalid(format!(
-            "why is one line of at most {WHY_CHARS} characters (yours has {n}): what it changes or costs. The rest stays in your report."
-        )));
     }
     let task = args.get("task").filter(|t| !t.is_null());
     let given = [list("choices").is_some(), list("items").is_some(), text("chore").is_some(), task.is_some(), flag("question"), flag("news")];
@@ -174,6 +168,22 @@ Put the reason in why, at most {WHY_CHARS}."
         (ask, None) => ask,
     };
     let chore = matches!(ask, CardAsk::Chore { .. });
+    let why = text("why").map(one_line);
+    let (most, says) = match ask {
+        CardAsk::Chore { .. } | CardAsk::News => (WHY_CHARS, "one line on what it changes"),
+        _ => (ASK_WHY_CHARS, "what a yes does, then the catch"),
+    };
+    if args.get("brief").is_some_and(|b| !b.is_null() && b.as_array().is_none_or(|rows| !rows.is_empty())) {
+        return Err(AppError::invalid(format!(
+            "A card has no brief any more. Put it in why, at most {most} characters: {says}. \
+Proof, history and sources stay in this conversation, one click from the card."
+        )));
+    }
+    if let Some(n) = why.as_ref().map(|w| w.chars().count()).filter(|n| *n > most) {
+        return Err(AppError::invalid(format!(
+            "why is at most {most} characters on this card (yours has {n}): {says}. The rest stays in this conversation."
+        )));
+    }
     let key = match (chore, text("key")) {
         (true, _) => None,
         (false, Some(k)) => Some(ask_key(k)?),
@@ -209,56 +219,7 @@ Put the reason in why, at most {WHY_CHARS}."
     card.files = files;
     card.link = text("link").map(web_link).transpose()?;
     card.images = images;
-    card.brief = match args.get("brief") {
-        None | Some(Value::Null) => vec![],
-        Some(Value::Array(rows)) if rows.is_empty() => vec![],
-        Some(Value::Array(rows)) => brief(rows, &card)?,
-        Some(_) => return Err(AppError::invalid("brief is a list of rows, e.g. [{\"label\": \"The fix\", \"text\": \"...\"}], not text.")),
-    };
     Ok(card)
-}
-
-/// A card's brief: 2 to 5 rows, each a one-line label and its text, and optionally which of the card's attachments it
-/// shows, each attachment shown by one row at most.
-fn brief(raw: &[Value], card: &Card) -> Result<Vec<BriefRow>> {
-    if !BRIEF_ROWS.contains(&raw.len()) {
-        return Err(AppError::invalid(format!(
-            "brief is {} to {} labelled rows, e.g. [{{\"label\": \"The problem\", \"text\": \"...\"}}, {{\"label\": \"The fix\", \"text\": \"...\", \"shows\": \"link\"}}]. Leave it out on a card that needs none.",
-            BRIEF_ROWS.start(),
-            BRIEF_ROWS.end()
-        )));
-    }
-    let mut rows: Vec<BriefRow> = vec![];
-    for r in raw {
-        if !r.is_object() || r.get("shows").is_some_and(|v| !v.is_string() && !v.is_null()) {
-            return Err(AppError::invalid("Each brief row is {\"label\": \"...\", \"text\": \"...\"}, with shows, if given, one of images, file or link."));
-        }
-        let field = |k: &str| r.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
-        let label = one_line(field("label"));
-        if label.is_empty() || label.chars().count() > BRIEF_LABEL_CHARS {
-            return Err(AppError::invalid(format!("Each brief row needs a label of 1 to {BRIEF_LABEL_CHARS} characters on one line, e.g. 'The fix'.")));
-        }
-        let text = field("text");
-        let n = text.chars().count();
-        if n == 0 || n > BRIEF_TEXT_CHARS {
-            return Err(AppError::invalid(format!(
-                "Brief row '{label}': text is 1 to {BRIEF_TEXT_CHARS} characters (it has {n}). Say each fact once; a longer draft goes in file."
-            )));
-        }
-        let shows = match field("shows") {
-            "" => None,
-            "images" if !card.images.is_empty() => Some(Shows::Images),
-            "file" if card.file.is_some() || !card.files.is_empty() => Some(Shows::File),
-            "link" if card.link.is_some() => Some(Shows::Link),
-            s @ ("images" | "file" | "link") => return Err(AppError::invalid(format!("Brief row '{label}' shows the card's {s}, but the card has none. Add it, or leave shows out."))),
-            _ => return Err(AppError::invalid(format!("Brief row '{label}': shows is one of images, file or link."))),
-        };
-        if let Some(other) = rows.iter().find(|x| shows.is_some() && x.shows == shows) {
-            return Err(AppError::invalid(format!("One brief row at most shows each attachment: '{}' and '{label}' both show it.", other.label)));
-        }
-        rows.push(BriefRow { label, text: text.to_string(), shows });
-    }
-    Ok(rows)
 }
 
 /// The files a card compares: 2 to 4, each a short label of its own and a path of a kind a card shows.
@@ -398,19 +359,25 @@ fn items_ask(raw: &[Value], verb: Option<&str>) -> Result<CardAsk> {
         if file.is_some_and(|f| file_kind(f).is_none()) {
             return Err(AppError::invalid(format!("Item '{id}': file must be {KINDS_SAID}, so it shows in the item.")));
         }
-        items.push(CardItem { id: id.to_string(), text: text.to_string(), about, when, recommended, file: file.map(String::from) });
+        items.push(CardItem { id: id.to_string(), text: text.to_string(), about, when, recommended, file: file.map(String::from), edited: false });
     }
     Ok(CardAsk::Items { verb: verb.to_string(), items })
 }
 
 /// The items of a list card raised while the same employee's list about the same thing is open: `lists`, oldest first
 /// and the new card's last, as one list in the order each item first came, an item with an id already there taking the
-/// newer text. Err past `MAX_ITEMS`.
+/// newer one's place. One you edited keeps your words. Err past `MAX_ITEMS`.
 pub fn grow(lists: impl IntoIterator<Item = Vec<CardItem>>) -> Result<Vec<CardItem>> {
     let mut items: Vec<CardItem> = vec![];
     for i in lists.into_iter().flatten() {
         match items.iter_mut().find(|x| x.id == i.id) {
-            Some(x) => *x = i,
+            Some(x) => {
+                let yours = (x.edited && !i.edited).then(|| std::mem::take(&mut x.text));
+                *x = i;
+                if let Some(text) = yours {
+                    (x.text, x.edited) = (text, true);
+                }
+            }
             None => items.push(i),
         }
     }
@@ -444,7 +411,36 @@ const PROFILE_TITLE_CHARS: usize = 60;
 /// The longest description `update_profile` sets.
 const PROFILE_TEXT_CHARS: usize = 1000;
 
-/// The change `update_profile` asks for, from its title and description, at least one of them given.
+/// The most starters `update_profile` sets.
+pub const STARTERS_MAX: usize = 4;
+/// The longest label a starter has, so it stays on one line of a phone.
+const STARTER_LABEL_CHARS: usize = 40;
+/// The longest text a starter starts a message with.
+const STARTER_TEXT_CHARS: usize = 200;
+
+/// The starters `update_profile` sets, replacing them all; none given leaves them as they are. A text that is no
+/// finished sentence gets a space after it, ready for the rest.
+pub fn starters(args: &Value) -> Result<Option<Vec<Starter>>> {
+    let Some(raw) = args.get("starters").filter(|v| !v.is_null()) else { return Ok(None) };
+    let refuse = || {
+        AppError::invalid(format!(
+            "starters is a list of at most {STARTERS_MAX}, each with a label of at most {STARTER_LABEL_CHARS} characters and a text of at most {STARTER_TEXT_CHARS}, neither blank."
+        ))
+    };
+    let rows = raw.as_array().filter(|rows| rows.len() <= STARTERS_MAX).ok_or_else(refuse)?;
+    let field = |row: &Value, k: &str, max: usize| row.get(k).and_then(Value::as_str).map(one_line).filter(|v| !v.is_empty() && v.chars().count() <= max).ok_or_else(refuse);
+    let starter = |row: &Value| {
+        let mut text = field(row, "text", STARTER_TEXT_CHARS)?;
+        if !text.trim_end_matches(['"', '\'', '”', '’', ')', '»', '」']).ends_with(['.', '?', '!', '。', '？', '！']) {
+            text.push(' ');
+        }
+        Ok(Starter { label: field(row, "label", STARTER_LABEL_CHARS)?, text })
+    };
+    rows.iter().map(starter).collect::<Result<_>>().map(Some)
+}
+
+/// The change `update_profile` asks for, from its title and description: at least one of them given, unless it sets
+/// `starters`.
 pub fn profile_change(args: &Value) -> Result<ProfileChange> {
     if args.get("objective").is_some_and(|v| !v.is_null()) {
         return Err(AppError::invalid("Your profile has no objective any more: what you are there for is in `what-you-own.md` in your folder. Write it there."));
@@ -458,8 +454,8 @@ pub fn profile_change(args: &Value) -> Result<ProfileChange> {
         Ok(Some(v))
     };
     let change = ProfileChange { title: field("title", PROFILE_TITLE_CHARS)?, description: field("description", PROFILE_TEXT_CHARS)?, objective: None };
-    if change == ProfileChange::default() {
-        return Err(AppError::invalid("Give at least one of title or description."));
+    if change == ProfileChange::default() && args.get("starters").is_none_or(Value::is_null) {
+        return Err(AppError::invalid("Give at least one of title, description or starters."));
     }
     Ok(change)
 }
@@ -677,12 +673,12 @@ pub fn company_line_card(section: &str, line: &str, why: &str, replaces: &[Strin
 }
 
 /// The bullets of `page` that `line` shares most of its words with (`tidy::near_duplicate`) and does not replace: on a
-/// line the page check let through, the ones that name something else. At most `BRIEF_ROWS` of them.
+/// line the page check let through, the ones that name something else. At most `MAX_BRIEF_ROWS` of them.
 pub fn close_on_page<'a>(line: &str, replaces: &[String], page: &'a str) -> Vec<&'a str> {
     page.lines()
         .filter_map(page_bullet)
         .filter(|b| !replaces.iter().any(|r| r == b) && crate::tidy::near_duplicate(line, b))
-        .take(*BRIEF_ROWS.end())
+        .take(MAX_BRIEF_ROWS)
         .collect()
 }
 
@@ -878,14 +874,14 @@ pub fn settled_by(p: &Proposal, page: &str, added: &[(&str, &str)]) -> Option<St
     Some(format!("The company page now has a line on this: \"{said}\". If your line \"{line}\" says something it does not, propose only that part."))
 }
 
-/// The card OmegaStar raises on run `run_id` of `name`'s when Claude Code stopped `helpers` of it that were still
+/// The card OmegaStar raises on run `run_id` of `name`'s when `helpers` of it were stopped while still
 /// working (`Run::loose_ends`): Resume what's left, or No, which the app shows as Dismiss. One per run, by its key.
 pub fn loose_ends_card(name: &str, run_id: &str, helpers: Vec<String>) -> Card {
     let names = quoted(&helpers);
     let cut_off = if names.is_empty() {
-        "Claude Code stopped them before they finished, without saying which.".to_string()
+        "They were stopped before they finished, and it is not known which.".to_string()
     } else {
-        format!("Claude Code stopped these before they finished: {names}.")
+        format!("These were stopped before they finished: {names}.")
     };
     let mut card = Card::new(
         &format!("{name}'s helpers were cut off. Resume what's left?"),
@@ -907,7 +903,7 @@ fn quoted(names: &[String]) -> String {
 }
 
 /// Eight hex digits of FNV-1a over `s`: short, and the same in every build.
-fn short_hash(s: &str) -> String {
+pub(crate) fn short_hash(s: &str) -> String {
     format!("{:08x}", s.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193)))
 }
 
@@ -973,19 +969,62 @@ pub fn answer(card: &mut Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<(
     Ok(())
 }
 
+/// What an answer that goes on tells the employee you changed on the card first: its file, to read again, and each
+/// list item you edited, in full.
 pub fn edited_text(card: &Card, answer: &CardAnswer, ceo: &str) -> Option<String> {
     let goes_on = matches!(answer.how, AnswerHow::Tapped | AnswerHow::Typed) && !answer.text.is_empty();
-    let path = card.file.as_deref().filter(|_| card.edited && card.proposal.is_none() && goes_on)?;
-    Some(format!("{ceo} edited {path} before answering: read it again and use it exactly as it is now."))
+    if !goes_on || card.proposal.is_some() {
+        return None;
+    }
+    let file = card.file.as_deref().filter(|_| card.edited).map(|path| format!("{ceo} edited {path} before answering: read it again and use it exactly as it is now."));
+    let said: Vec<String> = file.into_iter().chain(edited_items_text(&card.ask, ceo)).collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
-/// What going ahead with a proposal, or No, tells the employee. No on loose ends tells nothing, so no run starts.
+fn edited_items_text(ask: &CardAsk, ceo: &str) -> Option<String> {
+    let edited = edited_items(ask);
+    let ids: Vec<&str> = edited.iter().map(|i| i.id.as_str()).collect();
+    let texts: String = edited.iter().map(|i| format!("\n\n{}:\n{}", i.id, i.text)).collect();
+    (!ids.is_empty()).then(|| {
+        format!("{ceo} edited {} before answering. When you use one, use it word for word as it is here, not your version or a copy in a file.{texts}", listed(&ids))
+    })
+}
+
+/// The items of a list you edited, in the card's order.
+pub fn edited_items(ask: &CardAsk) -> Vec<&CardItem> {
+    match ask {
+        CardAsk::Items { items, .. } => items.iter().filter(|i| i.edited).collect(),
+        _ => vec![],
+    }
+}
+
+/// `names` as a sentence lists them: "Ada", "Ada and Bo", "Ada, Bo and Cy".
+pub fn listed<S: std::borrow::Borrow<str>>(names: &[S]) -> String {
+    match names {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {}", rest.join(", "), last.borrow()),
+        _ => names.concat(),
+    }
+}
+
+/// Puts the items you edited on `from` in place of the same items on `to`, another card about the same thing.
+pub fn share_edits(from: &Card, to: &mut Card) {
+    let CardAsk::Items { items, .. } = &mut to.ask else { return };
+    for yours in edited_items(&from.ask) {
+        if let Some(i) = items.iter_mut().find(|i| i.id == yours.id) {
+            i.text.clone_from(&yours.text);
+            i.edited = true;
+        }
+    }
+}
+
+/// What going ahead with a proposal, or No, tells the employee. Either answer to a rewritten page, and No on loose ends,
+/// tells nothing, so no run starts.
 fn proposal_text(p: &Proposal, yes: bool) -> String {
     match (p, yes) {
         (Proposal::Resume { helpers }, true) => {
             let which = match quoted(helpers) {
-                n if n.is_empty() => "Claude Code stopped helpers of yours (it did not say which) before they finished.".to_string(),
-                n => format!("Claude Code stopped these helpers of yours before they finished: {n}."),
+                n if n.is_empty() => "Helpers of yours were stopped before they finished (it is not known which).".to_string(),
+                n => format!("These helpers of yours were stopped before they finished: {n}."),
             };
             format!("{which} Finish only their work. First check what is already done (sent, merged, paid, posted or saved), and never do any of it twice.")
         }
@@ -995,13 +1034,33 @@ fn proposal_text(p: &Proposal, yes: bool) -> String {
         (Proposal::CompanyLine { replaces, .. }, false) if !replaces.is_empty() => "Not updated.".into(),
         (Proposal::CompanyLine { .. }, false) => "Not added.".into(),
         (Proposal::Owns, true) => "Used: your update to what you own is in what-you-own.md now.".into(),
+        (Proposal::Reference { name }, true) => format!("Used: the shared reference {name} is there now, and you keep it."),
+        (Proposal::ReferenceChange { name, .. }, true) => format!("Used: your change is in the shared reference {name} now."),
         (Proposal::CompanyPage { .. }, true) => "Used: your change to the company page is on it now.".into(),
+        // Nothing is left for them to do: it is in, or it is not. Your own words still reach them.
+        (Proposal::Skill { .. }, _) => String::new(),
         (Proposal::Profile(_), true) => "Used: your profile reads your update now, and your handbook shows it from your next run.".into(),
         (Proposal::Responsibility { after: Some(_), .. }, true) => "Used: your responsibility reads exactly as the card showed it, and your handbook shows it from your next run.".into(),
         (Proposal::Responsibility { after: None, .. }, true) => "Used: that responsibility is dropped.".into(),
         (Proposal::Responsibility { after: None, .. }, false) => "Not used: that responsibility stays yours.".into(),
         (_, false) => "Not used.".into(),
     }
+}
+
+/// Whether two cards ask the same question: the same words and choices, whatever their case and spacing, about the same
+/// files and link. Two cards about one thing can ask different ones: to draft an email, then to send it. Pure.
+pub fn same_question(a: &Card, b: &Card) -> bool {
+    let plain = |s: &String| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let choices = |c: &Card| match &c.ask {
+        CardAsk::Choices { choices, .. } => choices.iter().map(plain).collect(),
+        _ => vec![],
+    };
+    let files = |c: &Card| c.file.iter().chain(c.files.iter().map(|f| &f.path)).cloned().collect::<Vec<_>>();
+    std::mem::discriminant(&a.ask) == std::mem::discriminant(&b.ask)
+        && plain(&a.message) == plain(&b.message)
+        && choices(a) == choices(b)
+        && files(a) == files(b)
+        && a.link == b.link
 }
 
 /// Your reply on a card that asks `ask`, as it reaches another card about the same thing that asks `other`, or None
@@ -1077,7 +1136,7 @@ fn items_text(verb: &str, items: &[CardItem], picks: &[ItemPick], ceo: &str) -> 
 }
 
 /// Whether `ceo` decided `card` as the employee recommended, read from its stored answer: Some(true) when they tapped
-/// the recommended choice, or ticked exactly the recommended items with no note, and left its file as it was. None
+/// the recommended choice, or ticked exactly the recommended items with no note, and edited nothing on it. None
 /// when the card is no decision of theirs to count: not a choice or a list, a proposal OmegaStar carries out, not
 /// answered yet, put off with Later, or settled without them (replaced or withdrawn). A list with no item
 /// recommended, a typed answer and a No are Some(false). Pure.
@@ -1094,7 +1153,7 @@ pub fn as_recommended(card: &Card, ceo: &str) -> Option<bool> {
         AnswerHow::Dismissed | AnswerHow::Replaced | AnswerHow::Withdrawn => None,
         AnswerHow::Typed | AnswerHow::Rejected => Some(false),
         // The fixed text a tap sends is the only trace of which button it was, so the tap is compared by it.
-        AnswerHow::Tapped => Some(!card.edited && answer_text(&card.ask, &recommended, ceo).ok().flatten().is_some_and(|t| t == answer.text)),
+        AnswerHow::Tapped => Some(!card.edited && edited_items(&card.ask).is_empty() && answer_text(&card.ask, &recommended, ceo).ok().flatten().is_some_and(|t| t == answer.text)),
     }
 }
 
@@ -1143,7 +1202,7 @@ mod tests {
         let about = " 1 star, 3 May:\n\"Too slow.\" ";
         let CardAsk::Items { verb, items } = ask_of(json!({ "items": [{ "id": " d1 ", "text": "Reply to the launch post", "about": about, "recommended": true }, { "id": "d2", "text": long, "about": " " }], "itemVerb": " Post " })) else { panic!("items") };
         assert_eq!(verb, "Post");
-        assert_eq!(items[0], CardItem { id: "d1".into(), text: "Reply to the launch post".into(), about: Some("1 star, 3 May: \"Too slow.\"".into()), recommended: true, file: None, when: None });
+        assert_eq!(items[0], CardItem { id: "d1".into(), text: "Reply to the launch post".into(), about: Some("1 star, 3 May: \"Too slow.\"".into()), recommended: true, file: None, when: None, edited: false });
         assert!(!items[1].recommended && items[1].text.chars().count() == 2000, "never clipped");
         assert_eq!(items[1].about, None, "a blank about counts as left out");
         assert!(err(json!({ "items": [{ "id": "d1", "text": "y".repeat(2001) }] })).starts_with("Item 'd1': text is at most 2000 characters (it has 2001)"));
@@ -1186,7 +1245,6 @@ mod tests {
         assert_eq!(err(json!({ "question": true, "news": true })), several);
         assert!(err(json!({ "message": "x".repeat(81), "choices": yes_no })).contains("at most 80 characters (yours has 81)"));
         assert_eq!(err(json!({ "message": "Merge #12? And #13?", "choices": yes_no })), "A card asks one thing. Raise one card for each decision.");
-        assert!(err(json!({ "why": "y".repeat(141), "choices": yes_no })).starts_with("why is one line of at most 140 characters (yours has 141)"));
         let c = card(&json!({ "message": " Merge PR #12? ", "why": "Busiest page.\nReviewed.", "key": "PR #12", "choices": yes_no })).unwrap();
         assert_eq!((c.message.as_str(), c.why.as_deref(), c.key.as_deref()), ("Merge PR #12?", Some("Busiest page. Reviewed."), Some("ask:pr-#12")));
         assert!(card(&json!({ "message": "Merge PR #12?", "choices": yes_no })).unwrap_err().message.starts_with("Add a key"));
@@ -1272,8 +1330,6 @@ mod tests {
         assert!(files_err(json!(["a.mp4", "b.mp4"])).starts_with("files is 2 to 4 labelled files to compare"));
         assert_eq!(err(json!({ "choices": go, "files": pair, "file": "draft.md" })), "Give file for one file, or files to compare several, not both.");
         assert!(card(&json!({ "message": "Reconnect Chrome.", "chore": "chrome", "files": pair })).unwrap_err().message.starts_with("files go with any card but a chore"));
-        let shows = json!([{ "label": "Why", "text": "Shorter." }, { "label": "Takes", "text": "Two cuts.", "shows": "file" }]);
-        assert_eq!(card(&asked(json!({ "choices": go, "files": pair, "brief": shows }))).unwrap().brief[1].shows, Some(Shows::File), "a brief row shows the files as it shows a file");
     }
 
     #[test]
@@ -1305,36 +1361,42 @@ mod tests {
     }
 
     #[test]
-    fn a_brief_is_a_few_labelled_rows_placing_the_attachments() {
+    fn a_card_that_asks_has_room_for_the_catch_and_news_for_a_line() {
+        let asks = [
+            json!({ "choices": [{ "label": "Merge", "recommended": true }] }),
+            json!({ "items": [{ "id": "c1", "text": "Post it." }] }),
+            json!({ "task": { "steps": "Open the app." } }),
+            json!({ "question": true }),
+        ];
+        let news = json!({ "news": true });
+        for (kind, most) in asks.iter().map(|a| (a, 280)).chain([(&news, 140)]) {
+            let why = |n: usize| {
+                let mut args = asked(kind.clone());
+                args["why"] = "é".repeat(n).into();
+                card(&args)
+            };
+            assert!(why(most).is_ok(), "{kind}");
+            let refused = why(most + 1).unwrap_err().message;
+            assert!(refused.starts_with(&format!("why is at most {most} characters on this card (yours has {})", most + 1)), "{refused}");
+        }
+        assert!(card(&json!({ "message": "Reconnect Chrome.", "chore": "chrome", "why": "y".repeat(141) })).unwrap_err().message.contains("at most 140 characters"));
+    }
+
+    #[test]
+    fn a_brief_is_refused_saying_where_its_words_go_now() {
         let go = json!([{ "label": "Merge", "recommended": true }]);
-        let rows = json!([
-            { "label": " The problem ", "text": " Grouped cards leave out the line.\n\n- One\n- Two " },
-            { "label": "The fix", "text": "Show it.", "shows": "images" },
-            { "label": "If you\nmerge", "text": "Only the Inbox changes.", "shows": "link" },
-        ]);
-        let c = card(&asked(json!({ "choices": go, "brief": rows, "images": ["a.png"], "link": "https://example.com/pull/12" }))).unwrap();
-        assert_eq!(c.brief[0], BriefRow { label: "The problem".into(), text: "Grouped cards leave out the line.\n\n- One\n- Two".into(), shows: None });
-        assert_eq!((c.brief[1].shows, c.brief[2].label.as_str(), c.brief[2].shows), (Some(Shows::Images), "If you merge", Some(Shows::Link)));
-        assert!(card(&asked(json!({ "choices": go, "brief": [] }))).unwrap().brief.is_empty(), "an empty brief counts as left out");
-        let row = |label: &str, text: &str| json!({ "label": label, "text": text });
-        let brief_err = |brief: Value| err(json!({ "choices": go, "brief": brief, "file": "draft.md" }));
-        assert!(brief_err(json!([row("Who", "Tim")])).starts_with("brief is 2 to 5 labelled rows"));
-        assert!(brief_err(json!((0..6).map(|i| row(&format!("Row {i}"), "x")).collect::<Vec<_>>())).starts_with("brief is 2 to 5 labelled rows"));
-        assert!(brief_err(json!([row(" ", "x"), row("B", "y")])).starts_with("Each brief row needs a label of 1 to 24 characters"));
-        assert!(brief_err(json!([row(&"l".repeat(25), "x"), row("B", "y")])).starts_with("Each brief row needs a label"));
-        assert_eq!(brief_err(json!([row("Who", " "), row("B", "y")])), "Brief row 'Who': text is 1 to 400 characters (it has 0). Say each fact once; a longer draft goes in file.");
-        assert!(brief_err(json!([row("Who", &"y".repeat(401)), row("B", "y")])).starts_with("Brief row 'Who': text is 1 to 400 characters (it has 401)"));
-        assert!(card(&asked(json!({ "choices": go, "brief": [row("Who", &"y".repeat(400)), row("B", "y")] }))).is_ok());
-        let shows = |s: &str| json!([row("Who", "Tim"), { "label": "Draft", "text": "Here.", "shows": s }]);
-        assert_eq!(brief_err(shows("images")), "Brief row 'Draft' shows the card's images, but the card has none. Add it, or leave shows out.");
-        assert!(brief_err(shows("link")).starts_with("Brief row 'Draft' shows the card's link, but the card has none"));
-        assert_eq!(brief_err(shows("picture")), "Brief row 'Draft': shows is one of images, file or link.");
-        assert_eq!(card(&asked(json!({ "choices": go, "brief": shows("file"), "file": "draft.md" }))).unwrap().brief[1].shows, Some(Shows::File));
-        let twice = json!([{ "label": "Who", "text": "Tim", "shows": "file" }, { "label": "Draft", "text": "Here.", "shows": "file" }]);
-        assert_eq!(brief_err(twice), "One brief row at most shows each attachment: 'Who' and 'Draft' both show it.");
-        assert!(brief_err(json!("The fix: show it.")).starts_with("brief is a list of rows"));
-        assert!(brief_err(json!([row("Who", "Tim"), "Draft"])).starts_with("Each brief row is"));
-        assert!(brief_err(json!([row("Who", "Tim"), { "label": "Draft", "text": "Here.", "shows": true }])).starts_with("Each brief row is"));
+        for brief in [json!([{ "label": "The fix", "text": "Show it." }]), json!("The fix: show it.")] {
+            let refused = err(json!({ "choices": go, "brief": brief }));
+            assert!(refused.contains("in why, at most 280 characters: what a yes does") && refused.contains("stay in this conversation"), "{refused}");
+        }
+        for short in [json!({ "news": true }), json!({ "chore": "chrome" })] {
+            let mut args = asked(short);
+            args["brief"] = json!([{ "label": "What changed", "text": "It shipped." }]);
+            assert!(err(args).contains("in why, at most 140 characters: one line"));
+        }
+        for left_out in [json!([]), json!(null)] {
+            assert!(card(&asked(json!({ "choices": go, "brief": left_out }))).is_ok());
+        }
     }
 
     #[test]
@@ -1347,8 +1409,19 @@ mod tests {
     }
 
     fn items() -> CardAsk {
-        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None, when: None };
+        let item = |id: &str| CardItem { id: id.into(), text: format!("Draft {id}"), about: None, recommended: false, file: None, when: None, edited: false };
         CardAsk::Items { verb: "Post".into(), items: vec![item("d1"), item("d2"), item("d3"), item("d4")] }
+    }
+
+    /// `ask` with these items edited to these texts.
+    fn edit(mut ask: CardAsk, edits: &[(&str, &str)]) -> CardAsk {
+        let CardAsk::Items { items, .. } = &mut ask else { panic!("items") };
+        for i in items {
+            if let Some((_, text)) = edits.iter().find(|(id, _)| *id == i.id) {
+                (i.text, i.edited) = (text.to_string(), true);
+            }
+        }
+        ask
     }
 
     fn pick(id: &str, tick: bool, note: Option<&str>) -> ItemPick {
@@ -1469,11 +1542,13 @@ mod tests {
         proposal.proposal = Some(Proposal::Owns);
         assert_eq!(as_recommended(&proposal, "Pat"), None, "OmegaStar's proposal, not the routine's decision");
         assert_eq!(as_recommended(&answered(CardAsk::Question, AnswerHow::Typed, "Six."), "Pat"), None);
-        let item = |id: &str, recommended: bool| CardItem { id: id.into(), text: "Hi Bo".into(), about: None, when: None, recommended, file: None };
+        let item = |id: &str, recommended: bool| CardItem { id: id.into(), text: "Hi Bo".into(), about: None, when: None, recommended, file: None, edited: false };
         let items = |recommended: bool| CardAsk::Items { verb: "Send".into(), items: vec![item("d1", recommended), item("d2", false)] };
         assert_eq!(as_recommended(&answered(items(true), AnswerHow::Tapped, "Send d1. No answer on d2."), "Pat"), Some(true));
         assert_eq!(as_recommended(&answered(items(true), AnswerHow::Tapped, "Send d1, d2."), "Pat"), Some(false));
         assert_eq!(as_recommended(&answered(items(false), AnswerHow::Tapped, "Send d1. No answer on d2."), "Pat"), Some(false), "nothing was recommended");
+        let edited = edit(items(true), &[("d1", "Hi Zoë")]);
+        assert_eq!(as_recommended(&answered(edited, AnswerHow::Tapped, "Send d1. No answer on d2."), "Pat"), Some(false), "Pat changed an item first");
     }
 
     #[test]
@@ -1497,12 +1572,53 @@ mod tests {
 
     #[test]
     fn a_list_grows_by_id_and_the_newer_text_wins() {
-        let item = |id: &str, text: &str| CardItem { id: id.into(), text: text.into(), about: None, recommended: false, file: None, when: None };
+        let item = |id: &str, text: &str| CardItem { id: id.into(), text: text.into(), about: None, recommended: false, file: None, when: None, edited: false };
         let grown = grow([vec![item("pr:1", "Old one"), item("pr:2", "Two")], vec![item("pr:1", "New one"), item("pr:3", "Three")]]).unwrap();
         assert_eq!(grown, vec![item("pr:1", "New one"), item("pr:2", "Two"), item("pr:3", "Three")]);
         let many: Vec<CardItem> = (0..8).map(|i| item(&format!("a{i}"), "x")).collect();
         let more: Vec<CardItem> = (0..3).map(|i| item(&format!("b{i}"), "x")).collect();
         assert!(grow([many, more]).unwrap_err().message.contains("it would hold 11, past the 10 a card holds"));
+    }
+
+    #[test]
+    fn a_list_that_grows_keeps_the_words_you_edited() {
+        let item = |text: &str, edited: bool| CardItem { id: "d1".into(), text: text.into(), about: None, recommended: false, file: None, when: None, edited };
+        let newer = CardItem { about: Some("Asks again".into()), when: Some("Mon 7 Dec".into()), recommended: true, file: Some("/w/d1.md".into()), ..item("New draft", false) };
+        let kept = CardItem { text: "Hi Zoë".into(), edited: true, ..newer.clone() };
+        assert_eq!(grow([vec![item("Hi Zoë", true)], vec![newer.clone()]]).unwrap(), vec![kept.clone()], "your words, and the rest as the employee has it now");
+        assert_eq!(grow([vec![item("Hi Zoë", true)], vec![item("Second draft", false)], vec![newer]]).unwrap(), vec![kept], "however often it is raised again");
+        assert_eq!(grow([vec![item("Hi Zoë", true)], vec![item("Hi Al", true)]]).unwrap(), vec![item("Hi Al", true)], "your newer edit wins");
+    }
+
+    #[test]
+    fn an_answer_that_goes_on_gives_the_items_you_edited_word_for_word() {
+        let told = |ask: CardAsk, how: AnswerHow| {
+            let c = Card::new("Post these?", None, Some("ask:drafts".into()), ask);
+            edited_text(&c, &CardAnswer { at: Utc::now(), how, text: "Post d1.".into(), held: false }, "Pat")
+        };
+        let rule = "before answering. When you use one, use it word for word as it is here, not your version or a copy in a file.";
+        let long = "é".repeat(ITEM_CHARS);
+        let one = edit(items(), &[("d3", &long)]);
+        assert_eq!(told(one, AnswerHow::Tapped).unwrap(), format!("Pat edited d3 {rule}\n\nd3:\n{long}"), "in full, never clipped");
+        let two = edit(items(), &[("d3", "Three"), ("d1", "Hi Zoë,\n\nIt ships Tuesday.")]);
+        assert_eq!(told(two.clone(), AnswerHow::Typed).unwrap(), format!("Pat edited d1 and d3 {rule}\n\nd1:\nHi Zoë,\n\nIt ships Tuesday.\n\nd3:\nThree"));
+        let three = edit(items(), &[("d1", "One"), ("d3", "Three"), ("d4", "Four")]);
+        assert_eq!(told(three, AnswerHow::Tapped).unwrap(), format!("Pat edited d1, d3 and d4 {rule}\n\nd1:\nOne\n\nd3:\nThree\n\nd4:\nFour"));
+        for how in [AnswerHow::Rejected, AnswerHow::Dismissed, AnswerHow::Withdrawn, AnswerHow::Replaced] {
+            assert_eq!(told(two.clone(), how), None, "{how:?} sends nothing out");
+        }
+        assert_eq!(told(items(), AnswerHow::Tapped), None, "nothing edited");
+    }
+
+    #[test]
+    fn an_item_you_edited_reaches_another_card_that_holds_it() {
+        let card = |ask: CardAsk| Card::new("Post these?", None, Some("ask:drafts".into()), ask);
+        let mut other = card(edit(items(), &[("d2", "Theirs, edited")]));
+        share_edits(&card(edit(items(), &[("d1", "Hi Zoë")])), &mut other);
+        assert_eq!(other.ask, edit(items(), &[("d1", "Hi Zoë"), ("d2", "Theirs, edited")]));
+        let mut question = card(CardAsk::Question);
+        share_edits(&card(edit(items(), &[("d1", "Hi Zoë")])), &mut question);
+        assert_eq!(question.ask, CardAsk::Question);
     }
 
     #[test]
@@ -1528,7 +1644,7 @@ mod tests {
         let mut compared = card("Which video goes out?", go());
         compared.files = vec![LabelledFile { label: "A".into(), path: "/w/a.mp4".into() }, LabelledFile { label: "B".into(), path: "/w/b.mp4".into() }];
         assert!(!wants_attachment(&compared));
-        let clip = CardItem { id: "c1".into(), text: "Post it.".into(), about: None, recommended: false, file: Some("/w/c1.mp4".into()), when: None };
+        let clip = CardItem { id: "c1".into(), text: "Post it.".into(), about: None, recommended: false, file: Some("/w/c1.mp4".into()), when: None, edited: false };
         assert!(!wants_attachment(&card("Post these clips?", CardAsk::Items { verb: "Post".into(), items: vec![clip] })), "each item carries its own");
     }
 
@@ -1697,15 +1813,6 @@ mod tests {
                 assert!(refused.contains("pass that line in replaces"), "on the page, the opposite changes it: {refused}");
             }
         }
-    }
-
-    #[test]
-    fn the_page_refuses_only_a_line_on_a_subject_it_already_has() {
-        let page = "## How things work here\n\n- Publish Instagram posts on Mondays. (Ada, 5 Nov 2026)\n";
-        let propose = |line: &str| company_line_card("How things work here", line, "Asked twice this week.", &[], page);
-        assert!(propose("Publish LinkedIn posts on Fridays.").is_ok(), "another channel");
-        assert!(propose("Publish Instagram posts every Monday.").unwrap_err().message.starts_with("The company page already has a line on this"), "the same in other words");
-        assert!(propose("Publish Instagram posts on Fridays.").unwrap_err().message.contains("pass that line in replaces"), "a change to it replaces it");
     }
 
     #[test]

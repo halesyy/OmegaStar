@@ -14,18 +14,23 @@ mod members;
 mod office_review;
 mod owns;
 mod phone;
+mod replays;
 mod requests;
+mod rewriting;
 mod runs;
 mod schedules;
 mod settings;
+mod shell;
 mod skills;
 mod tidying;
 mod tools;
 mod visuals;
 mod work;
+mod work_lines;
 
 pub use handoffs::Handoff;
-pub use visuals::{image_data_url, image_mime, PAGE_CSP};
+pub use phone::Work as EmployeeWork;
+pub use visuals::{image_data_url, image_mime, report_path, PAGE_CSP};
 use visuals::read_file;
 
 use crate::backup;
@@ -99,11 +104,14 @@ pub(crate) const RUNNING_MARKER: &str = "omega.running";
 /// In a run's folder while it works: its employee's skills as they were when it started, so a run the
 /// app lost can still have its edits recorded.
 const BEFORE_SNAPSHOT: &str = "before.json";
+/// In a run's folder while it works: its cards and flags as they stand, so a run the app stops under keeps them.
+/// The next attempt starts without it (`claim_runnable`).
+const CARDS: &str = "cards.json";
 /// In a run's folder: its transcript, one JSON event per line.
 const TRANSCRIPT: &str = "transcript.jsonl";
-/// Times a run OmegaStar stopped mid-turn goes back to the queue before it is lost, so one that keeps
-/// crashing the app cannot loop.
-const RESTART_RETRIES: u32 = 3;
+/// Times a run goes back to the queue after OmegaStar crashed under it before it is lost, so one that keeps
+/// crashing the app cannot loop. Quitting or updating OmegaStar never counts.
+const CRASH_RETRIES: u32 = 3;
 const DEFAULT_PROMPT: &str = "Work toward your objective. Start from your role skill, pick the most valuable next step, do it, and report.";
 
 /// OMEGASTAR_DATA_DIR, or the channel's own folder: only a release build opens the real office, since an
@@ -165,9 +173,10 @@ struct Active {
     waiting: Vec<String>,
     /// The harness it runs on, once it is prepared: a limit it meets holds only that harness's employees.
     harness: Option<Harness>,
-    /// For a run nobody is watching: the shared references as it found them when it started, by recorded file. A
-    /// keeper's `edit_reference` starts from these (`guarded::accepted_reference`).
-    references: Option<BTreeMap<String, String>>,
+    /// The company page, the shared references and what its employee owns, as this attempt found them.
+    found: Option<guarded::Found>,
+    /// The latest messages it wrote, oldest first (`keep_said`).
+    said: Vec<phone::Said>,
 }
 
 /// Codex's hold on its employees' runs, kept in the store across restarts: until when, whether for a rate limit, and
@@ -211,8 +220,11 @@ struct Inner {
     awake: AtomicBool,
     /// Quit has begun: runs it kills stay running for the next start to put back in the queue, and none start.
     closing: AtomicBool,
-    /// When you last saved the company page in You. The save writes no revision, so a run's guard asks here.
-    company_saved: Mutex<Option<Ts>>,
+    /// The changes OmegaStar wrote to the guarded files with no revision, oldest first, for the runs working then.
+    unrecorded: Mutex<Vec<guarded::Unrecorded>>,
+    /// Held while a finished run's changes to the guarded files are settled, so one run at a time takes what is its own.
+    /// Taken before any other lock.
+    settling: Mutex<()>,
     /// Held while a proposed company line is checked against those waiting and its card raised, and while a change to
     /// the page settles them, so two proposals of one decision at once make one card. Never taken holding the store.
     company_lines: Mutex<()>,
@@ -230,6 +242,8 @@ struct Inner {
     /// Each employee's old-files finding and when it was measured. The walk takes a moment on a big workspace and the
     /// tidy looks after every run update, so `skill_health` measures it at most once a minute.
     old_files: Mutex<HashMap<String, (Ts, Option<HealthFinding>)>>,
+    /// The transcripts opened lately, as read so far. Never call `db()` while holding one.
+    replays: replays::Replays,
     /// A test copy (`sandbox`): it never starts Claude Code, backs up or watches anyone.
     sandbox: bool,
     /// The routines whose condition is running, each with its process id once it has started.
@@ -349,6 +363,7 @@ impl Office {
         own_skills::seed_company_page(&data_dir.join("employees"))?;
         fs::create_dir_all(data_dir.join("runs"))?;
         let data_dir = long_path(&data_dir);
+        let _ = fs::remove_dir_all(data_dir.join(rewriting::SCRATCH));
         let marker = data_dir.join(RUNNING_MARKER);
         let crashed = match fs::read_to_string(&marker) {
             Ok(contents) => {
@@ -393,13 +408,15 @@ impl Office {
             account: Mutex::new(None),
             awake: AtomicBool::new(true),
             closing: AtomicBool::new(false),
-            company_saved: Mutex::new(None),
+            unrecorded: Mutex::new(vec![]),
+            settling: Mutex::new(()),
             company_lines: Mutex::new(()),
             company_writing: Mutex::new(()),
             transient_limits: AtomicU32::new(rate_limits),
             codex_hold: Mutex::new(codex_hold),
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),
+            replays: replays::Replays::default(),
             sandbox,
             polling: Mutex::new(HashMap::new()),
             #[cfg(test)]
@@ -421,6 +438,9 @@ impl Office {
             // A lost run still hands on the reports that waited for it, and reports back to whoever handed it over.
             if let Err(e) = office.deliver_answers(&run) {
                 log!("delivering answers after run {} failed: {e}", run.id);
+            }
+            if let Err(e) = office.resend_answers(&run) {
+                log!("sending on your answers after run {} failed: {e}", run.id);
             }
             if run.state == RunState::Lost {
                 continue;
@@ -624,6 +644,21 @@ impl Office {
         self.0.data_dir.join("runs").join(id)
     }
 
+    /// Keeps what a working run has asked you so far, for `recover`. Called while its record is locked, so the newest
+    /// change is the one kept.
+    fn keep_cards(&self, run_id: &str, a: &Active) {
+        let kept = serde_json::to_string(&(&a.cards, &a.needs_you)).map_err(std::io::Error::from);
+        if let Err(e) = kept.and_then(|text| fs::write(self.run_dir(run_id).join(CARDS), text)) {
+            log!("run {run_id}: could not keep its cards in case OmegaStar stops: {e}");
+        }
+    }
+
+    /// The cards and flags `keep_cards` kept of a run's latest attempt; `None` when it changed none.
+    fn kept_cards(&self, run_id: &str) -> Option<(Vec<Card>, Vec<String>)> {
+        let text = fs::read_to_string(self.run_dir(run_id).join(CARDS)).ok()?;
+        serde_json::from_str(&text).inspect_err(|e| log!("run {run_id}: could not read back the cards it had raised: {e}")).ok()
+    }
+
     fn transcript_path(&self, id: &str) -> PathBuf {
         self.run_dir(id).join(TRANSCRIPT)
     }
@@ -657,14 +692,12 @@ impl Office {
         Ok(())
     }
 
-    /// Settles the runs a previous session left running: a run whose transcript ends in a result is
-    /// finished from it, the rest go back to the queue to carry on in their session, or are lost once they
-    /// have too often. Either way the skill edits since its start are recorded when its snapshot survived.
-    /// Returns the runs.
+    /// Settles the runs a previous session left running (`settle`), and records the skill edits since each one's
+    /// start when its snapshot survived. Returns the runs.
     fn recover(&self) -> Result<Vec<Run>> {
         let lost = if self.0.crashed { "OmegaStar closed unexpectedly while this run was in progress." } else { "OmegaStar stopped while this run was in progress." };
         let db = self.db();
-        let mut settled = vec![];
+        let (mut settled, mut lines) = (vec![], vec![]);
         for mut r in db.runs_in_state(RunState::Running)? {
             let run_dir = self.run_dir(&r.id);
             let home = self.employee_dir(&r.employee_id);
@@ -686,32 +719,26 @@ impl Office {
             let left = Leftover {
                 transcript: &transcript,
                 home: &home,
+                name: employee.as_ref().map_or("", |e| &e.name),
                 supervised,
+                crashed: self.0.crashed,
                 modified: fs::metadata(&path).and_then(|m| m.modified()).ok().map(Ts::from),
                 now: now(),
                 stderr_tail: fs::read_to_string(run_dir.join("stderr.log")).ok().and_then(|s| runs::stderr_tail(&s)),
                 skills,
             };
             let since = r.started_at.unwrap_or(r.created_at);
+            if let Some(kept) = self.kept_cards(&r.id) {
+                (r.cards, r.needs_you) = kept;
+            }
             let changes = settle(&mut r, left, lost);
             let slug = employee.as_ref().map_or_else(|| r.employee_id.clone(), |e| e.slug.clone());
-            // A card's files and images as notify checks them, so a card read back from the transcript shows them only if they pass.
-            let workspaces = employee.map(|e| e.workspaces).unwrap_or_default();
-            let shown = |f: &str| tools::card_file_path(&home, &workspaces, f).ok().map(|p| p.to_string_lossy().into_owned());
-            for c in &mut r.cards {
-                c.file = c.file.take().and_then(|f| shown(&f));
-                c.files = std::mem::take(&mut c.files).into_iter().filter_map(|f| Some(LabelledFile { path: shown(&f.path)?, ..f })).collect();
-                if let CardAsk::Items { items, .. } = &mut c.ask {
-                    for i in items {
-                        i.file = i.file.take().and_then(|f| shown(&f));
-                    }
-                }
-                c.images = c.images.iter().filter_map(|i| tools::card_image_path(&home, &workspaces, i).ok()).map(|p| p.to_string_lossy().into_owned()).collect();
-            }
-            db.tx(|| {
+            lines.extend(db.tx(|| {
                 runs::record_changes(&db, &home, &r.employee_id, &r.id, since, changes)?;
-                db.save_run(&r)
-            })?;
+                work_lines::keep(&db, &mut r);
+                db.save_run(&r)?;
+                Ok(work_lines::at_end(&db, &r, now()))
+            })?);
             let _ = fs::remove_file(&before_path);
             match r.state {
                 RunState::Queued => log!("requeued {} after OmegaStar stopped (attempt {})", r.id, r.restarts),
@@ -724,6 +751,8 @@ impl Office {
         if unreadable > 0 {
             log!("lost {unreadable} running runs this build cannot read");
         }
+        drop(db);
+        self.show_lines(lines);
         Ok(settled)
     }
 }
@@ -733,7 +762,11 @@ struct Leftover<'a> {
     transcript: &'a str,
     /// The employee's folder, which the transcript's paths are relative to.
     home: &'a Path,
+    /// The employee's name.
+    name: &'a str,
     supervised: bool,
+    /// The last session did not quit cleanly.
+    crashed: bool,
     /// When the transcript was last written.
     modified: Option<Ts>,
     now: Ts,
@@ -742,9 +775,11 @@ struct Leftover<'a> {
     skills: Option<(own_skills::Snapshot, own_skills::Snapshot)>,
 }
 
-/// Finishes a run from its transcript when its turn had ended. Otherwise puts it back in the queue, as if it
-/// never started, to carry on in its session, or marks it lost with `lost` once it has been back
-/// `RESTART_RETRIES` times. A run back in the queue before is judged by its last attempt's lines alone
+/// Finishes a run from its transcript when its turn had ended, well or not, and no helper of it was still working:
+/// OmegaStar stopped those too, so what it said was not its last word. Otherwise puts it back in the queue, as if it never
+/// started, to carry on in its session. Once OmegaStar has crashed under it more than `CRASH_RETRIES` times, a run
+/// that had reported finishes from its report with its helpers as loose ends, and any other is marked lost with
+/// `lost`. A run back in the queue before is judged by its last attempt's lines alone
 /// (`Run::attempt_from`): an earlier attempt's result, such as the limit that sent it back, is not how this one
 /// ended. Returns the skill edits it saw, its own being those its calls wrote. Pure.
 fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
@@ -759,7 +794,9 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
     if let Some(cost) = harness::run_cost(&recovered.spent, prior) {
         run.cost_usd = Some(run.cost_usd.unwrap_or_default() + cost);
     }
-    match recovered.recovered_outcome().filter(|o| !(o.ok && pending)) {
+    let again = !left.crashed || run.crashes < CRASH_RETRIES;
+    let helpers = recovered.helpers().to_vec();
+    match recovered.recovered_outcome().filter(|o| !(o.ok && pending || again && !helpers.is_empty())) {
         Some(o) => {
             let (state, error) = runs::state_of(&o, left.stderr_tail);
             let ended = left.modified.unwrap_or(left.now);
@@ -771,10 +808,6 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
             run.summary = Some(o.text).filter(|t| !t.trim().is_empty());
             run.denials = if left.supervised { o.denials.into_iter().map(|d| d.denial).collect() } else { vec![] };
             let text = |call: &Value, key: &str| call[key].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
-            // The cards it raised, as `notify` took them: a later card about the same thing replaces an earlier one.
-            let cards = harness::recovered_cards(left.transcript);
-            run.needs_you = cards.iter().filter(|c| c.pending()).map(|c| c.message.clone()).collect();
-            run.cards = cards;
             if matches!(run.kind, RunKind::Scheduled { review: true, .. }) {
                 // Its last call the tool took: one it refused is not stored.
                 run.score = harness::office_calls(left.transcript, "mcp__omega__report_number").iter().rev().find_map(|c| tools::score_from(c).ok());
@@ -782,11 +815,16 @@ fn settle(run: &mut Run, left: Leftover<'_>, lost: &str) -> Vec<runs::Seen> {
             if matches!(run.kind, RunKind::Tidy { .. }) {
                 run.proposed = harness::office_calls(left.transcript, "mcp__omega__propose_changes").last().and_then(|c| text(c, "plan"));
             }
+            let cut_off: Vec<String> = helpers.iter().filter(|h| !h.nested()).map(|h| h.name.clone()).collect();
+            if !cut_off.is_empty() {
+                runs::flag_loose_ends(run, Some(cut_off), left.name);
+            }
         }
-        None if run.restarts < RESTART_RETRIES => {
+        None if again => {
             run.state = RunState::Queued;
             run.started_at = None;
             run.restarts += 1;
+            run.crashes += u32::from(left.crashed);
             run.restarted = true;
             run.attempt_from = left.transcript.len() as u64;
         }
@@ -921,7 +959,7 @@ mod tests {
     }
 
     fn left<'a>(transcript: &'a str, skills: Option<(own_skills::Snapshot, own_skills::Snapshot)>) -> Leftover<'a> {
-        Leftover { transcript, home: home(), supervised: true, modified: Some(started() + chrono::Duration::minutes(8)), now: now(), stderr_tail: None, skills }
+        Leftover { transcript, home: home(), name: "Ada", supervised: true, crashed: true, modified: Some(started() + chrono::Duration::minutes(8)), now: now(), stderr_tail: None, skills }
     }
 
     #[test]
@@ -962,8 +1000,6 @@ mod tests {
         assert_eq!(r.state, RunState::Succeeded);
         assert_eq!(r.summary.as_deref(), Some("Line one.\nLine two.\n\nDone."));
         assert_eq!(r.turns, Some(5));
-        assert_eq!(r.needs_you, vec!["Recheck the totals?".to_string()], "the card notify took, the later one about the same thing");
-        assert_eq!(r.cards.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(), vec!["Recheck the totals?"]);
         assert_eq!(r.duration_ms, Some(8 * 60 * 1000));
         assert_eq!(r.error, None);
     }
@@ -1036,9 +1072,52 @@ mod tests {
     #[test]
     fn a_run_cut_off_too_often_is_lost() {
         let mut r = running();
-        r.restarts = RESTART_RETRIES;
+        r.crashes = CRASH_RETRIES;
         settle(&mut r, left(&assistant("Reading."), None), LOST);
-        assert_eq!((r.state, r.error.as_deref(), r.restarts), (RunState::Lost, Some(LOST), RESTART_RETRIES));
+        assert_eq!((r.state, r.error.as_deref(), r.crashes), (RunState::Lost, Some(LOST), CRASH_RETRIES));
+
+        // Quitting OmegaStar is no sign that the run crashes it.
+        let mut r = running();
+        r.crashes = CRASH_RETRIES;
+        settle(&mut r, Leftover { crashed: false, ..left(&assistant("Reading."), None) }, LOST);
+        assert_eq!((r.state, r.crashes), (RunState::Queued, CRASH_RETRIES));
+    }
+
+    #[test]
+    fn a_report_given_while_helpers_still_worked_is_not_the_last_word() {
+        let helpers = |tasks: Value| json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks }).to_string();
+        let build = helpers(json!([{ "task_id": "b1", "task_type": "local_bash", "description": "npm test" }]));
+        let working = [build.clone(), result("The tests are running.", 1)].join("\n");
+        let mut r = running();
+        settle(&mut r, left(&working, None), LOST);
+        assert_eq!((r.state, r.summary, r.restarts, r.crashes), (RunState::Queued, None, 1, 1));
+
+        // A turn an error ended waits for its helper too.
+        let failed = json!({ "type": "result", "subtype": "success", "is_error": true, "num_turns": 1, "duration_ms": 500, "result": "API Error: 529 Overloaded" });
+        let mut r = running();
+        settle(&mut r, left(&[build.clone(), failed.to_string()].join("\n"), None), LOST);
+        assert_eq!((r.state, r.error, r.restarts), (RunState::Queued, None, 1));
+
+        // Its helper finished before it reported, so the report stands.
+        let done = [build.clone(), helpers(json!([])), result("The tests pass.", 1)].join("\n");
+        let mut r = running();
+        settle(&mut r, left(&done, None), LOST);
+        assert_eq!((r.state, r.summary.as_deref(), r.loose_ends), (RunState::Succeeded, Some("The tests pass."), None));
+
+        // Out of retries, it keeps its report and says what was cut off.
+        let mut r = running();
+        r.crashes = CRASH_RETRIES;
+        settle(&mut r, left(&working, None), LOST);
+        assert_eq!((r.state, r.summary.as_deref()), (RunState::Succeeded, Some("The tests are running.")));
+        assert_eq!(r.loose_ends, Some(vec!["npm test".to_string()]));
+        assert_eq!(r.needs_you, ["Ada's helpers were cut off. Resume what's left?"]);
+
+        // What a helper started is not the employee's to resume, as in a live run.
+        let nested = helpers(json!([{ "task_id": "b2", "task_type": "local_bash", "description": "tail -f server.log", "parent_task_id": "a1" }]));
+        let mut r = running();
+        r.crashes = CRASH_RETRIES;
+        settle(&mut r, left(&[nested, result("The tests are running.", 1)].join("\n"), None), LOST);
+        assert_eq!((r.state, r.loose_ends, r.needs_you), (RunState::Succeeded, None, vec![]));
     }
 
     #[test]

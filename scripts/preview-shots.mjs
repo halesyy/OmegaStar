@@ -74,7 +74,7 @@ const scrollToEnd = (p) => p.evaluate(() => {
  *  employee to start on it. */
 const askOnCard = (answered) => async (p) => {
   await p.locator('[data-row="summary-1:cards"]').click();
-  await p.getByRole("button", { name: "Reply in words" }).click();
+  await p.getByRole("button", { name: "Reply", exact: true }).click();
   await p.locator("[data-card-reply]").fill("Which studios still had double bookings?");
   await p.locator('button[data-tip^="Sends it as a question"]').click();
   const asked = p.locator(".d-asked");
@@ -142,8 +142,11 @@ const SHOTS = [
   S("org", "person-requests", "large-org", "#/org/kofi"),
   S("org", "page-new-hire", "large-org", "#/org/wren"),
   S("org", "page", "full", "#/org/otto"),
+  S("org", "page-several-jobs", "live-more", "#/org/otto"),
+  S("org", "page-resting", "full", "#/org/theo"),
+  S("org", "page-job", "full", "#/org/otto/job"),
   S("org", "page-attention", "full", "#/org/ines"),
-  S("org", "page-past-runs", "full", "#/org/otto/work/sched~o-backups", { act: (p) => p.locator(".sched.is-focus + button.sched-last").click() }),
+  S("org", "page-past-runs", "full", "#/org/otto/work/sched~o-backups", { act: (p) => p.locator(".sched.is-open button.sched-last").click() }),
   S("org", "page-routines", "full", "#/org/mae/work"),
   S("org", "page-check-working", "live-more", "#/org/otto/work", { act: (p) => p.locator(".checks-row").last().scrollIntoViewIfNeeded() }),
   S("org", "page-skills", "full", "#/org/juniper/skills"),
@@ -194,7 +197,8 @@ const SHOTS = [
   S("inbox", "inbox-entry-open", "full", "#/inbox", { act: (p) => p.locator(".inbox-list .item-title").first().click() }),
   S("inbox", "card-asked", "full", "#/inbox", { act: askOnCard(false) }),
   S("inbox", "card-answered", "full", "#/inbox", { act: askOnCard(true) }),
-  S("inbox", "inbox-keys", "full", "#/inbox", { act: (p) => p.getByRole("button", { name: "Keyboard shortcuts" }).click() }),
+  S("inbox", "card-skill-rewrite", "full", "#/inbox", { act: (p) => p.locator('[data-row="tidy-skill-1:cards"]').click() }),
+  S("inbox", "inbox-keys", "full", "#/inbox", { act: (p) => p.keyboard.press("?") }),
   S("inbox", "proposal-sheet", "full", "#/inbox", { act: (p) => p.getByRole("button", { name: "Review & hire" }).click() }),
   S("inbox", "snoozed", "full", "#/inbox/snoozed"),
   S("inbox", "archive", "full", "#/inbox/archive"),

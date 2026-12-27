@@ -208,6 +208,10 @@ pub enum SizeOutcome {
     Split,
     /// It cut the file down, though not below the size the health check flags.
     Reduced,
+    /// It proposed shorter wording for rules you taught in the file, or that they go.
+    Reworded,
+    /// It proposed the page rewritten as its principles, and the card waits for you (`rewrite_skill`).
+    Rewritten,
     /// It kept the file as it is.
     Kept,
 }
@@ -218,6 +222,8 @@ impl SizeOutcome {
         match self {
             SizeOutcome::Split => "split",
             SizeOutcome::Reduced => "reduced",
+            SizeOutcome::Reworded => "reworded",
+            SizeOutcome::Rewritten => "rewritten",
             SizeOutcome::Kept => "kept",
         }
     }
@@ -227,6 +233,8 @@ impl SizeOutcome {
         match s {
             "split" => SizeOutcome::Split,
             "reduced" => SizeOutcome::Reduced,
+            "reworded" => SizeOutcome::Reworded,
+            "rewritten" => SizeOutcome::Rewritten,
             _ => SizeOutcome::Kept,
         }
     }
@@ -283,12 +291,6 @@ pub struct HealthFinding {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SkillHealth {
-    pub findings: Vec<HealthFinding>,
-}
-
 /// The page every employee reads at the start of every run, with what is worth a look on it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -298,7 +300,8 @@ pub struct CompanyPage {
 }
 
 /// What undoing a run did: how many files it put back, and the files it left as they are because the place the run
-/// changed has changed again since, so putting it back would lose that newer change.
+/// changed, in them or in a file changed together with them, has changed again since, so putting it back would lose
+/// that newer change.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RunUndone {
