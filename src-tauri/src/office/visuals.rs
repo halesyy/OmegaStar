@@ -208,6 +208,29 @@ mod tests {
         }
     }
 
+    /// The share is this computer's own, so a path let through finds the picture.
+    #[cfg(windows)]
+    #[test]
+    fn a_path_on_another_computer_is_never_read() {
+        let dir = temp_path("share");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("shot.png"), b"png").unwrap();
+        let (drive, rest) = dir.to_str().unwrap().split_once(r":\").unwrap();
+        let share = format!(r"\\localhost\{drive}$\{rest}\shot.png");
+        let slashes = share.replace('\\', "/");
+        let encoded = share.replace('\\', "%5C");
+        let paths = [share.clone(), slashes.clone(), format!("~/{share}"), format!("~/{slashes}"), format!("~/{encoded}"), format!("~/%5C%5C%3F%5CUNC{}", &encoded[3..])];
+        let home = dirs::home_dir().unwrap();
+        let let_through: Vec<_> = paths.iter().filter(|p| report_path(p).is_ok_and(|found| !found.starts_with(&home))).collect();
+        let page = format!("<img src=\"{share}\"><img src=\"{slashes}\"><img src=\"\\\\?\\UNC{}\">", &share[1..]);
+        let shown = inline_images(&page);
+        let kept = report_path(&format!(r"\\?\UNC{}", &share[1..]));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(let_through.is_empty(), "{let_through:?}");
+        assert_eq!(shown, page);
+        assert!(kept.is_ok(), "a card's file in a folder on a share");
+    }
+
     #[test]
     fn a_missing_path_with_encoded_spaces_is_found_decoded() {
         let dir = crate::fixtures::temp_path("paths");
