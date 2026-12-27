@@ -324,6 +324,15 @@ fn resumable(r: &Value, id: &str, cwd: &Path, expected: &str) -> bool {
         .any(|text| text.starts_with("<omega-star>") && text.lines().take_while(|l| *l != "</omega-star>").any(|l| l == marker))
 }
 
+/// Why a Supervised run doesn't start on a Codex that ignores its permission profile.
+const NOT_HELD: &str = "this version of Codex can't keep a Supervised employee to its folders. Update Codex, then try again";
+
+/// Why no thread started, for the person. Codex before 0.133 can't read the profile, and says so in its code's own
+/// words. The same words about the person's own settings name their file, and stay. Pure.
+pub(super) fn start_error(e: String) -> String {
+    if e.contains("FilesystemPermissionToml") && e.trim_end().ends_with("in `permissions`") { NOT_HELD.into() } else { e }
+}
+
 async fn open_thread(
     server: &mut Server,
     c: &BridgeConfig,
@@ -333,12 +342,15 @@ async fn open_thread(
     let model = |r: &Value| r["model"].as_str().map(String::from);
     if let (Some(expected), Some(thread)) = (&c.expected_run, thread_of(&c.threads, &c.session)) {
         match server.call("thread/resume", thread_params(settings, Some(&thread)), tr).await {
-            Ok(r) if resumable(&r, &thread, &c.cwd, expected) => return Ok((thread, model(&r), true)),
-            Ok(_) => eprintln!("codex bridge: incomplete or mismatched history, rebuilding from office records"),
+            Ok(r) if holds(settings, &r) && resumable(&r, &thread, &c.cwd, expected) => return Ok((thread, model(&r), true)),
+            Ok(_) => eprintln!("codex bridge: incomplete, mismatched or unheld history, rebuilding from office records"),
             Err(e) => eprintln!("codex bridge: could not resume ({e}), rebuilding from office records"),
         }
     }
-    let r = server.call("thread/start", thread_params(settings, None), tr).await?;
+    let r = server.call("thread/start", thread_params(settings, None), tr).await.map_err(start_error)?;
+    if !holds(settings, &r) {
+        return Err(NOT_HELD.into());
+    }
     let id = r["thread"]["id"].as_str().filter(|id| !id.is_empty()).ok_or("Codex started no thread")?;
     Ok((id.into(), model(&r), false))
 }
@@ -389,8 +401,7 @@ async fn run(c: BridgeConfig) -> i32 {
         let settings = ThreadSettings {
             cwd: &cwd,
             model: c.model.as_deref(),
-            sandbox: &c.sandbox,
-            writable_roots: &c.writable_roots,
+            permissions: c.permissions.as_ref(),
             instructions: &text,
             mcp_url: &c.mcp_url,
             computer_use: c.computer_use.as_ref(),
