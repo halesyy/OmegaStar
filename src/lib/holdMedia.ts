@@ -6,8 +6,8 @@
 /** How long the window is out of sight before a paused player lets its file go: well before WebKit's four minutes. */
 const OUT_OF_SIGHT_MS = 60_000;
 
-/** How long a player may stand still after play. The file is on this computer, so one that starts does so at once. */
-const STUCK_MS = 5_000;
+/** How long a player may stand still after play. On a very busy Mac a good film has taken 13 seconds to start. */
+const STUCK_MS = 30_000;
 
 /**
  * Lets a player hold its file only while someone could be watching. It lets go when it leaves the page (the returned
@@ -34,7 +34,9 @@ export function holdMedia(el: HTMLMediaElement, src: string) {
   const play = () => {
     clearTimeout(started);
     const at = el.currentTime;
-    started = setTimeout(() => { if (!el.paused && el.currentTime === at) el.dispatchEvent(new Event("error")); }, STUCK_MS);
+    started = setTimeout(() => {
+      if (!el.paused && el.hasAttribute("src") && el.currentTime === at) el.dispatchEvent(new Event("error"));
+    }, STUCK_MS);
   };
   look();
   document.addEventListener("visibilitychange", look);

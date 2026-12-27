@@ -80,17 +80,31 @@ test("a player taken off the page lets its file go at once, and has it again whe
   assert.equal(el.src, "film.mp4");
 });
 
-test("a film that stands still after play says it cannot play, and one that starts does not", () => {
+test("a film that stands still for 30 seconds after play says it cannot play, and a slow one does not", () => {
   const el = new Player();
   let errors = 0;
   el.addEventListener("error", () => { errors += 1; });
   holdMedia(el, "film.mp4");
   el.play();
+  mock.timers.tick(29_000);
+  assert.equal(errors, 0);
   el.currentTime = 1;
-  mock.timers.tick(5_000);
+  mock.timers.tick(1_000);
   assert.equal(errors, 0);
   el.pause();
   el.play();
-  mock.timers.tick(5_000);
+  mock.timers.tick(30_000);
   assert.equal(errors, 1);
+});
+
+test("a film played after it let its file go is not called broken", () => {
+  const el = new Player();
+  let errors = 0;
+  el.addEventListener("error", () => { errors += 1; });
+  holdMedia(el, "film.mp4");
+  turn(true);
+  mock.timers.tick(60_000);
+  el.play();
+  mock.timers.tick(30_000);
+  assert.equal(errors, 0);
 });
