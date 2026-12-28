@@ -57,6 +57,7 @@ impl Office {
                 effort: d.effort,
                 review,
                 active_hours: d.active_hours,
+                urgent: d.urgent,
                 condition: d.condition.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
                 set_by_manager,
                 unattended,
@@ -166,6 +167,7 @@ impl Office {
             effort: None,
             review: true,
             active_hours: false,
+            urgent: false,
             condition: None,
             set_by_manager: false,
             unattended: false,
@@ -1988,6 +1990,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             effort: None,
             review: false,
             active_hours: false,
+            urgent: false,
             condition: None,
             set_by_manager: false,
             unattended: false,
@@ -2021,6 +2024,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             model: None,
             effort: None,
             active_hours: false,
+            urgent: false,
             condition: None,
         };
         assert!(office.save_schedule(draft).unwrap().review);

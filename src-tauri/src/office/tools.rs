@@ -382,6 +382,7 @@ impl Office {
                     model: None,
                     effort: None,
                     active_hours: false,
+                    urgent: false,
                     condition: None,
                 },
                 None,
@@ -406,6 +407,9 @@ impl Office {
         }
         if let Some(v) = flag("activeHours") {
             d.active_hours = v;
+        }
+        if let Some(v) = flag("urgent") {
+            d.urgent = v;
         }
         if let Some(v) = text("model") {
             d.model = Some(v.trim()).filter(|m| !m.is_empty() && *m != "default").map(String::from);
@@ -461,7 +465,7 @@ impl Office {
                 None => format!("{} set a schedule for {}: '{}'", caller.name, report.name, s.label),
                 Some(_) => format!("{} changed {}'s schedule '{}'", caller.name, report.name, s.label),
             };
-            let why = claude::clip(&claude::one_line(&format!("{}. {}", when.trim_end_matches('.'), s.instruction)), 140);
+            let why = claude::clip(&claude::one_line(&format!("{}. {}{}", when.trim_end_matches('.'), if s.urgent { "Urgent: can start when the office is full. " } else { "" }, s.instruction)), 140);
             let card = Card::new(&claude::clip(&message, 80), Some(why), Some(format!("routine:{}", s.id)), CardAsk::News);
             if let Err(e) = self.ask_card(caller_run, caller, card, false) {
                 match before {
@@ -2934,7 +2938,7 @@ mod tests {
         let at = now();
         let review = Schedule {
             id: "r1".into(), employee_id: ada.id.clone(), label: "Weekly review".into(), cron: "0 16 * * 5".into(), instruction: String::new(), enabled: true,
-            created_at: None, misfire: Default::default(), quiet: false, model: None, effort: None, review: true, office: false, active_hours: false, condition: None, set_by_manager: false, unattended: false, condition_log: None, next_fire: None,
+            created_at: None, misfire: Default::default(), quiet: false, model: None, effort: None, review: true, office: false, active_hours: false, urgent: false, condition: None, set_by_manager: false, unattended: false, condition_log: None, next_fire: None,
         };
         o.db.save_schedule(&review, at).unwrap();
         let week = |slot: Ts| RunKind::Scheduled { schedule_id: "r1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };

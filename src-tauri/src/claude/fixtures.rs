@@ -73,7 +73,7 @@ pub(super) fn every_text() -> Vec<String> {
     texts.extend(kinds.into_iter().map(run).flat_map(|r| [system_prompt(&s, &r), first_message(&s, &r)]));
     let check_back = Run { check: Some("c1".into()), ..run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: true, card: false }) };
     texts.push(system_prompt(&s, &check_back));
-    let watch = Schedule { id: "s1".into(), employee_id: "e1".into(), label: "Orders".into(), cron: "0 9 * * *".into(), instruction: "Run `./orders.sh`. If it prints nothing, stop.".into(), enabled: true, created_at: None, misfire: Misfire::CatchUp, quiet: true, model: None, effort: None, review: false, active_hours: false, condition: None, set_by_manager: false, unattended: false, next_fire: None, condition_log: None, office: false };
+    let watch = Schedule { id: "s1".into(), employee_id: "e1".into(), label: "Orders".into(), cron: "0 9 * * *".into(), instruction: "Run `./orders.sh`. If it prints nothing, stop.".into(), enabled: true, created_at: None, misfire: Misfire::CatchUp, quiet: true, model: None, effort: None, review: false, active_hours: false, urgent: false, condition: None, set_by_manager: false, unattended: false, next_fire: None, condition_log: None, office: false };
     s.tidy = Some(TidyBrief { restructure: true, upgrade: Some(vec![watch]), page: Some(vec![]), ..Default::default() });
     texts.push(system_prompt(&s, &run(RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None })));
     s.tidy = None;

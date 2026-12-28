@@ -290,7 +290,8 @@ impl Office {
     /// run per session at a time), and an employee does as many pieces of background work at once as the cap, each
     /// in one of their lanes; a colleague's answer or question runs beside it (`fast_lane`), and so do their
     /// conversations with you, which never wait for the cap (`Run::uncapped`). A routine never runs twice at once,
-    /// though, whatever the lanes. Delegated runs whose parent is running bypass the cap too, though not their
+    /// though, whatever the lanes. One run at a time of a routine marked urgent (`Schedule::urgent`) goes past the
+    /// cap and its employee's lanes. Delegated runs whose parent is running bypass the cap too, though not their
     /// employee's lanes: the parent is blocked on them, so capping them could deadlock. Nothing starts while the
     /// disk is nearly full.
     pub(super) fn pump(&self) {
@@ -351,6 +352,8 @@ impl Office {
             // Employees with anything going, which a tidy waits out, and the routines going.
             let mut busy: HashSet<String> = running.iter().map(|r| r.run.employee_id.clone()).collect();
             let mut routines: HashSet<String> = running.iter().filter_map(|r| routine_of(&r.run.kind)).collect();
+            let urgent: HashSet<String> = db.all_schedules()?.into_iter().filter(|(s, _)| s.urgent).map(|(s, _)| s.id).collect();
+            let mut urgent_going = !urgent.is_disjoint(&routines);
             let mut capped = running.iter().filter(|r| !r.run.uncapped()).count();
             let mut started = vec![];
             let mut dropped = vec![];
@@ -406,10 +409,12 @@ impl Office {
                 let lane = takes_a_lane(&r.kind);
                 let free = working.get(&r.employee_id).copied().unwrap_or(0) < cap;
                 let routine = routine_of(&r.kind);
-                if (lane && !free) || routine.as_ref().is_some_and(|s| routines.contains(s)) {
+                let is_urgent = routine.as_ref().is_some_and(|s| urgent.contains(s));
+                let jumps = is_urgent && !urgent_going;
+                if (lane && !free && !jumps) || routine.as_ref().is_some_and(|s| routines.contains(s)) {
                     continue;
                 }
-                let exempt = r.uncapped() || r.parent_run_id().map(|p| running_ids.contains(p)).unwrap_or(false);
+                let exempt = jumps || r.uncapped() || r.parent_run_id().map(|p| running_ids.contains(p)).unwrap_or(false);
                 if capped >= cap && !exempt {
                     // Its session's later turns wait behind it, so a reply typed after a tap never overtakes the tap.
                     sessions.insert(session);
@@ -426,6 +431,7 @@ impl Office {
                 }
                 busy.insert(r.employee_id.clone());
                 routines.extend(routine);
+                urgent_going |= is_urgent;
                 if !r.uncapped() {
                     capped += 1;
                 }
@@ -2659,6 +2665,45 @@ mod tests {
         assert_eq!(started.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![question.id.as_str()]);
         assert_eq!(office.run(&sweep.id).unwrap().state, RunState::Queued, "the cap is full");
         assert_eq!(office.run(&task.id).unwrap().state, RunState::Queued, "a task waits for Ada's lane");
+    }
+
+    #[tokio::test]
+    async fn one_urgent_routine_at_a_time_starts_past_a_full_office() {
+        let dir = temp_path("urgent");
+        let (ada, bo) = (fixtures::employee(), employee_named("Bo"));
+        let office = claiming_office(&dir, &[&ada, &bo]).await;
+        set_cap(&office, 1);
+        for id in ["low", "power"] {
+            let s = Schedule { urgent: true, ..Schedule::former(id.into(), ada.id.clone(), "Power watch".into()) };
+            office.db().save_schedule(&s, now()).unwrap();
+        }
+        let of = |id: &str, slot: i64| {
+            let mut kind = scheduled(slot);
+            if let RunKind::Scheduled { schedule_id, .. } = &mut kind {
+                *schedule_id = id.into();
+            }
+            queue(&office, &ada, kind, None, RunState::Queued)
+        };
+        let end = |r: &Run| office.db().save_run(&Run { state: RunState::Succeeded, ended_at: Some(now()), ..r.clone() }).unwrap();
+        let claim = || office.claim_runnable().unwrap().0.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        let going = queue(&office, &ada, RunKind::Manual, None, RunState::Running);
+        let sweep = queue(&office, &bo, scheduled(0), None, RunState::Queued);
+        let (first, second, again) = (of("low", 1), of("power", 2), of("low", 3));
+
+        office.set_paused(true).unwrap();
+        assert!(claim().is_empty(), "a pause holds urgent work too");
+        let resumed = AppSettings { paused: false, ..office.settings().unwrap() };
+        office.db().set_settings(&resumed).unwrap();
+        assert_eq!(claim(), [first.id.as_str()], "past the cap and Ada's one lane, ahead of Bo's older sweep, and only one");
+        assert!(claim().is_empty(), "the next urgent run waits for the first");
+        end(&first);
+        assert_eq!(claim(), [second.id.as_str()]);
+        end(&second);
+        assert_eq!(claim(), [again.id.as_str()]);
+        end(&going);
+        assert!(claim().is_empty(), "the urgent run counts, so the office is never more than one over");
+        end(&again);
+        assert_eq!(claim(), [sweep.id]);
     }
 
     #[tokio::test]
