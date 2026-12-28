@@ -245,6 +245,17 @@ impl Store {
             .is_some())
     }
 
+    /// The queued run of a routine that no attempt has started yet, so what it is told can still change. A
+    /// newer build's run, which this build cannot read, is not one.
+    pub fn unstarted_run_of(&self, schedule_id: &str) -> Result<Option<Run>> {
+        for r in self.runs_where("WHERE schedule_id = ? AND state = 'queued' ORDER BY created_at, rowid", &[&schedule_id])? {
+            if self.execution(&r.id)?.is_none() {
+                return Ok(Some(r));
+            }
+        }
+        Ok(None)
+    }
+
     /// The schedule of each routine run of `employee_id` created since `since`, one per run, finished or not. Reviews,
     /// the office review, due checks and the runs you stopped are left out.
     pub fn routine_runs_since(&self, employee_id: &str, since: Ts) -> Result<Vec<String>> {
