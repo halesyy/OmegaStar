@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// What a key an employee names is stored under, so it never meets a chore's.
 pub(crate) const ASK: &str = "ask:";
 /// What a chore's key is stored under, so every run waiting on the same chore shares it.
-const CHORE: &str = "chore:";
+pub(crate) const CHORE: &str = "chore:";
 
 fn chore_key(subject: &str) -> String {
     format!("{CHORE}{subject}")

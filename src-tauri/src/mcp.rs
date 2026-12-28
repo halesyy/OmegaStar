@@ -408,7 +408,7 @@ pub(crate) fn tools() -> Value {
             "name": "close_ask",
             "description": "Close your open card about key: it was settled without the person you work for (merged, paid, no longer needed). It leaves their Inbox. A card they answered or ticked done is closed already. Never use it to edit a card: notify again with the same key instead.",
             "inputSchema": obj(json!({
-                "key": { "type": "string", "description": "The key you gave the card, e.g. 'pr:12'." },
+                "key": { "type": "string", "description": "The key you gave the card, e.g. 'pr:12', or for a chore 'chore:' and its subject, e.g. 'chore:sign-in:acme'." },
                 "reason": { "type": "string", "description": "One line on how it was settled." }
             }), &["key", "reason"]),
         },

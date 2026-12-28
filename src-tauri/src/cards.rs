@@ -114,12 +114,13 @@ pub fn key_label(key: &str) -> &str {
     key.strip_prefix(ASK).unwrap_or(key)
 }
 
-/// The stored key `close_ask` closes for `raw`: the loose-ends card OmegaStar raised on one of the employee's runs as it
-/// is stored, any other as the employee's own (`ask_key`). Both are listed to them under their label, so either closes.
+/// The stored key `close_ask` closes for `raw`: a chore, or the loose-ends card OmegaStar raised on one of the employee's
+/// runs, as it is stored, any other as the employee's own (`ask_key`). All are listed to them under their label, so each
+/// closes by it.
 pub fn close_key(raw: &str) -> Result<String> {
     let k = ask_key(raw)?;
     Ok(match key_label(&k) {
-        l if l.starts_with(LOOSE_ENDS) => l.to_string(),
+        l if l.strip_prefix(CHORE).is_some_and(|s| chore_subject(s).is_ok()) || l.starts_with(LOOSE_ENDS) => l.to_string(),
         _ => k,
     })
 }
@@ -1280,6 +1281,18 @@ mod tests {
         assert_eq!(chore_subject("sign-in:app.example-bank.com").unwrap(), sign_in("app.example-bank.com"));
         for bad in ["gmail", "account", "sign-in:", "sign-in:acme/login", &format!("sign-in:{}", "a".repeat(41))] {
             assert_eq!(chore_subject(bad).unwrap_err().message, "chore must be 'chrome' or 'sign-in:<site>', for example 'sign-in:acme'.", "{bad}");
+        }
+    }
+
+    #[test]
+    fn close_ask_reads_a_chores_key_as_stored_and_any_other_as_your_own() {
+        for (named, stored) in [
+            ("chore:sign-in:acme", "chore:sign-in:acme"),
+            ("chore:chrome", "chore:chrome"),
+            ("chore:paint", "ask:chore:paint"),
+            ("pr:12", "ask:pr:12"),
+        ] {
+            assert_eq!(close_key(named).unwrap(), stored);
         }
     }
 
