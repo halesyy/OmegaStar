@@ -147,17 +147,9 @@ mod tests {
         mac::WAITED_FOR - unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) }
     }
 
-    /// Whether macOS holds this whole process below ordinary work, as it does a job on GitHub's Macs: none of its
-    /// threads can rise then.
-    fn held_down() -> bool {
-        std::thread::spawn(|| priority(mac::this_thread())).join().unwrap() < 31
-    }
-
+    /// Both ways in one test, since the second raises every thread that starts meanwhile, another test's included.
     #[test]
-    fn a_thread_starts_ordinary_and_is_raised_by_itself() {
-        if held_down() {
-            return;
-        }
+    fn a_thread_is_raised_by_itself_or_by_who_started_it() {
         let now = || priority(mac::this_thread());
         let (ordinary, raised) = std::thread::spawn(move || {
             let ordinary = now();
@@ -166,15 +158,12 @@ mod tests {
         })
         .join()
         .unwrap();
-        assert!(ordinary < raised, "{ordinary}, then {raised}");
-        assert_eq!(raised, waited_for());
-    }
-
-    #[test]
-    fn a_thread_someone_else_started_is_raised() {
-        if held_down() {
+        // GitHub's Macs hold a whole job below ordinary work, where macOS lets no thread rise.
+        if ordinary < 31 {
             return;
         }
+        assert_eq!(raised, waited_for());
+
         let (end, wait) = mpsc::channel::<()>();
         let theirs = raise_started(|| std::thread::spawn(move || wait.recv()));
         assert_eq!(priority(theirs.as_pthread_t()), waited_for());
