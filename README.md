@@ -74,6 +74,8 @@ I'd start with one employee and one job.
 
 The OmegaStar phone app puts your whole team in your pocket. Wherever you are, you can talk to any employee and see what they're working on. If someone's waiting on a decision, you can answer right from your Inbox.
 
+When something can't wait, an employee can ring your phone and you can talk it through out loud. You can also ask one to call you. Calls are off until you turn them on in Settings on your computer, which downloads about 190 MB just once. Your computer does the listening and speaking so calls cost nothing extra on your plan, and you can give each employee their own voice, though I've only got English working for now.
+
 I charge a small subscription for the phone app. It supports the project and pays to run the relay that connects your phone to your computer.
 
 To pair an iPhone or Android phone, scan the QR code in **Settings** on your computer. You get one phone per computer and the computer needs to be awake with OmegaStar running.
@@ -142,6 +144,8 @@ There's no OmegaStar account or telemetry. The app checks GitHub for updates.
 
 If you pair a phone, it talks to your computer through my relay. Everything between them is encrypted end to end except the short title of each notification. That's the only part of your messages the relay can read. The relay also gets your phone's push token. Apple or Google can see the title too.
 
+My relay and Apple or Google see the employee's name to make your phone ring, but what you say is encrypted between your phone and computer so my relay can't hear it. Your computer turns what you say into text using speech models it downloads from GitHub and Hugging Face when you turn Calls on. That text goes to the employee's AI, Anthropic or OpenAI, just like anything you type, and stays in the conversation on your computer with no recording kept.
+
 For employees on Claude Code, OmegaStar leaves out your personal skills and plugins by default. Employees on Codex can use yours.
 
 To bring skills in, open **Skills** on an employee's page and choose **Import skills**. Your own skills folder only changes if you click **Make a company skill** or ask OmegaStar to move the originals you imported to the Trash.
@@ -174,7 +178,7 @@ OmegaStar is a native desktop app. I used Rust and Tauri 2 for the backend. The 
 <details>
 <summary><b>Build it yourself</b></summary>
 
-You'll need stable Rust and Node.js 24 or later. On macOS install the Xcode Command Line Tools. On Windows get the MSVC C++ Build Tools with a Windows SDK and use PowerShell or cmd because the build fails in Git Bash.
+You'll need stable Rust, Node.js 24 or later and CMake. On macOS install the Xcode Command Line Tools. On Windows get the MSVC C++ Build Tools with a Windows SDK and use PowerShell or cmd because the build fails in Git Bash.
 
 ```
 git clone https://github.com/itsfutsy/OmegaStar.git
@@ -211,6 +215,8 @@ Dev and dogfood builds use `OmegaStar-dev` and `OmegaStar-dogfood` alongside it,
 If OmegaStar saves you time, you can [buy me a coffee](https://buymeacoffee.com/futsy). Starring the repo and telling a friend helps too.
 
 Copyright (C) 2026 Abram Industries Pty Ltd. Licensed under the [GNU Affero General Public License v3.0](LICENSE). Commercial licences without the AGPL's terms are available from Abram Industries ([abramindustries.com](https://abramindustries.com)).
+
+Calls use speech models and libraries by others. [Third-party notices](THIRD-PARTY-NOTICES.md) credits each one.
 
 <p align="center">
   <sub>Proudly sponsored by <a href="https://vibetyper.com/?utm_source=omegastar&utm_medium=readme&utm_campaign=sponsor"><img src="https://vibetyper.com/images/vibe-typer-logo.png" alt="" width="16" height="16" align="absmiddle"> <strong>Vibe Typer</strong></a></sub>
