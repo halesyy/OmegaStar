@@ -45,6 +45,13 @@ jobs:
         with:
           toolchain: stable
 
+      # The library that hears you on a call. The build stops when the file it links is not the one pinned in the script.
+      - name: Fetch sherpa-onnx
+        shell: bash
+        run: |
+          scripts/fetch-sherpa.sh "$RUNNER_TEMP/sherpa"
+          echo "SHERPA_ONNX_ARCHIVE_DIR=$RUNNER_TEMP/sherpa" >> "$GITHUB_ENV"
+
       - run: npm ci
 
       - name: Write App Store Connect API key

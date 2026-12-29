@@ -130,6 +130,7 @@ const SETTINGS: AppSettings = {
   notifications: { mode: "batched", quiet: { startMinute: 22 * 60, endMinute: 7 * 60 } },
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   quickAsk: false,
+  calls: { on: false, quiet: { startMinute: 21 * 60, endMinute: 7 * 60 } },
 };
 
 const CATALOG: SkillInfo[] = [
@@ -337,13 +338,13 @@ export function fullOffice(): World {
     employee("rafi", "Rafi Mendel", "QA Engineer", {
       description: "Tests every release and keeps the test suite honest.",
       objective: "Catch booking bugs before a studio does.",
-      managerId: "otto", skills: { builtins: true, keys: ["user:release-notes"] }, hue: 160, harness: "codex", model: "gpt-5.5",
+      managerId: "otto", skills: { builtins: true, keys: ["user:release-notes"] }, hue: 160, voice: "hugh", harness: "codex", model: "gpt-5.5",
       allowRules: ["Bash(npm test:*)", "Bash(npx playwright test:*)"], workspaces: ["~/Fernbrook/web"], hiredAt: onDay(-30, 9),
     }),
     employee("mae", "Mae Okonkwo", "Support Lead", {
       description: "Answers studios, spots patterns in tickets and keeps the help centre current.",
       objective: "Every studio gets a clear answer within a day, and nobody has to ask the same question twice.",
-      managerId: "juniper", skills: { builtins: true, keys: ["user:brand-voice", "synced:spreadsheets"] }, hue: 335, browser: true,
+      managerId: "juniper", skills: { builtins: true, keys: ["user:brand-voice", "synced:spreadsheets"] }, hue: 335, voice: "maeve", browser: true,
       allowRules: ["Edit(~/Fernbrook/help-centre/**)"], workspaces: ["~/Fernbrook/help-centre"], hiredAt: onDay(-45, 9),
       starters: [{ label: "Answer a studio", text: "Draft a reply to this studio: " }, { label: "Rewrite a help article", text: "Rewrite the help article about " }, { label: "Find what studios ask most", text: "What did studios ask about most this month?" }],
     }),

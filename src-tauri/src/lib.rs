@@ -1,4 +1,5 @@
 mod backup;
+mod calls;
 mod cards;
 mod catalog;
 mod claude;
@@ -77,6 +78,17 @@ fn local_minute() -> u16 {
     use chrono::Timelike;
     let now = chrono::Local::now();
     (now.hour() * 60 + now.minute()) as u16
+}
+
+/// Tells the interface each change of the voice's files (`calls:updated`).
+fn spawn_calls_state(app: AppHandle, calls: &calls::Calls) {
+    let mut state = calls.subscribe();
+    tauri::async_runtime::spawn(async move {
+        while state.changed().await.is_ok() {
+            let now = state.borrow_and_update().clone();
+            let _ = app.emit("calls:updated", now);
+        }
+    });
 }
 
 /// Tells the interface each change of the phone link (`remote:updated`).
@@ -383,6 +395,10 @@ pub fn run() {
         std::process::exit(codex::bridge_main(args.get(i + 1).map(String::as_str).unwrap_or("")));
     }
     log::catch_crashes();
+    // A call starts it as the voice you hear: no app and no window here either.
+    if args.iter().any(|a| a == calls::voice::PROCESS_FLAG) {
+        return calls::voice::process_main();
+    }
     proxy::install_tls_provider();
     #[cfg(target_os = "macos")]
     reopen_renamed();
@@ -468,6 +484,14 @@ pub fn run() {
             office.spawn_transcript_compaction();
             spawn_remote_status(app.handle().clone(), &remote);
             remote.start(office.clone());
+            let calls = calls::Calls::new(remote.clone(), calls::models(office.data_dir()), office.data_dir().to_path_buf(), app.package_info().version.to_string());
+            office.set_calls(calls.clone());
+            spawn_calls_state(app.handle().clone(), &calls);
+            // The voice's files stopped coming when the app last closed.
+            if office.settings().is_ok_and(|s| s.calls.on) {
+                calls.fetch();
+            }
+            app.manage(calls);
             // Other builds leave the release's login item alone.
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if model::BuildChannel::current() == model::BuildChannel::Release {
@@ -602,6 +626,8 @@ pub fn run() {
             commands::remote_pair_cancel,
             commands::remote_unpair,
             commands::remote_set_push,
+            commands::calls_status,
+            commands::calls_fetch,
         ])
         .build(tauri::generate_context!())
         .expect("error while building OmegaStar")

@@ -10,8 +10,8 @@ const UNDO_MS = 6000;
 
 /** What a person sets about an employee, as the office saves it. */
 function details(e: EmployeeView): EmployeeDraft {
-  const { name, title, description, objective, managerId, skills, clearance, allowRules, harness, model, effort, browser, autoTidy, workspaces, hue, image, project } = e;
-  return { name, title, description, objective, managerId, skills, clearance, allowRules, harness, model, effort, browser, autoTidy, workspaces, hue, image, project };
+  const { name, title, description, objective, managerId, skills, clearance, allowRules, harness, model, effort, browser, autoTidy, workspaces, hue, image, voice, project } = e;
+  return { name, title, description, objective, managerId, skills, clearance, allowRules, harness, model, effort, browser, autoTidy, workspaces, hue, image, voice, project };
 }
 
 /** The same fields as `patch`, holding what `was` had in them. */

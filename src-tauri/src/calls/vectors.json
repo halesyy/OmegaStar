@@ -1,0 +1,43 @@
+{
+  "pairingKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "callRoom": "V0AQncTlx99IFNuCA0mfSGsPUA7HOhAvIU7JzcuaGac",
+  "callKey": "WfZsOdF41lk_nJD5SpyBS6s-WCBqEZZyMqS4lpTvDgs",
+  "phonePrivate": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+  "laptopPrivate": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "phoneHello": "{\"v\":1,\"nonce\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8\",\"pub\":\"ST6C_HRGSlkmiBdiPSBTxeuOLMSpiLT-4XnsawENUx0\",\"api\":{\"min\":1,\"max\":1},\"app\":{\"platform\":\"ios\",\"version\":\"1.0.0\"}}",
+  "laptopHello": "{\"v\":1,\"nonce\":\"YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8\",\"pub\":\"YFpyXSpK3-6xop4X7dYhwbdZPujNvESsbEq24vgF0jw\",\"api\":1,\"desktop\":{\"version\":\"0.7.0\"}}",
+  "shared": "c6dea8dd115ef27b7e0953539b2b19e59b7abf3ffd57985ec76de86ec31d1b42",
+  "salt": "ebff3030e632c58e756042e5b957418e7afd11b1aff6a8a4dc7bd1445613e7d7",
+  "kPhone": "65ae9a2ee297b637f12b664e594c98d94a301f24a2d4e15dd6ae16b06dd0d725",
+  "kLaptop": "0ebe213cadd2ac064f67f48290fc27b2881b6821bb546e220f60254aa850491a",
+  "frames": [
+    {
+      "from": "phone",
+      "counter": 0,
+      "holds": "{\"t\":\"answer\",\"call\":\"00000000-0000-4000-8000-000000000001\",\"locked\":true}",
+      "plaintext": "7b2274223a22616e73776572222c2263616c6c223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c226c6f636b6564223a747275657d",
+      "frame": "02984c14bd1b2c77230c5a6e88f5a1b5727be9facddfc0feeeab29ad87f07e8120cfce894858a9d564a79def6a65e3dea56d2368761ef9f862c817ca4b786d678e0bab144f193a0eb4dd200a088eb44b98488c8b411a513faa419b"
+    },
+    {
+      "from": "phone",
+      "counter": 1,
+      "holds": "sound",
+      "plaintext": "0100000000000411111111000512121212120006131313131313",
+      "frame": "02ed7b78e71842f10ac991aa494a7d5fd474237b885586a742fa55ac3b63d878d4c221c3993c8e10e2b1d9"
+    },
+    {
+      "from": "laptop",
+      "counter": 0,
+      "holds": "{\"t\":\"ring\",\"call\":\"00000000-0000-4000-8000-000000000001\",\"who\":{\"id\":\"ada\",\"name\":\"Ada\",\"title\":\"Head of Growth\"},\"about\":\"Approve the launch\",\"run\":\"run-1\"}",
+      "plaintext": "7b2274223a2272696e67222c2263616c6c223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c2277686f223a7b226964223a22616461222c226e616d65223a22416461222c227469746c65223a2248656164206f662047726f777468227d2c2261626f7574223a22417070726f766520746865206c61756e6368222c2272756e223a2272756e2d31227d",
+      "frame": "024368ff1d5a6faeecfc508c04f6dfa697a058c3261889461284bf66ef4596e7faa178abc77675f6d156607d22c5ddff939395c81c63ec60977449ff4f7196078aedc1fd91f722f5708aeffc9c5c86f387bea6fb0e0a26f3b1510af0e32f1eef86c006a8f901d2b59c696bb6d63b8e9b6183476ec764c6aca0ff15a807f1ca5c4acb011feb856a5637eacf125c8f2ec0d0c1a3eaf0bf153244be3e310f0ea56ecba305e558fa5bd904ccc9f7a72ff2"
+    },
+    {
+      "from": "laptop",
+      "counter": 1,
+      "holds": "sound",
+      "plaintext": "0100000000000421212121000522222222220006232323232323",
+      "frame": "0296d5d8d065b992fbac2a941b1ee76b82a92253a35a3e1e696b6912d587e66deb6dc97e1d2e856472c3e8"
+    }
+  ]
+}

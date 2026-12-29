@@ -1,16 +1,33 @@
 import { useEffect, useState } from "react";
 import { call, errorMessage } from "../../api/client";
-import type { RemoteStatus } from "../../api/types";
-import type { Query } from "../../lib/hooks";
-import { relTime, whenInline } from "../../lib/format";
+import type { CallSettings, CallVoice, EmployeeView, QuietHours, RemoteStatus } from "../../api/types";
+import { useQuery, type Query } from "../../lib/hooks";
+import { firstName, relTime, whenInline } from "../../lib/format";
+import { openChat } from "../../lib/router";
+import { threadFocus } from "../../lib/threads";
 import { Icon } from "../../components/Icon";
+import { openWeb } from "../../components/conversation/CardLink";
 import { Switch } from "../../components/ui";
-import { FailLine, Row, States, Swap, dots, sentence, useRowSave, whenAt, type Saves } from "./rows";
+import { QuietHoursRow } from "./Notifications";
+import { FailLine, Row, States, Swap, dots, sentence, useRowSave, whenAt, type Change, type Saves } from "./rows";
 import pairBlur from "./pair-blur.svg";
 
 /** The pairing card's saves and failures (starting pairing, copying its link, cancelling). */
 const PHONE = "Your phone";
 const PUSH = "Notifications on your phone";
+const CALLS = "Calls";
+const TRY_CALL = "Try a call";
+/** What the button there says to the employee, as if you had typed it. */
+const CALL_ME = "Call me on my phone now. I want to try talking with you.";
+
+/** The button that opens the phone app's page, for whoever has none paired. */
+export const PHONE_APP = { button: "Get the phone app", url: new URL("https://abramindustries.com/#omega-star") };
+
+/** Who made what calls run on, and under which licences. */
+const CREDITS = new URL("https://github.com/itsfutsy/OmegaStar/blob/master/THIRD-PARTY-NOTICES.md");
+
+/** Quiet hours for calls when you first turn them on: 9 pm to 7 am. */
+const CALL_QUIET_HOURS: QuietHours = { startMinute: 21 * 60, endMinute: 7 * 60 };
 
 /** What the phone did, in words, by what the status calls it. */
 const DID: Record<string, string> = {
@@ -30,6 +47,8 @@ const DID: Record<string, string> = {
   backup_now: "Started a backup",
   archive_alert: "Archived an alert",
   push_register: "Changed where its notifications go",
+  ring_register: "Changed where its calls ring",
+  ring_forget: "Turned its calls off",
 };
 
 /** Where a paired phone's link stands, in words for the middle of a sentence. */
@@ -50,7 +69,8 @@ function linkWords(st: RemoteStatus): string {
 export const isPaired = (st: RemoteStatus | undefined): boolean => !!st?.deviceName;
 
 /** The Phone group's line: the phone, where its link stands, and when it last did something. */
-export function phoneSummary(st: RemoteStatus): string {
+export function phoneSummary(st: RemoteStatus | undefined): string {
+  if (!st?.deviceName) return "No phone paired";
   const last = st.activity[0];
   return dots(st.deviceName, linkWords(st), last ? `last used ${whenAt(last.at)}` : null);
 }
@@ -219,6 +239,95 @@ export function PhoneRows({ status, saves }: {
             </>
           }
         />
+      ) : null}
+    </>
+  );
+}
+
+/** Bytes as whole megabytes. */
+const mb = (bytes: number) => Math.round(bytes / 1e6);
+
+/** What the Calls row says: what calls are and what turning them on takes, or once on, what they still wait for. */
+function callsWords(paired: boolean, on: boolean, voice: CallVoice | undefined, canRing: boolean): string {
+  const what = "When something can't wait, an employee rings your phone and you talk it through.";
+  if (!on) return paired && voice?.state === "missing" ? `${what} Turning it on downloads a voice, ${mb(voice.total)} MB, once.` : what;
+  switch (voice?.state) {
+    case "missing": return "Getting the voice ready…";
+    case "fetching": return `Getting the voice ready, ${mb(voice.done)} of ${mb(voice.total)} MB.`;
+    case "failed": return sentence(voice.message);
+    default: return canRing ? what : "Open the OmegaStar app on your phone once and allow the microphone, so it can ring.";
+  }
+}
+
+/** Calls from employees: the switch, or the way to the phone app until a phone is paired. Once on, their quiet hours and
+ *  a call to try them with. */
+export function CallRows({ calls, paired, canRing, caller, change, saves }: {
+  /** The call settings as they show. */
+  calls: CallSettings;
+  paired: boolean;
+  /** Whether that phone has said where to ring it. */
+  canRing: boolean;
+  /** Who rings when you try a call: nobody while no employee can. */
+  caller: EmployeeView | undefined;
+  /** Saves a change to the settings, row by row. */
+  change: Change;
+  /** The page's saves, for a voice fetched again and a call that did not start. */
+  saves: Saves;
+}) {
+  const status = useQuery(() => call("calls_status"), [], ["calls:updated"]);
+  const [asking, setAsking] = useState(false);
+  const voice = status.data;
+  const on = paired && calls.on;
+  const failed = on && voice?.state === "failed";
+  const ready = on && voice?.state === "ready" && canRing;
+  const setCalls = (row: string, next: Partial<CallSettings>) => change(row, (x) => ({ ...x, calls: { ...x.calls, ...next } }));
+
+  const fetchAgain = async () => {
+    saves.clear(CALLS);
+    try { await call("calls_fetch"); status.reload(); }
+    catch (e) { saves.failed(CALLS, sentence(errorMessage(e)), () => void fetchAgain()); }
+  };
+  const askForCall = async (employeeId: string) => {
+    saves.clear(TRY_CALL);
+    setAsking(true);
+    try {
+      const run = await call("start_task", { employeeId, text: CALL_ME, attachments: [] });
+      openChat(employeeId, threadFocus(run.id), true);
+    } catch (e) {
+      saves.failed(TRY_CALL, sentence(errorMessage(e)));
+      setAsking(false);
+    }
+  };
+
+  return (
+    <>
+      <Row
+        title={CALLS}
+        desc={
+          <>
+            <Swap on={`${paired}${on}${voice?.state}${canRing}`}><span className={failed ? "set-err" : undefined}>{callsWords(paired, on, voice, canRing)}</span></Swap>
+            {on ? null : <span className="set-note">English only, at no extra cost. Your voice stays between your phone and this computer, and the employee gets your words as text. The caller's name passes through the relay.</span>}
+            {ready ? <> <button type="button" className="linkish" onClick={() => openWeb(CREDITS)}>Voice credits</button></> : null}
+          </>
+        }
+      >
+        {failed ? <button className="btn" onClick={() => void fetchAgain()}>Try again</button> : null}
+        {paired
+          ? <Switch checked={on} onChange={(v) => setCalls(CALLS, { on: v })} label={CALLS} />
+          : <button className="btn" onClick={() => openWeb(PHONE_APP.url)}><Icon name="mobile" size={13} />{PHONE_APP.button}</button>}
+      </Row>
+      {on ? (
+        <>
+          <QuietHoursRow
+            title="Quiet hours for calls" quiet={calls.quiet} first={CALL_QUIET_HOURS} onChange={(quiet) => setCalls("Quiet hours for calls", { quiet })}
+            desc={(hours) => (hours ? `No calls from ${hours}, unless you ask for one.` : "An employee can ring at any hour.")}
+          />
+          {ready && caller ? (
+            <Row title={TRY_CALL} desc={`${firstName(caller.name)} rings your phone in a few seconds. Talk about anything, and say bye to end it.`} mark={false}>
+              <button className="btn" onClick={() => void askForCall(caller.id)} disabled={asking}>Call me now</button>
+            </Row>
+          ) : null}
+        </>
       ) : null}
     </>
   );

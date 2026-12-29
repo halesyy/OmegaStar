@@ -14,7 +14,7 @@ pub const FILE: &str = "remote.json";
 /// Its copy while a save is under way.
 pub const TEMP: &str = "remote.json.partial";
 
-/// Where the paired phone's pushes go: its address at Apple or Google.
+/// Where the paired phone's pushes or rings go: its address at Apple or Google.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PushTarget {
     pub platform: String,
@@ -41,6 +41,9 @@ pub struct Pairing {
     pub paired_at: Ts,
     #[serde(default)]
     pub push: Option<PushTarget>,
+    /// Where its calls ring, once it has said so. An Android phone's is the same as `push`, an iPhone's is not.
+    #[serde(default)]
+    pub ring: Option<PushTarget>,
     /// The Settings switch for phone pushes.
     #[serde(default = "on")]
     pub push_on: bool,
@@ -110,6 +113,7 @@ mod tests {
             paired_at: chrono::Utc::now(),
             push: Some(PushTarget { platform: "ios".into(), token: "t1".into(), sandbox: true }),
             push_on: false,
+            ring: Some(PushTarget { platform: "ios".into(), token: "r1".into(), sandbox: true }),
             last_seen_at: None,
             activity: vec![Activity { at: chrono::Utc::now(), what: "connected".into() }],
         }
@@ -164,5 +168,15 @@ mod tests {
         v.as_object_mut().unwrap().remove("pushOn");
         fs::write(dir.join(FILE), v.to_string()).unwrap();
         assert!(load(&dir).unwrap().push_on);
+    }
+
+    #[test]
+    fn a_pairing_from_before_phones_said_where_they_ring_still_loads() {
+        let dir = temp_dir("remote-store-ringless");
+        let mut v = serde_json::to_value(pairing()).unwrap();
+        v.as_object_mut().unwrap().remove("ring").unwrap();
+        fs::write(dir.join(FILE), v.to_string()).unwrap();
+        let p = load(&dir).unwrap();
+        assert_eq!((p.ring, p.push), (None, pairing().push));
     }
 }

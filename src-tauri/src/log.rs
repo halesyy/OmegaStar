@@ -23,7 +23,11 @@ fn stamped(message: std::fmt::Arguments) -> String {
 }
 
 pub fn write(message: std::fmt::Arguments) {
-    let line = stamped(message);
+    pass_on(&stamped(message));
+}
+
+/// Writes a line that another process of the app stamped already.
+pub fn pass_on(line: &str) {
     eprintln!("{line}");
     if let Some(f) = FILE.get() {
         let mut f = f.lock().unwrap_or_else(|e| e.into_inner());

@@ -4,7 +4,7 @@ import type { SidebarAsk } from "../api/types";
 import { useOrg, useQuery } from "../lib/hooks";
 import { toast } from "../lib/toasts";
 import { useUpdateCheck } from "../lib/update";
-import { isPaired } from "../screens/settings/Phone";
+import { PHONE_APP, isPaired } from "../screens/settings/Phone";
 import { openWeb } from "./conversation/CardLink";
 import { Icon, type IconName } from "./Icon";
 import "./AskCard.css";
@@ -14,10 +14,10 @@ const ASKS: Record<SidebarAsk, { title: string; line: string; button: string; ic
   phone: {
     title: "Now on your phone",
     line: "Answer your employees from anywhere, on iPhone and Android.",
-    button: "Get the phone app",
+    button: PHONE_APP.button,
     icon: "mobile",
     rail: "Get the OmegaStar phone app",
-    url: new URL("https://abramindustries.com/#omega-star"),
+    url: PHONE_APP.url,
   },
   star: {
     title: "Hey, I'm Futsy",

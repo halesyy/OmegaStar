@@ -25,6 +25,7 @@ export type Employee = {
   autoTidy: boolean;                        // tidies their own skills and notes when OmegaStar finds something to tidy; on unless you turn it off
   workspaces: string[]; hue: number;        // 0-359, avatar colour
   image?: string | null;                    // display image as a data: URL, shown in place of their initials
+  voice?: string | null;                    // the voice they have on calls, one of src/lib/voices.json; null: its default
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
   chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
   hiredAt: string;
@@ -480,6 +481,7 @@ export type AppSettings = {
    *  yet, so the office keeps to UTC. */
   timeZone: string | null;
   quickAsk: boolean;               // a shortcut opens a small box over any app, to message someone
+  calls: CallSettings;
 };
 
 /** all: each as it comes. batched: an employee's decisions in the 90 seconds after their first show as one. off: none. */
@@ -488,6 +490,15 @@ export type NotifyMode = "all" | "batched" | "off";
 export type QuietHours = { startMinute: number; endMinute: number };
 /** quiet: no notification shows then, and one summary of what came in shows when they end; null: never quiet. */
 export type NotificationSettings = { mode: NotifyMode; quiet: QuietHours | null };
+
+/** Employees may ring your phone, which needs one paired. quiet: no call rings then unless you ask for it; null: at any hour. */
+export type CallSettings = { on: boolean; quiet: QuietHours | null };
+/** Where the files that hear you and speak on a call stand on this computer, in bytes. */
+export type CallVoice =
+  | { state: "missing"; total: number }
+  | { state: "fetching"; done: number; total: number }
+  | { state: "ready" }
+  | { state: "failed"; message: string };
 
 /** A CLI proxy (CLIProxyAPI) that runs go through; an empty url means none. */
 export type ProxySettings = { url: string; apiKey: string; managementKey: string };
@@ -527,12 +538,14 @@ export type RemoteStatus = {
   pairedAt: string | null;
   lastSeenAt: string | null;   // the last time the phone connected
   pushOn: boolean;             // phone notifications
+  canRing: boolean;            // the phone has said where its calls ring
   error: string | null;        // why the relay can't be reached; cleared once it can
   code: PairCode | null;       // the code showing while pairing
   activity: RemoteActivity[];  // what the paired phone did lately, newest first
 };
 /** Something the paired phone did: `connected` when it started a session, else the change it made, by its remote
- *  command (`answer_card`, `reply_to_run`, …, and `push_register` for a new push token). */
+ *  command (`answer_card`, `reply_to_run`, …, `push_register` or `ring_register` for a new place its
+ *  notifications or calls go, and `ring_forget` once it takes no more calls). */
 export type RemoteActivity = { at: string; what: string };
 /** A code for a phone to scan: the QR as a data URL, the link it holds, and when it stops working. */
 export type PairCode = { qr: string; link: string; expiresAt: string };
@@ -693,6 +706,9 @@ export type Commands = {
   /** Forgets the paired phone, telling it first if it is connected. */
   remote_unpair: { args: Record<string, never>; ret: null };
   remote_set_push: { args: { on: boolean }; ret: RemoteStatus };
+  calls_status: { args: Record<string, never>; ret: CallVoice };
+  /** Fetches the voice for calls again after it failed. Turning calls on starts the first fetch. */
+  calls_fetch: { args: Record<string, never>; ret: null };
   usage_limits: { args: Record<string, never>; ret: UsageLimits };
   refresh_usage: { args: Record<string, never>; ret: UsageLimits };
   use_signed_in_account: { args: Record<string, never>; ret: Company };
@@ -716,6 +732,7 @@ export type Events = {
   /** What `alerts` returns may have changed. */
   "alerts:updated": null;
   "remote:updated": RemoteStatus;
+  "calls:updated": CallVoice;
   /** An employee's `open` of a notes file: show it beside the conversation whose first run is `rootId`. */
   "reader:open": { rootId: string; path: string };
 };

@@ -129,6 +129,9 @@ pub struct EmployeeDraft {
     /// Their display image (see `check_image`).
     #[serde(default)]
     pub image: Option<String>,
+    /// The id of the voice they have on a call (see `employee_voice`).
+    #[serde(default)]
+    pub voice: Option<String>,
     /// The project their cards are grouped under in the Inbox (see `Employee::project`).
     #[serde(default)]
     pub project: Option<String>,
@@ -175,6 +178,9 @@ pub struct Employee {
     /// Their display image, shown in place of their initials (see `check_image`). None: their initials on their colour.
     #[serde(default)]
     pub image: Option<String>,
+    /// The id of the voice they have on a call, e.g. "maeve". None: the default (see `employee_voice`).
+    #[serde(default)]
+    pub voice: Option<String>,
     /// The project their cards are grouped under in the Inbox, e.g. "Redwood". None: their manager's project.
     #[serde(default)]
     pub project: Option<String>,
@@ -260,7 +266,8 @@ fn check_face(name: &str, hue: u16, image: Option<&str>) -> Result<()> {
 impl EmployeeDraft {
     /// Boundary validation shared by hire and update.
     pub fn validate(&self) -> Result<()> {
-        check_face(&self.name, self.hue, self.image.as_deref())
+        check_face(&self.name, self.hue, self.image.as_deref())?;
+        check_voice(self.voice.as_deref())
     }
 
     /// The employee this draft describes, with what no draft holds taken as given: their id, slug, chat session, hire
@@ -285,6 +292,7 @@ impl EmployeeDraft {
             workspaces: self.workspaces,
             hue: self.hue,
             image: self.image,
+            voice: self.voice,
             project: self.project.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
             chat_session,
             hired_at,
@@ -317,6 +325,7 @@ impl Employee {
             workspaces: self.workspaces.clone(),
             hue: self.hue,
             image: self.image.clone(),
+            voice: self.voice.clone(),
             project: self.project.clone(),
         }
     }
@@ -661,6 +670,7 @@ mod tests {
             workspaces: vec![],
             hue: 0,
             image: None,
+            voice: None,
             project: None,
         }
     }
@@ -730,6 +740,20 @@ mod tests {
         let mut saved = serde_json::to_value(fixtures::employee()).unwrap();
         saved.as_object_mut().unwrap().remove("project");
         assert_eq!(serde_json::from_value::<Employee>(saved).unwrap().project, None, "an employee saved before projects existed");
+    }
+
+    #[test]
+    fn a_voice_is_one_there_is_and_an_employee_may_have_none() {
+        let with = |voice: Option<&str>| EmployeeDraft { voice: voice.map(String::from), ..ada_draft() };
+        assert!(with(None).validate().is_ok() && with(Some("maeve")).validate().is_ok());
+        assert!(with(Some("nobody")).validate().is_err());
+        let hired = with(Some("maeve")).into_employee("e1".into(), "ada".into(), "chat-ada".into(), Utc::now(), vec![], vec![]);
+        assert_eq!(hired.draft().voice.as_deref(), Some("maeve"));
+        let mut saved = serde_json::to_value(fixtures::employee()).unwrap();
+        saved.as_object_mut().unwrap().remove("voice");
+        let saved = serde_json::from_value::<Employee>(saved).unwrap();
+        assert_eq!(saved.voice, None, "an employee saved before voices existed");
+        assert!(saved.draft().validate().is_ok());
     }
 
     #[test]

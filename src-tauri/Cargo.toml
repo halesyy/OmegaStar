@@ -31,6 +31,8 @@ uuid = { version = "1.26.1", features = ["v4"] }
 tauri-plugin-notification = "2"
 trash = "5"
 flate2 = "1.1.10"
+bzip2 = "0.6"
+tar = "0.4"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 tauri-plugin-dialog = "2"
 base64 = "0.22"
@@ -46,7 +48,15 @@ iana-time-zone = "0.1.65"
 diffy = "0.5.2"
 tempfile = "3"
 tauri-plugin-global-shortcut = "2"
+opus = "0.4.0"
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
+regex = "1"
+sherpa-onnx = "2.0.4"
+ptts = { version = "0.10.2", features = ["hf"] }
+# The arithmetic under ptts, only to say how many threads it may use.
+xn = "0.2.16"
+# It shares the ONNX Runtime that sherpa-onnx links in, so it brings none of its own.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "alternative-backend"] }
 
 [dev-dependencies]
 tokio = { version = "1.53.3", features = ["test-util"] }
@@ -66,5 +76,5 @@ libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSException", "NSString"] }
+objc2-foundation = { version = "0.3", features = ["NSException", "NSProcessInfo", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "bitflags", "NSPanel", "NSResponder", "NSWindow"] }

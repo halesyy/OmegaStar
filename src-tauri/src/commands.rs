@@ -1,6 +1,7 @@
 //! One-line Tauri adapters over the Office. Argument names are the contract's (camelCase in JS).
 
 use crate::backup;
+use crate::calls::{self, Calls};
 use crate::cards;
 use crate::model::*;
 use crate::office::{self, EmployeeWork, Office};
@@ -593,6 +594,19 @@ pub async fn remote_unpair(remote: State<'_, Remote>) -> Result<()> {
 #[tauri::command]
 pub async fn remote_set_push(remote: State<'_, Remote>, on: bool) -> Result<remote::Status> {
     remote.set_push(on).await
+}
+
+/// Where the voice's files for calls stand.
+#[tauri::command]
+pub async fn calls_status(calls: State<'_, Calls>) -> Result<calls::voice::ModelState> {
+    Ok(calls.state())
+}
+
+/// Fetches the voice's files again after it failed.
+#[tauri::command]
+pub async fn calls_fetch(calls: State<'_, Calls>) -> Result<()> {
+    calls.fetch();
+    Ok(())
 }
 
 #[tauri::command]

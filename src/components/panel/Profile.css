@@ -181,6 +181,14 @@ button.pf-row:focus-visible { outline: none; box-shadow: var(--focus); }
 .pick-note + .pick-typed { margin-top: 0; padding-top: 2px; border-top: 0; }
 .pick-typed .input { flex: 1; min-width: 0; }
 
+/* The voices: women beside men, each a button to hear it and its name. */
+.voices { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.voice { display: flex; gap: 1px; }
+.voice-play { flex: none; justify-content: center; width: 30px; padding: 0; }
+.voice-play[data-on] svg { color: var(--live); }
+.voice-name { flex: 1; justify-content: space-between; min-width: 0; padding-left: 6px; }
+.voice-name svg { color: var(--ink); }
+
 /* A short window or a narrow page: a smaller banner, so the tab still has room. */
 .pf-short .pf-banner { min-height: 168px; }
 .pf-short .pf-who { padding-block: 16px; }

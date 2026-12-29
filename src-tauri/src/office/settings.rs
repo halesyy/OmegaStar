@@ -151,7 +151,7 @@ impl Office {
         s.backup.dir = s.backup.dir.trim().to_string();
         s.transcript_days = s.transcript_days.map(|d| d.max(1));
         s.watch.validate()?;
-        if s.notifications.quiet.is_some_and(|q| q.start_minute >= 1440 || q.end_minute >= 1440 || q.start_minute == q.end_minute) {
+        if [s.notifications.quiet, s.calls.quiet].into_iter().flatten().any(|q| q.start_minute >= 1440 || q.end_minute >= 1440 || q.start_minute == q.end_minute) {
             return Err(AppError::invalid("quiet hours must start and end at different times of the day"));
         }
         let p = &mut s.proxy;
@@ -197,6 +197,13 @@ impl Office {
         if s.backup != old {
             self.sink().backup_updated(&self.backup_status()?);
             self.sink().alerts_updated();
+        }
+        if let Some(calls) = self.calls().filter(|_| s.calls.on != prev.calls.on) {
+            if s.calls.on {
+                calls.fetch();
+            } else {
+                calls.stop();
+            }
         }
         if s.proxy != prev.proxy {
             self.proxy_changed(s.proxy.url != prev.proxy.url);

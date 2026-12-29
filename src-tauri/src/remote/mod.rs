@@ -2,11 +2,11 @@
 
 pub mod api;
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 pub mod push;
 pub mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod wire;
 
 use crate::claude::one_line;
@@ -17,6 +17,7 @@ use crate::office::Office;
 use api::{Kind, Ops, Request, Room, Session};
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
+use push::Rang;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::future::Future;
@@ -36,8 +37,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 pub const RELAY: &str = "relay.abramindustries.com";
 /// How long a pairing code works.
 const PAIR_FOR: Duration = Duration::from_secs(5 * 60);
-const PING_EVERY: Duration = Duration::from_secs(30);
-const PONG_WITHIN: Duration = Duration::from_secs(10);
+pub(crate) const PING_EVERY: Duration = Duration::from_secs(30);
+pub(crate) const PONG_WITHIN: Duration = Duration::from_secs(10);
 const CONNECT_WITHIN: Duration = Duration::from_secs(20);
 /// How long a phone's read may take on the disk before it is answered with an error.
 const READ_WITHIN: Duration = Duration::from_secs(10);
@@ -55,7 +56,7 @@ const UNREACHABLE: &str = "OmegaStar cannot reach the phone relay.";
 const NO_LINK: &str = "This copy of OmegaStar cannot link a phone.";
 const REPLACED: &str = "Another computer is using this phone link.";
 /// The relay's close code for a socket another one replaced.
-const REPLACED_CODE: u16 = 4001;
+pub(crate) const REPLACED_CODE: u16 = 4001;
 
 /// The relay to use: `OMEGASTAR_RELAY` when set, else `RELAY`.
 pub fn relay() -> String {
@@ -104,6 +105,8 @@ pub struct Status {
     pub paired_at: Option<Ts>,
     pub last_seen_at: Option<Ts>,
     pub push_on: bool,
+    /// The phone has said where its calls ring.
+    pub can_ring: bool,
     pub error: Option<String>,
     /// The code showing while pairing, so Settings shows it again when you come back to it.
     pub code: Option<PairCode>,
@@ -113,7 +116,7 @@ pub struct Status {
 
 impl Default for Status {
     fn default() -> Status {
-        Status { state: State::Off, device_name: None, paired_at: None, last_seen_at: None, push_on: true, error: None, code: None, activity: vec![] }
+        Status { state: State::Off, device_name: None, paired_at: None, last_seen_at: None, push_on: true, can_ring: false, error: None, code: None, activity: vec![] }
     }
 }
 
@@ -163,7 +166,7 @@ enum Cmd {
     SetPush(bool, oneshot::Sender<Result<Status>>),
     Changed(What),
     Push(String),
-    /// The relay said this push token no longer works.
+    /// The relay said this token no longer works, for pushes or for rings.
     TokenGone(String),
 }
 
@@ -263,6 +266,15 @@ impl Remote {
             let _ = self.0.tx.send(Cmd::Push(title.into()));
         }
     }
+
+    /// Rings the phone at `to`. One that no longer rings there is asked to say where again.
+    pub async fn ring(&self, relay: &str, to: &PushTarget, call: &str, name: &str) -> Rang {
+        let rang = push::ring(&crate::proxy::client(), &push_url(relay), to, call, name).await;
+        if rang == Rang::Gone {
+            let _ = self.0.tx.send(Cmd::TokenGone(to.token.clone()));
+        }
+        rang
+    }
 }
 
 /// The one-use room of a pairing code.
@@ -279,15 +291,15 @@ struct PairRoom {
 
 /// The room the task belongs in, and its key.
 #[derive(Clone, PartialEq)]
-struct Target {
-    relay: String,
-    room: String,
-    key: [u8; 32],
-    kind: Room,
+pub(crate) struct Target {
+    pub relay: String,
+    pub room: String,
+    pub key: [u8; 32],
+    pub kind: Room,
 }
 
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
-type Sink = futures_util::stream::SplitSink<Ws, Message>;
+pub(crate) type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type Sink = futures_util::stream::SplitSink<Ws, Message>;
 
 /// The link's task: owns the saved pairing, the pairing room, the connection and the session.
 struct Actor {
@@ -311,7 +323,7 @@ struct Actor {
 }
 
 /// Waits until `at`, or forever when there is no `at`.
-async fn until(at: Option<Instant>) {
+pub(crate) async fn until(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at.into()).await,
         None => std::future::pending().await,
@@ -325,7 +337,7 @@ fn send_within(len: usize) -> Duration {
 }
 
 /// Sends `msg` to the relay. False when the connection is gone or the send stalls.
-async fn send<S: futures_util::Sink<Message> + Unpin>(tx: &mut S, msg: Message) -> bool {
+pub(crate) async fn send<S: futures_util::Sink<Message> + Unpin>(tx: &mut S, msg: Message) -> bool {
     match tokio::time::timeout(send_within(msg.len()), tx.send(msg)).await {
         Ok(sent) => sent.is_ok(),
         Err(_) => {
@@ -336,7 +348,7 @@ async fn send<S: futures_util::Sink<Message> + Unpin>(tx: &mut S, msg: Message) 
 }
 
 /// Joins `target`'s room at the relay as the computer.
-async fn connect(target: &Target) -> std::result::Result<Ws, String> {
+pub(crate) async fn connect(target: &Target) -> std::result::Result<Ws, String> {
     let mut req = room_url(&target.relay).into_client_request().map_err(|e| e.to_string())?;
     let bearer = format!("Bearer {}", target.room).parse().map_err(|_| "the room id is not a valid header".to_string())?;
     req.headers_mut().insert(AUTHORIZATION, bearer);
@@ -364,9 +376,9 @@ struct PairArgs {
 
 /// A relay control frame.
 #[derive(Deserialize)]
-struct Peer {
-    t: String,
-    state: String,
+pub(crate) struct Peer {
+    pub t: String,
+    pub state: String,
 }
 
 impl Actor {
@@ -615,8 +627,23 @@ impl Actor {
         self.publish();
     }
 
-    /// Keeps that the paired phone did `what` (`connected`, the write it sent, or `push_register` for a new push
-    /// token) for Settings to show. Each is logged too, where it is noted: the log outlasts the pairing.
+    /// Keeps `to` in its `place` in the pairing, or empties it, as the phone's `cmd` asked. Nothing when it is so already.
+    fn register(&mut self, cmd: &str, to: Option<PushTarget>, place: fn(&mut Pairing) -> &mut Option<PushTarget>) -> Result<()> {
+        let Some(mut p) = self.pairing.clone() else { return Ok(()) };
+        if *place(&mut p) == to {
+            return Ok(());
+        }
+        *place(&mut p) = to;
+        self.save(&p)?;
+        self.pairing = Some(p);
+        log!("phone link: the phone changed its address ({cmd})");
+        self.did(cmd);
+        Ok(())
+    }
+
+    /// Keeps that the paired phone did `what` (`connected`, the write it sent, or `push_register`, `ring_register` or
+    /// `ring_forget` for a changed address) for Settings to show. Each is logged too, where it is noted: the log outlasts
+    /// the pairing.
     fn did(&mut self, what: &str) {
         let Some(p) = self.pairing.as_mut() else { return };
         p.activity.push(Activity { at: chrono::Utc::now(), what: what.into() });
@@ -641,14 +668,15 @@ impl Actor {
         match kind {
             Kind::Session(Session::Pair) => self.paired(target, api::args(req)?),
             Kind::Session(Session::PushRegister) => {
-                let push: PushTarget = api::args(req)?;
-                if let Some(mut p) = self.pairing.clone().filter(|p| p.push.as_ref() != Some(&push)) {
-                    p.push = Some(push);
-                    self.save(&p)?;
-                    self.pairing = Some(p);
-                    log!("phone link: the phone changed where its pushes go");
-                    self.did("push_register");
-                }
+                self.register(&req.cmd, Some(api::args(req)?), |p| &mut p.push)?;
+                Ok(Value::Null)
+            }
+            Kind::Session(Session::RingRegister) => {
+                self.register(&req.cmd, Some(api::args(req)?), |p| &mut p.ring)?;
+                Ok(Value::Null)
+            }
+            Kind::Session(Session::RingForget) => {
+                self.register(&req.cmd, None, |p| &mut p.ring)?;
                 Ok(Value::Null)
             }
             Kind::Session(Session::Unpair) => {
@@ -696,6 +724,7 @@ impl Actor {
             device_name: name.clone(),
             paired_at: chrono::Utc::now(),
             push: None,
+            ring: None,
             push_on: true,
             last_seen_at: None,
             activity: vec![],
@@ -765,10 +794,13 @@ impl Actor {
             }
             Cmd::Push(title) => self.push(title),
             Cmd::TokenGone(token) => {
-                if let Some(mut p) = self.pairing.clone().filter(|p| p.push.as_ref().is_some_and(|t| t.token == token)) {
-                    p.push = None;
-                    let _ = self.save(&p);
-                    self.pairing = Some(p);
+                if let Some(p) = self.pairing.clone() {
+                    let works = |to: &Option<PushTarget>| to.clone().filter(|to| to.token != token);
+                    let left = Pairing { push: works(&p.push), ring: works(&p.ring), ..p };
+                    if self.pairing.as_ref() != Some(&left) {
+                        let _ = self.save(&left);
+                        self.pairing = Some(left);
+                    }
                 }
             }
         }
@@ -815,6 +847,7 @@ impl Actor {
             paired_at: p.map(|p| p.paired_at),
             last_seen_at: p.and_then(|p| p.last_seen_at),
             push_on: p.is_none_or(|p| p.push_on),
+            can_ring: p.is_some_and(|p| p.ring.is_some()),
             error: self.error.clone().filter(|_| state != State::Off),
             code: self.pair.as_ref().map(|p| p.code.clone()),
             activity: p.map(|p| p.activity.iter().rev().cloned().collect()).unwrap_or_default(),
@@ -843,7 +876,7 @@ async fn read(office: Office, req: Request) -> api::Answer {
 }
 
 /// Reconnect waits: 1 second doubling to 60, each with 20% jitter either way.
-struct Backoff {
+pub(crate) struct Backoff {
     next: Duration,
 }
 
@@ -855,7 +888,7 @@ impl Default for Backoff {
 
 impl Backoff {
     /// The next wait.
-    fn next(&mut self) -> Duration {
+    pub fn next(&mut self) -> Duration {
         let base = self.next;
         self.next = (base * 2).min(BACKOFF_MAX);
         let r = wire::random_bytes();

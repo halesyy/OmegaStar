@@ -7,10 +7,12 @@ import { refreshOrg, useModels, useOfficeHarness, useOrg } from "../../lib/hooks
 import { employeeManagerOptions, up } from "../../lib/org";
 import { NO_PROJECT, projectOf } from "../../lib/projects";
 import { toast } from "../../lib/toasts";
+import { voiceOf } from "../../lib/voices";
 import { BROWSER_HELP, EFFORTS, supervisedOnCodex } from "../EmployeeFields";
 import { Icon } from "../Icon";
 import { Avatar, ConfirmButton, Switch } from "../ui";
 import { PickMenu, type PickOption } from "./PickMenu";
+import { VoicePicker } from "./VoicePicker";
 
 type Save = (patch: Partial<EmployeeDraft>, said: string) => Promise<boolean>;
 
@@ -42,6 +44,9 @@ export function ProfileSettings({ e, save, onGone }: { e: EmployeeView; save: Sa
             <button key={x.label} type="button" aria-pressed={e.effort === x.value} onClick={() => { if (x.value !== e.effort) void save({ effort: x.value }, `Effort is ${x.label.toLowerCase()} now`); }}>{x.label}</button>
           ))}
         </div>
+      </Setting>
+      <Setting label="Voice" note="What you hear when they ring your phone.">
+        <VoicePicker value={e.voice} onPick={(voice) => void save({ voice }, `${name} sounds like ${voiceOf(voice).name} now`)} />
       </Setting>
       <Setting label="Your browser" note={BROWSER_HELP[harness]}>
         <Switch checked={e.browser} label="Your browser" onChange={(browser) => void save({ browser }, `Browser ${browser ? "on" : "off"}`)} />

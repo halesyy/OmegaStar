@@ -539,7 +539,7 @@ fn hire_ask_outcome(run: &Run, proposals: Vec<HireProposal>) -> HireAsk {
 /// A line of markdown as plain words: without its heading, quote or list marks, emphasis or code marks, and each
 /// `[words](link)` as its words. A mark counts only with a space after it, so "-5 refunds" keeps its minus, and
 /// brackets that are not a link stay as they are. Pure.
-fn plain_line(line: &str) -> String {
+pub(crate) fn plain_line(line: &str) -> String {
     let spaced = |r: &str| r.starts_with(char::is_whitespace);
     let mut rest = line.trim();
     loop {

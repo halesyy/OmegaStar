@@ -37,6 +37,8 @@ pub enum Room {
 pub enum Session {
     Pair,
     PushRegister,
+    RingRegister,
+    RingForget,
     Unpair,
 }
 
@@ -119,6 +121,8 @@ pub fn check(room: Room, cmd: &str) -> Result<Kind, Failure> {
     let kind = match cmd {
         "pair" => Some(Kind::Session(Session::Pair)),
         "push_register" => Some(Kind::Session(Session::PushRegister)),
+        "ring_register" => Some(Kind::Session(Session::RingRegister)),
+        "ring_forget" => Some(Kind::Session(Session::RingForget)),
         "unpair" => Some(Kind::Session(Session::Unpair)),
         c if READS.contains(&c) => Some(Kind::Read),
         c if WRITES.contains(&c) => Some(Kind::Write),
@@ -458,6 +462,8 @@ mod tests {
             assert_eq!(check(Room::Paired, cmd), Ok(Kind::Write));
         }
         assert_eq!(check(Room::Paired, "push_register"), Ok(Kind::Session(Session::PushRegister)));
+        assert_eq!(check(Room::Paired, "ring_register"), Ok(Kind::Session(Session::RingRegister)));
+        assert_eq!(check(Room::Paired, "ring_forget"), Ok(Kind::Session(Session::RingForget)));
         assert_eq!(check(Room::Paired, "unpair"), Ok(Kind::Session(Session::Unpair)));
     }
 
@@ -465,7 +471,7 @@ mod tests {
     fn pair_is_only_allowed_in_the_pairing_room_and_nothing_else_is() {
         assert_eq!(check(Room::Paired, "pair").map_err(code), Err(NOT_ALLOWED));
         assert_eq!(check(Room::Pairing, "pair"), Ok(Kind::Session(Session::Pair)));
-        for cmd in READS.iter().chain(&WRITES).chain(&["push_register", "unpair", "hire"]) {
+        for cmd in READS.iter().chain(&WRITES).chain(&["push_register", "ring_register", "ring_forget", "unpair", "hire"]) {
             assert_eq!(check(Room::Pairing, cmd).map_err(code), Err(NOT_ALLOWED), "{cmd}");
         }
     }
