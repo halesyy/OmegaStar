@@ -1,6 +1,7 @@
 //! The Office: the single writer. Owns the store, the run queue and lanes, the scheduler tick,
 //! conversations, delegation and people requests. It talks to the UI only through an `EventSink`.
 
+mod calls;
 mod conditions;
 mod conversations;
 mod guarded;
@@ -29,6 +30,7 @@ mod work;
 mod work_lines;
 
 pub use handoffs::Handoff;
+pub(crate) use members::plain_line;
 pub use phone::Work as EmployeeWork;
 pub use visuals::{image_data_url, image_mime, report_path, PAGE_CSP};
 use visuals::{on_a_share, read_file};
@@ -57,7 +59,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -181,6 +183,10 @@ struct Active {
     found: Option<guarded::Found>,
     /// The latest messages it wrote, oldest first (`keep_said`).
     said: Vec<phone::Said>,
+    /// You typed a message into it as it worked.
+    typed_to: bool,
+    /// Its phone call with you, while there is one.
+    call: calls::OnCall,
 }
 
 /// Codex's hold on its employees' runs, kept in the store across restarts: until when, whether for a rate limit, and
@@ -203,6 +209,8 @@ struct Inner {
     rt: tokio::runtime::Handle,
     active: Mutex<HashMap<String, Active>>,
     mcp_port: u16,
+    /// How employees call you, set once the app has its phone link.
+    calls: OnceLock<crate::calls::Calls>,
     /// Bumped whenever a run finishes; `await_reports` waits on it.
     finished: tokio::sync::watch::Sender<u64>,
     usage: Mutex<UsageLimits>,
@@ -401,6 +409,7 @@ impl Office {
             rt: tokio::runtime::Handle::current(),
             active: Mutex::new(HashMap::new()),
             mcp_port: port,
+            calls: OnceLock::new(),
             finished: tokio::sync::watch::channel(0).0,
             usage: Mutex::new(UsageLimits { held_until, held_for_rate_limit: rate_hold && held_until.is_some(), ..UsageLimits::default() }),
             probing: tokio::sync::Mutex::new(()),
@@ -886,7 +895,7 @@ fn too_full(free: Option<u64>) -> bool {
 
 /// The space free to this user on the disk that holds `path`; `None` when it cannot be read.
 #[cfg(unix)]
-fn free_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: statvfs only writes into the zeroed struct, and `c` is a NUL-terminated path.
@@ -898,7 +907,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn free_bytes(path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -912,7 +921,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn free_bytes(_path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(_path: &Path) -> Option<u64> {
     None
 }
 

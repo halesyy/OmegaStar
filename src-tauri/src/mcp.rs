@@ -46,7 +46,7 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
             "instructions": "OmegaStar office tools: your recurring schedules, putting decisions to the person you work for, showing them a page in your message, changing, moving and retiring your skills, your team (delegate, await reports), proposing hires, and the people you can ask for help. OmegaStar runs your schedules even when no Claude session is open, and watches your requests to people for replies.",
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/list" => Ok(json!({ "tools": tools(office.settings().is_ok_and(|s| s.calls.on)) })),
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -126,6 +126,8 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "schedule" => office.schedule_tool(&run_id, &me, args),
         "unschedule" => office.unschedule_tool(&me, s("id")),
         "notify" => office.notify_tool(&run_id, &me, args),
+        "call" => office.call_tool(&run_id, &me, s("about"), s("first"), s("run")).await,
+        "hang_up" => office.hang_up_tool(&run_id, s("last")).await,
         "close_ask" => office.close_ask_tool(&me, s("key"), s("reason")),
         "propose_company_line" => office.propose_company_line_tool(&run_id, &me, args),
         "update_profile" => office.update_profile_tool(&run_id, &me, args),
@@ -166,7 +168,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
     }
 }
 
-pub(crate) fn tools() -> Value {
+pub(crate) fn tools(calls: bool) -> Value {
     let obj = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
     // Notify's schema and its task are built apart, so each stays within json!'s recursion limit.
     let mut task = obj(
@@ -230,6 +232,25 @@ pub(crate) fn tools() -> Value {
             "leftOut": { "type": "array", "items": { "type": "string" }, "description": "Exact details of the page (a path, a command, an amount) that no run needs any more, copied as the page has them. The person you work for sees this list on a card." }
         }), &["skill", "text"]),
     });
+    // So are the ones that make a phone call, which are there only once calls are on.
+    let call_tools = [
+        json!({
+            "name": "call",
+            "description": "Ring the phone of the person you work for and talk with them. Only for what cannot wait: something gets worse, or is lost, if they do not decide within the hour, or they asked you to call. Raise its card first with notify, so a missed call leaves it in their Inbox. Load hang_up together with this. It answers once they have said something, which can take a minute: said is their first words. From then on you are on the phone: what you write as plain text is spoken as you write it, and what they say reaches you as their next message. When nobody talked, answered is false and note says what to do instead.",
+            "inputSchema": obj(json!({
+                "about": { "type": "string", "description": "What it is about, shown on their phone as it rings: at most 60 characters, e.g. 'The spring sale ends in an hour'." },
+                "first": { "type": "string", "description": "What you say when they pick up: who you are, what is wrong and the one thing you need, in two or three short spoken sentences. No code, password or key." },
+                "run": { "type": "string", "description": "Optional. The run whose thread they open from the call. Left out, this one." }
+            }), &["about", "first"]),
+        }),
+        json!({
+            "name": "hang_up",
+            "description": "End the phone call you are on, once it is settled. last is spoken and then the call ends, so do not write the same words as text too. If they say more before it ends, ended is false and said is what they said: answer them, and hang up later. Once ended is true, nothing you write is spoken: do what you agreed on, then finish with your usual report.",
+            "inputSchema": obj(json!({
+                "last": { "type": "string", "description": "Your last words: one short sentence with what you do now, e.g. 'I will pause it now and put it in your Inbox. Bye.'" }
+            }), &["last"]),
+        }),
+    ];
     // The work tools are built apart too, for the same limit.
     let work_tools = [
         json!({
@@ -617,7 +638,7 @@ pub(crate) fn tools() -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(tidy_tools).chain([edit_skill, rewrite_skill, edit_reference]));
+    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(call_tools.into_iter().filter(|_| calls)).chain(tidy_tools).chain([edit_skill, rewrite_skill, edit_reference]));
     for tool in list.as_array_mut().expect("a list").iter_mut().filter(|t| ALWAYS_SHOWN.iter().any(|name| t["name"] == *name)) {
         tool["_meta"] = json!({ "anthropic/alwaysLoad": true });
     }
@@ -671,12 +692,12 @@ mod tests {
     #[test]
     fn every_tool_says_what_it_does_with_no_em_dash() {
         let mut texts = vec![];
-        strings(&tools(), &mut texts);
+        strings(&tools(true), &mut texts);
         assert!(texts.len() > 100, "every tool and argument: {}", texts.len());
         for t in &texts {
             assert!(!t.contains('\u{2014}'), "{t}");
         }
-        let tools = tools();
+        let tools = tools(true);
         assert!(tools.as_array().unwrap().iter().all(|t| t["description"].as_str().is_some_and(|d| !d.is_empty())), "a tool that says nothing");
         let report_number = tools.as_array().unwrap().iter().find(|t| t["name"] == "report_number").unwrap();
         assert_eq!(report_number["inputSchema"]["required"], json!(["metric", "value", "change"]), "both are optional");
@@ -687,20 +708,38 @@ mod tests {
 
     #[test]
     fn the_tools_runs_are_told_to_call_are_always_shown() {
-        let tools = tools();
+        let tools = tools(true);
         let shown: BTreeSet<&str> =
             tools.as_array().unwrap().iter().filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true).map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(shown, BTreeSet::from(ALWAYS_SHOWN));
     }
 
+    #[tokio::test]
+    async fn the_call_tools_are_listed_only_while_calls_are_on() {
+        let dir = crate::fixtures::temp_dir("mcp-call-tools");
+        let office = crate::fixtures::open_office(&dir).await;
+        let list = json!({ "id": 1, "method": "tools/list" });
+        let mut listed = vec![];
+        for on in [false, true] {
+            let mut settings = office.settings().unwrap();
+            settings.calls.on = on;
+            office.save_settings(settings).unwrap();
+            let answer = respond(&office, "", list.clone()).await.unwrap();
+            listed.push(answer["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<BTreeSet<_>>());
+        }
+        assert!(listed[0].len() > 40, "every other tool: {}", listed[0].len());
+        let calls: Vec<&String> = listed[1].symmetric_difference(&listed[0]).collect();
+        assert_eq!(calls, ["call", "hang_up"]);
+    }
+
     #[test]
     fn every_listed_tool_is_dispatched() {
-        let tools = tools();
+        let tools = tools(true);
         let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         let listed: BTreeSet<&str> = names.iter().copied().collect();
         assert_eq!(listed.len(), names.len(), "a tool is listed twice: {names:?}");
         let source = include_str!("mcp.rs");
-        let call = &source[source.find("async fn call(").unwrap()..source.find("fn tools()").unwrap()];
+        let call = &source[source.find("async fn call(").unwrap()..source.find("fn tools(").unwrap()];
         let dispatched: BTreeSet<&str> = call.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\" =>").map(|(name, _)| name)).collect();
         assert_eq!(listed, dispatched);
     }

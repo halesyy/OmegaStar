@@ -16,6 +16,8 @@ const CHROME_NOTE: &str = "OmegaStar: Chrome is not connected, so {ceo} has been
 pub(super) enum Sent<'a> {
     /// You typed them.
     Typed,
+    /// You said them on a call. `note` goes to the run with them, and is not kept as yours.
+    Spoken { note: Option<&'a str> },
     /// Your answers on cards of an earlier turn. A run that ends without taking them hands them to a turn of their own.
     Answers,
     /// Your answer on this card, which the run itself asked with.
@@ -28,12 +30,17 @@ impl Active {
     /// attached, so recovery can also keep the corresponding card closed.
     pub(super) fn submit(&mut self, text: &str, sent: Sent) -> Option<RunEvent> {
         let id = uuid::Uuid::new_v4().to_string();
-        self.input.as_ref()?.send(self.harness.unwrap_or_default().message(text, Some(&id))).ok()?;
+        let told = match sent {
+            Sent::Spoken { note: Some(note) } => format!("{text}\n\n{note}"),
+            _ => text.into(),
+        };
+        self.input.as_ref()?.send(self.harness.unwrap_or_default().message(&told, Some(&id))).ok()?;
+        self.typed_to |= matches!(sent, Sent::Typed);
         self.waiting.push(id.clone());
         let event = RunEvent::User { text: text.into(), id: Some(id) };
         if let Some(file) = &self.transcript {
             let line = match sent {
-                Sent::Typed => harness::omega_line(&event),
+                Sent::Typed | Sent::Spoken { .. } => harness::omega_line(&event),
                 Sent::Answers => json!({"type":"omega", "event":event, harness::CARD_ANSWER:true}).to_string(),
                 Sent::OwnCard(card) => json!({"type":"omega", "event":event, "answered_card":card}).to_string(),
             };
@@ -1158,6 +1165,7 @@ impl Office {
                         let yours = lock(&self.0.active).get_mut(&run.id).is_some_and(|a| {
                             let before = a.waiting.len();
                             a.waiting.retain(|w| w != id);
+                            a.call.taken(id);
                             a.waiting.len() < before
                         });
                         if yours {
@@ -1180,6 +1188,15 @@ impl Office {
                     }
                     if let Some(outcome) = parsed.outcome.as_mut() {
                         outcome.limit = signals.limit(outcome);
+                    }
+                    let turn_over = parsed.outcome.is_some();
+                    let on_call = lock(&self.0.active).get(&run.id).is_some_and(|a| {
+                        a.call.wrote(&parsed.events, turn_over);
+                        a.call.holds()
+                    });
+                    // What it said on a call is no report: the turn after the call writes that.
+                    if let Some(spoken) = parsed.outcome.as_mut().filter(|o| on_call && o.ok) {
+                        spoken.text.clear();
                     }
                     attempt.observe(&mut parsed);
                     match parsed.usage {
@@ -1204,13 +1221,13 @@ impl Office {
                                 carrying_on = Some(id);
                             }
                         }
-                        if carrying_on.is_none() {
+                        if carrying_on.is_none() && !on_call {
                             // A message written before this point still runs, as one more turn of this run.
                             if let Some(a) = a {
                                 a.input = None;
                             }
                         }
-                    } else if stop_at.is_none() {
+                    } else if stop_at.is_none() && !on_call {
                         stop_at = Some(tokio::time::Instant::now() + HELPER_WAIT);
                     }
                     self.keep_said(&run.id, &parsed.events);
@@ -1226,12 +1243,24 @@ impl Office {
                     }
                 }
                 _ = flush.tick() => {
+                    // The call ended by itself: one more turn does what was agreed on it and writes the report.
+                    if let Some(a) = lock(&self.0.active).get_mut(&run.id).filter(|_| carrying_on.is_none()) {
+                        if let Some(news) = a.call.take_news() {
+                            let id = uuid::Uuid::new_v4().to_string();
+                            if a.input.as_ref().is_some_and(|i| i.send(snap.harness.message(&news, Some(&id))).is_ok()) {
+                                carrying_on = Some(id);
+                            }
+                        }
+                    }
                     harness::coalesce_progress(&mut pending);
                     if !pending.is_empty() {
                         self.sink().run_events(&run.id, &std::mem::take(&mut pending));
                     }
                 }
             }
+        }
+        if let Some(a) = lock(&self.0.active).get_mut(&run.id) {
+            a.call.run_ended();
         }
         let exit = child.wait().await.ok().and_then(|s| s.code());
         let stderr = stderr_task.await.unwrap_or_default();
@@ -5260,11 +5289,17 @@ mod tests {
     /// for its end.
     #[cfg(unix)]
     async fn talking_to(name: &str, script: &str) -> (TempFolder, Office, Run, tokio::task::JoinHandle<()>) {
+        running(name, task("Run the tests"), script).await
+    }
+
+    /// Starts a run of `kind` as `talking_to` does.
+    #[cfg(unix)]
+    async fn running(name: &str, kind: RunKind, script: &str) -> (TempFolder, Office, Run, tokio::task::JoinHandle<()>) {
         let dir = temp_path(name);
         let ada = fixtures::employee();
         let office = claiming_office(&dir, &[&ada]).await;
         claude_script(&office, &dir, &format!("d=\"$(dirname \"$0\")\"\n{script}"));
-        let run = queue(&office, &ada, task("Run the tests"), None, RunState::Queued);
+        let run = queue(&office, &ada, kind, None, RunState::Queued);
         let (started, _) = office.claim_runnable().unwrap();
         assert_eq!(started.len(), 1);
         let ending = tokio::spawn(office.clone().execute(started[0].clone()));
@@ -5407,5 +5442,157 @@ mod tests {
         let (run, told) = run_to_its_end("loose-none", scheduled(0), "warning: a slow disk").await;
         assert_eq!((run.state, run.loose_ends, run.cards.len(), run.summary.as_deref()), (RunState::Succeeded, None, 0, Some("Done.")));
         assert!(told.is_empty() && run.needs_you.is_empty());
+    }
+
+    /// What Claude Code prints as an employee writes `text` and ends its turn: piece by piece, whole, and the result.
+    #[cfg(unix)]
+    fn spoken_turn(text: &str) -> String {
+        let pieces = text.split_inclusive(' ').map(|t| json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": t } } }).to_string());
+        let whole = json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": text }] } }).to_string();
+        pieces.chain([whole, result_line(text)]).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Sh that reads the run's next message into `heard.txt`, and answers with `turn`.
+    #[cfg(unix)]
+    fn answers(turn: &str) -> String {
+        format!("read -r message\nprintf '%s\\n' \"$message\" >> \"$d/heard.txt\"\nprintf '%s\\n' \"$message\" | sed 's/^{{/{{\"isReplay\":true,/'\ncat <<'EOF'\n{turn}\nEOF\n")
+    }
+
+    /// Lets `office` call a linked test phone whose ear hears `says`, and waits until `run` can use its tools. The
+    /// pairing is in the folder of the fixture, and the voice is the one calls speak in.
+    #[cfg(unix)]
+    async fn with_a_phone(office: &Office, run: &Run, says: &[&str]) -> (crate::remote::fixture::Fixture, crate::remote::tests::Phone, Arc<crate::calls::tests::Hummer>) {
+        use crate::calls::{self, Calls};
+        let (f, _, remote, mut app) = crate::remote::tests::linked(&run.id).await;
+        app.rings_at("r1").await;
+        let voice = calls::tests::Hummer::hearing(says);
+        office.set_calls(Calls::new(remote, Arc::new(calls::tests::Loaded(voice.clone())), f.dir.clone(), "1.0.0".into()));
+        let settings = AppSettings { calls: calls::tests::on(), ..office.settings().unwrap() };
+        office.db().set_settings(&settings).unwrap();
+        while lock(&office.0.active).get(&run.id).is_none_or(|a| a.input.is_none()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (f, app, voice)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_on_a_call_stays_open_speaks_what_it_writes_and_ends_with_its_report() {
+        use crate::calls::{room::FromPhone, tests::Handset};
+        let script = format!(
+            "read -r prompt\nwhile [ ! -f \"$d/answered\" ]; do sleep 0.05; done\ncat <<'EOF'\n{}\nEOF\n{}{}cat > /dev/null\n",
+            spoken_turn("Two orders came in twice. Shall I refund one?"),
+            answers(&spoken_turn("I will refund the second one now.")),
+            answers(&result_line("Refunded the second order.")),
+        );
+        let (dir, office, run, ending) = talking_to("call-open", &script).await;
+        let (f, _app, voice) = with_a_phone(&office, &run, &["Go ahead", "Yes, refund it"]).await;
+        let ada = Employee { voice: Some("maeve".into()), ..fixtures::employee() };
+        let (answer, mut phone) = tokio::join!(office.call_tool(&run.id, &ada, "Two orders came in twice", "Hi, it is Ada.", ""), async {
+            let mut phone = Handset::join(&f.dir).await;
+            assert_eq!(phone.rings().await["run"], json!(run.id));
+            phone.pick_up(false).await;
+            phone.until_quiet().await;
+            phone.say().await;
+            phone
+        });
+        let answer = answer.unwrap();
+        assert_eq!((&answer["answered"], &answer["said"], &answer["locked"]), (&json!(true), &json!("Go ahead"), &json!(false)));
+        assert_eq!(*voice.loaded_as.lock().unwrap(), "maeve", "she speaks in her own voice");
+        assert!(office.call_tool(&run.id, &ada, "Again", "Hi.", "").await.is_err(), "one call at a time");
+
+        fs::write(dir.join("answered"), "").unwrap();
+        while phone.until("say").await["text"] != "Shall I refund one?" {}
+        phone.until_quiet().await;
+        phone.say().await;
+        while phone.until("say").await["text"] != "I will refund the second one now." {}
+        phone.until_quiet().await;
+        assert!(!ending.is_finished(), "its turn is over and its call is not");
+        phone.send(FromPhone::Hangup { call: phone.call.clone() }).await;
+
+        tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends after its call").unwrap();
+        let heard = fs::read_to_string(dir.join("heard.txt")).unwrap();
+        let heard: Vec<&str> = heard.lines().collect();
+        assert!(heard.len() == 2 && heard[0].contains("Yes, refund it") && heard[1].contains("OmegaStar: They hung up."), "{heard:?}");
+        let ran = office.run(&run.id).unwrap();
+        assert_eq!((ran.state, ran.summary.as_deref()), (RunState::Succeeded, Some("Refunded the second order.")), "the report leaves out what was said on the call");
+        let transcript = fs::read_to_string(office.run_dir(&run.id).join(TRANSCRIPT)).unwrap();
+        assert!(transcript.contains("Yes, refund it") && !transcript.contains("They hung up"), "your words are in the thread, and OmegaStar's note is not yours");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hanging_up_says_the_last_words_and_the_same_turn_writes_the_report() {
+        use crate::calls::{room::Ending, tests::Handset};
+        let script = format!("read -r prompt\nwhile [ ! -f \"$d/hung-up\" ]; do sleep 0.05; done\ncat <<'EOF'\n{}\nEOF\ncat > /dev/null\n", result_line("Paused the sale."));
+        let (dir, office, run, ending) = talking_to("call-hang-up", &script).await;
+        let (f, _app, _) = with_a_phone(&office, &run, &["Pause it"]).await;
+        let ada = fixtures::employee();
+        assert!(office.hang_up_tool(&run.id, "Bye.").await.is_err(), "there is no call yet");
+        let (answer, mut phone) = tokio::join!(office.call_tool(&run.id, &ada, "The sale", "Hi, it is Ada.", ""), async {
+            let mut phone = Handset::join(&f.dir).await;
+            phone.rings().await;
+            phone.pick_up(false).await;
+            phone.until_quiet().await;
+            phone.say().await;
+            phone
+        });
+        assert_eq!(answer.unwrap()["said"], "Pause it");
+        let (hung_up, again, _) = tokio::join!(office.hang_up_tool(&run.id, "Pausing it now. Bye."), office.hang_up_tool(&run.id, "Bye again."), async {
+            while phone.until("say").await["text"] != "Bye." {}
+            assert_eq!(phone.until_end().await, Ending::Done);
+        });
+        assert_eq!(hung_up.unwrap()["ended"], true);
+        assert!(again.is_err(), "the first one is still waiting for how the call ends");
+        fs::write(dir.join("hung-up"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends after its call").unwrap();
+        assert_eq!(office.run(&run.id).unwrap().summary.as_deref(), Some("Paused the sale."));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn turning_calls_off_in_settings_ends_the_call_and_the_run_reports() {
+        use crate::calls::{room::Ending, tests::Handset};
+        let script = format!("read -r prompt\n{}cat > /dev/null\n", answers(&result_line("Left the sale as it was.")));
+        let (dir, office, run, ending) = talking_to("call-off", &script).await;
+        let (f, _app, _) = with_a_phone(&office, &run, &["Go on"]).await;
+        let ada = fixtures::employee();
+        let (answer, mut phone) = tokio::join!(office.call_tool(&run.id, &ada, "The sale", "Hi, it is Ada.", ""), async {
+            let mut phone = Handset::join(&f.dir).await;
+            phone.rings().await;
+            phone.pick_up(false).await;
+            phone.until_quiet().await;
+            phone.say().await;
+            phone
+        });
+        assert_eq!(answer.unwrap()["said"], "Go on");
+        office.save_settings(AppSettings { calls: CallSettings::default(), ..office.settings().unwrap() }).unwrap();
+        assert_eq!(phone.until("say").await["text"], "Calls were just turned off, so I have to go.");
+        assert_eq!(phone.until_end().await, Ending::Done);
+        tokio::time::timeout(Duration::from_secs(20), ending).await.expect("the run ends after its call").unwrap();
+        assert!(fs::read_to_string(dir.join("heard.txt")).unwrap().contains("They turned calls off on this computer."));
+        assert_eq!(office.run(&run.id).unwrap().summary.as_deref(), Some("Left the sale as it was."));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quiet_hours_hold_back_a_routine_until_you_ask_it_to_call() {
+        let ada = fixtures::employee();
+        for (name, kind, asked) in [("call-quiet", scheduled(0), false), ("call-asked", task("Call me"), true)] {
+            let (_dir, office, run, ending) = running(name, kind, "read -r prompt\ncat > /dev/null\n").await;
+            let (_f, _app, _) = with_a_phone(&office, &run, &[]).await;
+            let minute = crate::local_minute();
+            let calls = CallSettings { on: true, quiet: Some(QuietHours { start_minute: minute, end_minute: (minute + 60) % (24 * 60) }) };
+            let settings = AppSettings { calls, ..office.settings().unwrap() };
+            office.db().set_settings(&settings).unwrap();
+            // A call that rings has no answer yet.
+            let answer = || tokio::time::timeout(Duration::from_millis(500), office.call_tool(&run.id, &ada, "The sale", "Hi.", ""));
+            if !asked {
+                assert_eq!(answer().await.unwrap().unwrap()["why"], "quiet", "nobody asked a routine to call");
+                assert!(office.steer(&run.id, "Call me about it", Sent::Typed));
+            }
+            assert!(answer().await.is_err(), "{name}: it rings, for you asked");
+            ending.abort();
+        }
     }
 }

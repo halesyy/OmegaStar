@@ -28,6 +28,8 @@ pub struct TeamMember {
     pub project: Option<String>,
     /// The jobs a new conversation with an employee offers. Empty for you and the people you added.
     pub starters: Vec<Starter>,
+    /// The employee could ring your phone now (`can_call`). False for you and the people you added.
+    pub calls: bool,
     #[serde(flatten)]
     pub work: Work,
 }
@@ -275,20 +277,21 @@ impl Office {
 
     /// You, your employees with what each is doing, and the people you added, without their pictures.
     pub fn members(&self) -> Result<Vec<TeamMember>> {
-        let (OrgSnapshot { company, employees, people, .. }, mut work) = self.read_snapshot(|db| {
+        let (OrgSnapshot { company, employees, people, .. }, settings, mut work) = self.read_snapshot(|db| {
             let (org, settings, now) = (Self::org_in(db)?, db.settings()?.unwrap_or_default(), now());
             let work = org.employees.iter().map(|v| Self::work_in(db, v, now, &settings)).collect::<Result<Vec<_>>>()?;
-            Ok((org, work))
+            Ok((org, settings, work))
         })?;
         self.add_said(&mut work);
-        let you = TeamMember { id: YOU_ID.into(), name: company.ceo_name, title: company.title, hue: 0, has_image: company.image.is_some(), activity: None, project: None, starters: vec![], work: Work::default() };
+        let calls = self.can_call(&settings);
+        let you = TeamMember { id: YOU_ID.into(), name: company.ceo_name, title: company.title, hue: 0, has_image: company.image.is_some(), activity: None, project: None, starters: vec![], calls: false, work: Work::default() };
         let projects: Vec<_> = employees.iter().map(|v| project_of(&v.employee, &employees)).collect();
         let employees = employees.into_iter().zip(projects).zip(work).map(|((v, project), work)| {
             let activity = Some(Activity::of(&v, work.jobs.first()));
             let e = v.employee;
-            TeamMember { id: e.id, name: e.name, title: e.title, hue: e.hue, has_image: e.image.is_some(), activity, project, starters: e.starters, work }
+            TeamMember { id: e.id, name: e.name, title: e.title, hue: e.hue, has_image: e.image.is_some(), activity, project, starters: e.starters, calls, work }
         });
-        let people = people.into_iter().map(|p| p.person).map(|p| TeamMember { id: p.id, name: p.name, title: p.title, hue: p.hue, has_image: p.image.is_some(), activity: None, project: None, starters: vec![], work: Work::default() });
+        let people = people.into_iter().map(|p| p.person).map(|p| TeamMember { id: p.id, name: p.name, title: p.title, hue: p.hue, has_image: p.image.is_some(), activity: None, project: None, starters: vec![], calls: false, work: Work::default() });
         Ok(std::iter::once(you).chain(employees).chain(people).collect())
     }
 

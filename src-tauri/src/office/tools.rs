@@ -39,9 +39,9 @@ impl Office {
 
     /// Answers Claude Code's `Stop` hook, asked as the live run `token` belongs to is about to end with
     /// `last_assistant_message`: an empty answer lets it end, and a block sends it back with the reason. `stop_hook_active`
-    /// says it was sent back already, and once is enough.
+    /// says it was sent back already, and once is enough. What it says on a call is no report, so it is never too long.
     pub fn closing(&self, token: &str, closing: claude::Closing, stop: &Value) -> Value {
-        let text = stop["last_assistant_message"].as_str().filter(|_| stop["stop_hook_active"] != true && self.caller(token).is_some());
+        let text = stop["last_assistant_message"].as_str().filter(|_| stop["stop_hook_active"] != true && self.caller(token).is_some_and(|(run, _)| !self.on_call(&run)));
         let ceo = ceo_of(&self.db()).unwrap_or_default();
         match text.and_then(|t| closing.too_long(t, &ceo)) {
             Some(reason) => json!({ "decision": "block", "reason": reason }),

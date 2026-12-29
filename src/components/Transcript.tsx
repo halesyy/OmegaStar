@@ -23,6 +23,8 @@ const STEPS: Record<string, StepMeta> = {
   mcp__omega__propose_hire: { done: "Proposed a hire", now: "Proposing a hire", icon: "userPlus" },
   mcp__omega__my_proposals: { done: "Checked proposals", now: "Checking proposals", icon: "userPlus" },
   mcp__omega__withdraw_proposal: { done: "Withdrew a proposal", now: "Withdrawing a proposal", icon: "userPlus" },
+  mcp__omega__call: { done: "Called you", now: "Calling you", icon: "mobile" },
+  mcp__omega__hang_up: { done: "Hung up", now: "Hanging up", icon: "mobile" },
   mcp__omega__show: { done: "Showed", now: "Showing", icon: "image" },
   mcp__omega__read_skill: { done: "Read instructions", now: "Reading instructions", icon: "teach" },
   Skill: { done: "Loaded skill", now: "Loading skill", icon: "teach" },

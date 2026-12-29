@@ -106,6 +106,8 @@ pub struct AppSettings {
     pub time_zone: Option<String>,
     /// Whether a shortcut opens a small box over any app, to message someone on the team (`quick_ask`).
     pub quick_ask: bool,
+    /// Absent from settings saved before employees could call.
+    pub calls: CallSettings,
 }
 
 impl AppSettings {
@@ -138,7 +140,24 @@ impl Default for AppSettings {
             notifications: NotificationSettings::default(),
             time_zone: None,
             quick_ask: false,
+            calls: CallSettings::default(),
         }
+    }
+}
+
+/// Whether employees may ring your phone (`calls`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CallSettings {
+    pub on: bool,
+    /// Between these times nobody rings unless you asked them to. `None` = they may ring at any hour.
+    pub quiet: Option<QuietHours>,
+}
+
+impl Default for CallSettings {
+    /// Off, and quiet from 9 pm to 7 am once on.
+    fn default() -> Self {
+        CallSettings { on: false, quiet: Some(QuietHours { start_minute: 21 * 60, end_minute: 7 * 60 }) }
     }
 }
 

@@ -679,6 +679,7 @@
         "runId": "string",
         "what": "string"
       },
+      "calls": "boolean",
       "hasImage": "boolean",
       "hue": "number",
       "id": "string",

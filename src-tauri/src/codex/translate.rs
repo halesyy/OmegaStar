@@ -528,7 +528,7 @@ pub fn thread_params(s: &ThreadSettings, thread: Option<&str>) -> Value {
     // As long as Claude Code's `MCP_TOOL_TIMEOUT`: an `ask_colleague` or `await_reports` call may wait that long.
     // Match Claude's mcp__omega__* grant, scoped to our own registered tools.
     // OmegaStar still checks the run token and caller's permissions on every call.
-    let tools: serde_json::Map<String, Value> = crate::mcp::tools().as_array().into_iter().flatten()
+    let tools: serde_json::Map<String, Value> = crate::mcp::tools(true).as_array().into_iter().flatten()
         .filter_map(|t| Some((t["name"].as_str()?.into(), json!({"approval_mode":"approve"})))).collect();
     let mut servers = json!({ "omega": { "url": s.mcp_url, "tool_timeout_sec": 900, "tools": tools } });
     if let Some(cu) = s.computer_use {
