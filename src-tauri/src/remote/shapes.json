@@ -139,6 +139,7 @@
     },
     "slug": "string",
     "title": "string",
+    "voice": "null",
     "workspaces": []
   },
   "approve_tidy": {
@@ -234,6 +235,7 @@
         "keys": []
       },
       "title": "string",
+      "voice": "null",
       "workspaces": []
     },
     "employeeId": "string",
@@ -276,6 +278,7 @@
       }
     ],
     "title": "string",
+    "voice": "null",
     "workspaces": []
   },
   "inbox": {
@@ -454,6 +457,7 @@
           "keys": []
         },
         "title": "string",
+        "voice": "null",
         "workspaces": []
       },
       "employeeId": "string",

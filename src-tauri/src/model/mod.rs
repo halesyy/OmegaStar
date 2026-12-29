@@ -14,6 +14,7 @@ mod runs;
 mod schedules;
 mod settings;
 mod skills;
+mod voices;
 mod work;
 
 pub use card::*;
@@ -23,6 +24,7 @@ pub use runs::*;
 pub use schedules::*;
 pub use settings::*;
 pub use skills::*;
+pub use voices::*;
 pub use work::*;
 
 pub type Ts = DateTime<Utc>;

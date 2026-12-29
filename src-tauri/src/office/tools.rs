@@ -1120,6 +1120,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
                     workspaces: vec![],
                     hue,
                     image: None,
+                    voice: None,
                     project: None,
                 },
                 missing_skills: vec![],

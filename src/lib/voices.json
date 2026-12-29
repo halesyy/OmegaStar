@@ -1,0 +1,21 @@
+{
+  "default": "reuben",
+  "voices": [
+    { "id": "harper", "name": "Harper", "accent": "american", "gender": "female", "file": "4SZHfMpw-p46Ywgs.safetensors", "sha256": "6b3da6e2d796a20c51af892c482bd6509fb88267a221aff83c870843dee2a123" },
+    { "id": "juniper", "name": "Juniper", "accent": "american", "gender": "female", "file": "NIWIOv5vTi5eRMj8.safetensors", "sha256": "444378eb06b7c492b86e8fc7d13e4db1a3c0cf3e68891a960bf6f0a41a13ef35" },
+    { "id": "delia", "name": "Delia", "accent": "american", "gender": "female", "file": "nGzMHMPAWGaJFHOo.safetensors", "sha256": "a0c3dcb91b2247eca56536be9ae8e8becc1c807b1136c5fe101552d6a155b24a" },
+    { "id": "hadley", "name": "Hadley", "accent": "american", "gender": "female", "file": "bXwrkHhURL1VFJdG.safetensors", "sha256": "a879938aa9a2df0a8220bdadef88137929f71e887bd91e7db205bd5fa11661d2" },
+    { "id": "preston", "name": "Preston", "accent": "american", "gender": "male", "file": "qIxlZ7Ei8KvWlyQH.safetensors", "sha256": "6e04b84d3ae8751b22bca0a4f63936f9cb648f4f2182b2d0788071ea1c0b68a1" },
+    { "id": "trevor", "name": "Trevor", "accent": "american", "gender": "male", "file": "0zLApsZfVLLNaEGl.safetensors", "sha256": "dc1341c8937af5534e6bbcc5c0fc5e7c10312229b59061228074f93683fe2261" },
+    { "id": "miles", "name": "Miles", "accent": "american", "gender": "male", "file": "d9XCyhjo4JhkHF1d.safetensors", "sha256": "eab20e4f159b48cfbc01b1885804e24f681f80e7a64f909182763a4e3361bee8" },
+    { "id": "sterling", "name": "Sterling", "accent": "american", "gender": "male", "file": "6MFfc37kq0sBjBjy.safetensors", "sha256": "0447c106505097813fd0101518973934e288341b187adbfb2d0bf9b4c9a0c02e" },
+    { "id": "maeve", "name": "Maeve", "accent": "british", "gender": "female", "file": "6PWnV0Nq4wu7RVBT.safetensors", "sha256": "56494ee67d533ad227ff0dfd0b1c13ff5aa91f1ad6e596e66c2986ba3005e844" },
+    { "id": "imogen", "name": "Imogen", "accent": "british", "gender": "female", "file": "gDT1nz7Ie36ZhL-C.safetensors", "sha256": "1980ab3c35fa98a25b5f3b5e643fd852e14ca8a12a4a26b06aaf1abf2a8c68b1" },
+    { "id": "bryony", "name": "Bryony", "accent": "british", "gender": "female", "file": "gfP44RlHwr2kEwk7.safetensors", "sha256": "bcc207a73b7885e45b49ab633d3377a10158292e3a7cef9cd6764ad107f1cb9b" },
+    { "id": "pippa", "name": "Pippa", "accent": "british", "gender": "female", "file": "uem82D50GRv2Dwma.safetensors", "sha256": "d41a8f01d6e33450f1ce062d332914da10beee99e585dab531750706f187c48a" },
+    { "id": "reuben", "name": "Reuben", "accent": "british", "gender": "male", "file": "CF0NgaMwHMMrHZn0.safetensors", "sha256": "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a" },
+    { "id": "hugh", "name": "Hugh", "accent": "british", "gender": "male", "file": "YyKcxPG7iIgS3jsK.safetensors", "sha256": "3169d74b47a54d1eb15e4c243f56393abe9fe90c7e1c308ecf96ee67618b152a" },
+    { "id": "edwin", "name": "Edwin", "accent": "british", "gender": "male", "file": "zUCxzrOrugTSis03.safetensors", "sha256": "ff1d0735b8b45710462b1d1f846da040f970c6eb62c7c2f36dbfb8e5bde74f1e" },
+    { "id": "toby", "name": "Toby", "accent": "british", "gender": "male", "file": "dME3IWyZBvmh1n1q.safetensors", "sha256": "09ab315c7f4b72b4d71e66cb756184cedfb1f14d222d096e115bf95bfe7b29dc" }
+  ]
+}

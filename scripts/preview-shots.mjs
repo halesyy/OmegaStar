@@ -159,6 +159,7 @@ const SHOTS = [
   S("org", "page-skills", "full", "#/org/juniper/skills"),
   S("org", "page-settings", "full", "#/org/theo/profile"),
   S("org", "page-settings-codex", "full", "#/org/rafi/profile"),
+  S("org", "page-settings-voices", "full", "#/org/mae/profile", { act: (p) => p.getByRole("button", { name: /^Voice: / }).click() }),
   S("org", "page-owns-history", "full", "#/org/mae/skills/file~@own~what-you-own.md"),
   S("org", "page-skill-file", "full", "#/org/juniper/skills/file~price-changes~SKILL.md"),
   S("org", "page-skill-diff", "full", "#/org/juniper/skills/rev~rev-weekly"),
