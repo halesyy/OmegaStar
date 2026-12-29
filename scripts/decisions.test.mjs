@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decisions, rowsOf } from "../src/lib/decisions.ts";
+import { chatQuestion, isChat } from "../src/lib/threads.ts";
+import { reviewDraft, reviewNotes, saveReview } from "../src/lib/reviewDrafts.ts";
+import { threadStatus } from "../src/lib/status.ts";
+import { decisions, entryFor, inInbox, inboxLists, rowsOf } from "../src/lib/decisions.ts";
 
 const choices = (...labels) => ({ type: "choices", choices: labels, recommended: 0, details: [] });
 const card = (key, ask) => ({ message: `${key}?`, key: `ask:${key}`, ask, answer: null, brief: [], images: [], files: [] });
@@ -26,4 +29,82 @@ test("a row that also waits on something else stays when a set goes to Later", (
   const [d, own] = decisions([set, busy]);
   assert.equal(own.run.id, "reply");
   assert.deepEqual(rowsOf(d), ["set"]);
+});
+
+const placed = (item) => {
+  const id = item.thread.root.id;
+  const ctx = { marks: { [id]: { seenAt: "2026-11-06T00:00:00Z" } }, since: "", now: 0 };
+  return { ...item, status: threadStatus(item.thread, true, ctx) };
+};
+
+test("a read chat keeps its question across a handoff without becoming a decision", () => {
+  const item = row("plan");
+  item.thread.root.kind = { type: "task" };
+  item.thread.root.chatPlan = { steps: ["Review"], question: "Which audience?" };
+  item.thread.replies.push({ ...row("report").thread.root, kind: { type: "answered" } });
+  item.thread.replies.push({ ...row("note").thread.root, kind: { type: "reply" }, prompt: "Shared note (for discussion only)\nPlease double-check." });
+  const placedChat = placed(item);
+  assert.equal(placedChat.status.unread, false);
+  assert.equal(placedChat.status.reason, "Which audience?");
+  assert.equal(placedChat.status.inbox, false);
+  assert.deepEqual(inInbox([placedChat]), []);
+  item.thread.replies.push({ ...row("next").thread.root, kind: { type: "reply" }, summary: "Updated." });
+  assert.equal(chatQuestion([item.thread.root, ...item.thread.replies]), null);
+});
+
+test("a decision and a material update on the same run have independent entries", () => {
+  const item = row("release", card("publish", choices("Publish")), card("pilot", { type: "news" }));
+  const active = inInbox([placed(item)]);
+  const lists = inboxLists(active);
+  assert.equal(lists.decisions.length, 1);
+  assert.equal(lists.updates.length, 1);
+  assert.equal(entryFor(active, item.thread.root, true), lists.updates[0].id);
+  item.thread.root.cards[0].discussing = true;
+  assert.equal(isChat(item.thread), true);
+  const paused = inboxLists(inInbox([placed(item)]));
+  assert.equal(paused.decisions.length, 0);
+  assert.equal(paused.updates.length, 1);
+  item.thread.root.cards[1].answer = { how: "tapped" };
+  assert.equal(placed(item).status.inbox, false);
+  item.thread.root.cards[0].discussing = false;
+  assert.equal(inInbox([placed(item)])[0].id, lists.decisions[0].id);
+});
+
+test("a new draft on a working turn stays out of an existing Inbox entry until the turn completes", () => {
+  const item = row("existing", card("status", { type: "news" }));
+  const next = row("next", card("delivery", choices("Send"))).thread.root;
+  item.thread.replies.push({ ...next, state: "running", endedAt: null });
+  const lists = inboxLists(inInbox([placed(item)]));
+  assert.equal(lists.decisions.length, 0);
+  assert.equal(lists.updates.length, 1);
+  item.thread.replies = [next];
+  assert.equal(inboxLists(inInbox([placed(item)])).decisions.length, 1);
+});
+
+test("the chat link resolves the grouped decision and keeps updates with the same topic separate", () => {
+  const a = row("a", card("release", choices("Ship")));
+  const b = row("b", card("release", choices("Ship")));
+  const news = row("c", card("release", { type: "news" }));
+  const items = inInbox([a, b, news].map(placed));
+  assert.equal(items.length, 2);
+  assert.equal(entryFor(items, a.thread.root, false), entryFor(items, b.thread.root, false));
+  assert.equal(inboxLists(items).updates.length, 1);
+});
+
+test("discussion can include current comments without sharing ticks or carrying them into a revision", (t) => {
+  const values = new Map();
+  globalThis.window = { localStorage: { getItem: (k) => values.get(k), setItem: (k, v) => values.set(k, v) } };
+  t.after(() => { delete globalThis.window; });
+  const list = card("release", { type: "items", items: [{ id: "Pilot" }, { id: "Public" }] });
+  const run = row("original", list).thread.root;
+  saveReview(run.id, 0, { ticks: { Public: true }, notes: { Pilot: " Check the title. ", Removed: "Outdated" } });
+  assert.equal(reviewNotes([run]), "");
+  list.discussing = true;
+  assert.equal(reviewNotes([run]), "Pilot · Check the title.");
+  assert.deepEqual(reviewDraft(run.id, 0).ticks, { Public: true });
+  assert.deepEqual(reviewDraft("revised", 0), {});
+  list.answer = { how: "replaced" };
+  assert.equal(reviewNotes([run]), "");
+  saveReview(run.id, 0, null);
+  assert.deepEqual(reviewDraft(run.id, 0), {});
 });

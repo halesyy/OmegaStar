@@ -9,7 +9,6 @@ import { getDraft, setDraft } from "../../lib/drafts";
 import { ms, reducedMotion } from "../../lib/motion";
 import { Icon } from "../Icon";
 import { ConfirmButton, ErrorNote } from "../ui";
-import type { AimTarget } from "./CardView";
 import { vibeReward } from "./VibeReward";
 import "./Chat.css";
 
@@ -31,8 +30,6 @@ function toAttachment(file: File): Promise<NewAttachment> {
 export type ChatSurfaceHandle = {
   /** Puts text in the composer and moves the caret to its end. */
   prefill: (text: string) => void;
-  /** Aims the composer at a card, so what you write answers it (null: back to the conversation). */
-  aim: (target: AimTarget | null) => void;
   /** Puts the caret in the composer, leaving what is there. */
   focus: () => void;
   /** Holds `el` where it is on screen while the transcript changes width in the next frame (a pane opening beside it). */
@@ -51,8 +48,9 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
   /** The turn in flight, if any, for the placeholder and the Stop button. */
   live?: LiveRun;
   placeholder: string;
-  /** Said above the composer once you start typing: "This won't answer the card above." */
+  /** Said above the composer once you start typing: "Chat messages never approve a decision." */
   cardNote?: string | null;
+  itemComments?: string;
   draftKey: string;
   /** Words a message can start with that say nothing yet: Send stays off until something follows them, or a file is added. */
   unfinished?: string[];
@@ -64,12 +62,10 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
   onStop?: () => Promise<void>;
   /** The composer takes focus when it appears. Off in an Inbox row, so its keys keep working until you click in. */
   autoFocus?: boolean;
-  /** The card the composer is aimed at changed (its key, or null). */
-  onAim?: (key: string | null) => void;
   /** Open at the end of the conversation and keep to it (a thread); off for a page read from the top (a new one). */
   pin?: boolean;
   children: ReactNode;
-}>(function ChatSurface({ e, live, placeholder, cardNote, draftKey, unfinished, scrollKey, onSend, onSendDone, onStop, autoFocus = true, onAim, pin = true, children }, ref) {
+}>(function ChatSurface({ e, live, placeholder, cardNote, itemComments, draftKey, unfinished, scrollKey, onSend, onSendDone, onStop, autoFocus = true, pin = true, children }, ref) {
   const [text, setText] = useState(() => getDraft(draftKey));
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -107,16 +103,6 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
   }, []);
   const name = firstName(e.name);
   const hasContent = (!!text.trim() && !unfinished?.some((s) => s.trim() === text.trim())) || files.length > 0;
-  // The composer aimed at a card: what you write answers that card.
-  const [aim, setAimState] = useState<AimTarget | null>(null);
-  const onAimRef = useRef(onAim);
-  onAimRef.current = onAim;
-  const setAim = useCallback((t: AimTarget | null) => {
-    setAimState(t);
-    onAimRef.current?.(t?.key ?? null);
-    if (t) requestAnimationFrame(() => input.current?.focus());
-  }, []);
-
   // A turn takes messages until its result; after that a message waits to be its next turn. A turn the
   // usage limit sent back to the queue starts again at a new init, so only a result after it counts.
   const attempt = live ? live.events.slice(live.events.map((ev) => ev.type).lastIndexOf("init") + 1) : [];
@@ -135,7 +121,7 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
     kept.current = { el, top: el.getBoundingClientRect().top };
     requestAnimationFrame(() => requestAnimationFrame(() => { kept.current = null; }));
   }, []);
-  useImperativeHandle(ref, () => ({ prefill, aim: setAim, focus, keep }), [prefill, setAim, focus, keep]);
+  useImperativeHandle(ref, () => ({ prefill, focus, keep }), [prefill, focus, keep]);
 
   useEffect(() => { setDraft(draftKey, text); }, [draftKey, text]);
 
@@ -247,27 +233,6 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
 
   const send = async (to = onSend) => {
     const body = text.trim();
-    if (aim) {
-      if (!body || sending) return;
-      // The words go to the card at once: the composer clears and the card shows them on their way, with Undo. If they
-      // do not go (Undo, or a failure), they come back here, aimed at the same card.
-      const target = aim;
-      setSendError(null);
-      setDraft(draftKey, "");
-      setText("");
-      setAim(null);
-      try {
-        if (!(await target.send(body))) {
-          setText((cur) => (cur.trim() ? cur : body));
-          setAim(target);
-        }
-      } catch (err) {
-        setSendError(errorMessage(err));
-        setText((cur) => (cur.trim() ? cur : body));
-        setAim(target);
-      }
-      return;
-    }
     if (!hasContent || sending) return;
     setSending(true);
     setSendError(null);
@@ -319,18 +284,10 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
       </div>
       <div className="composer-wrap">
         {sendError ? <ErrorNote text={sendError} /> : null}
-        {cardNote && text.trim() && !aim ? <p className="composer-note enter-fade" role="status"><Icon name="alert" size={13} /> {cardNote}</p> : null}
+        {itemComments && !text.includes(itemComments) && <button type="button" className="btn btn-ghost btn-sm" disabled={sending}
+          onClick={() => prefill([text, itemComments].filter(Boolean).join("\n"))}>Add item comments to message</button>}
+        {cardNote && text.trim() ? <p className="composer-note enter-fade" role="status"><Icon name="alert" size={13} /> {cardNote}</p> : null}
         <div className="composer-stack">
-        {aim ? (
-          <div className="composer-aim enter-fade">
-            <Icon name="reply" size={14} />
-            <span className="composer-aim-what"><span className="muted">Answering</span> <b>{aim.label}</b></span>
-            <button type="button" className="btn btn-ghost btn-sm" disabled={sending || !text.trim()} data-tip="Sends it as a question. The card stays open."
-              onClick={async () => { const t = text.trim(); if (t && await aim.ask(t)) { setText(""); setDraft(draftKey, ""); } }}>Ask instead</button>
-            <button type="button" className="btn btn-ghost btn-sm" disabled={sending} data-tip={`${aim.name} sums it up in three short lines. The card stays open.`} onClick={aim.summarise}>Summarise</button>
-            <button type="button" className="btn btn-ghost btn-icon btn-sm" aria-label="Back to the conversation" data-tip="Back to the conversation (Esc)" onClick={() => setAim(null)}><Icon name="close" size={14} /></button>
-          </div>
-        ) : null}
         <div className={`composer ${sending ? "composer-busy" : ""}`}>
           {files.length ? (
             <div className="composer-files">
@@ -347,26 +304,25 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
           <div className="composer-row">
             <textarea
               ref={input} className="composer-input" value={text} disabled={sending} rows={1}
-              placeholder={aim ? `Your answer for ${aim.name}` : !live ? placeholder : steerable && !files.length ? `Message ${name}. They'll see it as they work.` : `Message ${name}. It goes to them as their next turn.`}
+              placeholder={!live ? placeholder : steerable && !files.length ? `Message ${name}. They'll see it as they work.` : `Message ${name}. It goes to them as their next turn.`}
               onChange={(ev) => setText(ev.target.value)}
               onPaste={(ev) => {
                 const pasted = [...ev.clipboardData.files];
                 if (pasted.length) { ev.preventDefault(); addFiles(pasted); }
               }}
               onKeyDown={(ev) => {
-                if (ev.key === "Escape" && aim) { ev.preventDefault(); ev.stopPropagation(); setAim(null); return; }
-                if (ev.key === "Enter" && !ev.shiftKey && !ev.nativeEvent.isComposing) { ev.preventDefault(); void send(onSendDone && !aim && (ev.metaKey || ev.ctrlKey) ? onSendDone : onSend); }
+                if (ev.key === "Enter" && !ev.shiftKey && !ev.nativeEvent.isComposing) { ev.preventDefault(); void send(onSendDone && (ev.metaKey || ev.ctrlKey) ? onSendDone : onSend); }
               }}
               aria-label={placeholder}
             />
             <input ref={picker} type="file" multiple hidden onChange={(ev) => { addFiles([...(ev.target.files ?? [])]); ev.target.value = ""; }} />
             <div className="composer-bar">
-              {live && onStop && !hasContent && !aim ? (
+              {live && onStop && !hasContent ? (
                 <ConfirmButton label="" ariaLabel={`Stop ${name}`} tip={`Stop ${name}`} icon="stop" className="btn btn-icon composer-send composer-stop" size="btn-sm" question={`Stop ${name}?`} confirmLabel="Stop it" onConfirm={onStop} />
               ) : (
                 <button
-                  className={`btn btn-icon btn-sm composer-send ${hasContent ? "composer-send-ready" : ""}`} aria-label={aim ? "Send your answer" : "Send"} disabled={sending || !hasContent} onClick={() => void send()}
-                  data-tip={aim ? "Answers the card (Enter)" : onSendDone ? `Send (Enter). ${MOD} Enter sends and puts it away until the answer needs you.` : "Send (Enter). Shift+Enter adds a new line."}
+                  className={`btn btn-icon btn-sm composer-send ${hasContent ? "composer-send-ready" : ""}`} aria-label="Send" disabled={sending || !hasContent} onClick={() => void send()}
+                  data-tip={onSendDone ? `Send (Enter). ${MOD} Enter sends and puts it away until the answer needs you.` : "Send (Enter). Shift+Enter adds a new line."}
                 >
                   <Icon name="send" size={15} strokeWidth={1.75} />
                 </button>

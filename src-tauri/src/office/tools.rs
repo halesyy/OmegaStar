@@ -529,6 +529,44 @@ impl Office {
         Ok(json!({ "deleted": s.id }))
     }
 
+    /// Check whether a chat is ready for a decision. Return true only for a revision of a decision
+    /// paused in this thread. A routine cannot revise a decision being discussed elsewhere.
+    fn validate_chat_card(&self, run: &Run, card: &Card) -> Result<bool> {
+        if !run.kind.is_conversation() {
+            return Ok(false);
+        }
+        match card.ask {
+            CardAsk::Question => return Err(AppError::invalid("Ask this question in your chat reply. Pin it with chat_plan so it stays visible until answered.")),
+            CardAsk::Choices { .. } | CardAsk::Items { .. } => {}
+            _ => return Ok(false),
+        }
+        if run.chat_plan.as_ref().is_some_and(|p| p.question.is_some()) {
+            return Err(AppError::invalid("The plan still has a question. Wait for a chat reply before requesting approval."));
+        }
+        if card.brief.is_empty() {
+            return Err(AppError::invalid("If the action is ready, include a brief with scope, recommendation, evidence and trade-off. Otherwise continue in chat."));
+        }
+        let thread = Self::thread_in(&self.db(), &run.id)?;
+        let turns = std::iter::once(&thread.root).chain(&thread.replies);
+        let earlier = turns.clone().rev().filter(|r| r.id != run.id && r.state.is_finished());
+        if threads::keeps_question(run) && threads::chat_question(earlier).is_some() {
+            return Err(AppError::invalid("The chat still has an open question. Wait for the owner to answer in chat."));
+        }
+        let paused: Vec<_> = turns
+            .flat_map(Run::open_cards)
+            .filter(|c| c.discussing)
+            .filter_map(|c| c.key.as_deref()?.strip_prefix(ASK))
+            .collect();
+        if paused.is_empty() {
+            return Ok(false);
+        }
+        let key = card.key.as_deref().and_then(|k| k.strip_prefix(ASK));
+        if !key.is_some_and(|key| paused.contains(&key)) {
+            return Err(AppError::invalid(format!("A decision is under discussion. Revise the original key ({}) when ready.", paused.join(", "))));
+        }
+        Ok(true)
+    }
+
     /// Puts something in front of you as a card on the calling run: an item in your Inbox with the answer built in, and a
     /// desktop notification (`ask_card`). A question someone already asked you (same key, or the same chore) joins that
     /// item and notifies nobody again, and so does an edit of the caller's own card about the same thing. A list raised
@@ -554,14 +592,28 @@ impl Office {
         if run.kind.lane() == Lane::Chat {
             return Err(AppError::invalid(format!("Ask {ceo} in your reply instead: a card from this run would not reach them.")));
         }
+        let paused_here = self.validate_chat_card(&run, &card)?;
         let mine = match card.topic() {
             Some(t) => self.own_cards(caller, &t)?,
             None => vec![],
         };
-        let (mine, answered): (Vec<Card>, Vec<Card>) = mine.into_iter().partition(Card::waiting);
+        let (mine, answered): (Vec<Card>, Vec<Card>) = mine.into_iter().filter(|c| card.shares_entry(c)).partition(Card::waiting);
         if mine.is_empty() {
             if let Some(note) = self.settled_since(run.started_at.unwrap_or(run.created_at), &answered, &card, &ceo)? {
                 return Ok(json!({ "notified": false, "note": note }));
+            }
+        }
+        let revising = mine.iter().any(|old| old.discussing);
+        if revising {
+            if !paused_here {
+                return Err(AppError::invalid("This decision is paused. Leave it for the discussion in the original chat."));
+            }
+            if !card.explains_revision() {
+                return Err(AppError::invalid("For this revision include a brief row labelled What changed. If still discussing, reply in chat instead."));
+            }
+            // A revision is the complete new scope. Removed items stay removed, including preselected ones.
+            for old in &mine {
+                cards::share_edits(old, &mut card);
             }
         }
         let open_lists: Vec<Vec<CardItem>> = mine
@@ -572,7 +624,7 @@ impl Office {
             })
             .collect();
         let grown = match &mut card.ask {
-            CardAsk::Items { items, .. } if !open_lists.is_empty() => {
+            CardAsk::Items { items, .. } if !revising && !open_lists.is_empty() => {
                 let raised: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
                 *items = cards::grow(open_lists.into_iter().chain([std::mem::take(items)]))?;
                 let kept: Vec<&str> = items.iter().filter(|i| i.edited && raised.contains(&i.id)).map(|i| i.id.as_str()).collect();
@@ -593,7 +645,8 @@ impl Office {
             (Some((n, kept)), ..) => format!("Added to your open list about this: the card now holds {n} items, one item in {ceo}'s Inbox, and they were not notified again.{kept} Finish this run now; do not wait for it."),
             (_, true, true) => format!("Recorded. {ceo} has been asked. When they press Done, this conversation carries on with a short message. Carry on without it now, or finish."),
             (_, true, false) => format!("{ceo} has already been asked to do this for another run. When they press Done, this conversation carries on too. Carry on without it now, or finish."),
-            _ if news => format!("Recorded. {ceo} sees it in their Inbox until they mark it seen. Nothing comes back to you."),
+            _ if news => format!("Recorded in {ceo}'s Updates. No acknowledgement is needed."),
+            _ if revising => "Revised the pending decision. Wait for a new explicit answer before acting.".to_string(),
             (_, _, true) => "Recorded. They answer on the card, and their answers to this run's cards come back to you in this conversation as one short message. Finish this run now; do not wait for it.".to_string(),
             (_, _, false) => format!("{ceo} already has this question from another run, so it is one item in their Inbox and their answer comes back to you too. Finish this run now; do not wait for it."),
         };
@@ -792,11 +845,13 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             None => false,
         };
         let live = self.in_live_conversation(run_id, at)?;
+        let update = card.ask == CardAsk::News;
         let message = card.message.clone();
         let first = self.raise_card(run_id, card)?;
         let notified = first && !edit && !reclosed && !live;
         if notified {
-            self.sink().notify(&format!("{} needs you", who.name), &message);
+            let title = if update { format!("Update from {}", who.name) } else { format!("{} needs you", who.name) };
+            self.sink().notify(&title, &message);
         }
         Ok((first, notified))
     }
@@ -895,9 +950,9 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     /// on the same thing, so this is the first time you are asked. No desktop notification.
     fn raise_card(&self, run_id: &str, card: Card) -> Result<bool> {
         let topic = card.topic();
-        let same = |c: &Card| c.waiting() && topic.is_some() && c.topic() == topic;
+        let same = |c: &Card| c.waiting() && card.shares_entry(c);
         let waiting = match &topic {
-            Some(t) => self.db().open_topic_runs(t)?.iter().any(|r| r.id != run_id),
+            Some(t) => self.db().open_topic_runs(t)?.iter().any(|r| r.id != run_id && r.cards.iter().any(&same)),
             None => false,
         };
         let asking = lock(&self.0.active).iter().any(|(id, a)| id != run_id && a.cards.iter().any(&same));
@@ -1239,6 +1294,38 @@ you as a new run. Never create the hire any other way."
         Ok(json!({ "withdrawn": p.id }))
     }
 
+    /// Publish the current stages and next question on this turn, independently of Inbox decisions.
+    pub fn chat_plan_tool(&self, caller_run: &str, args: &Value) -> Result<Value> {
+        let mut plan: ChatPlan = serde_json::from_value(args.clone()).map_err(|_| AppError::invalid("Give steps, completed, evidence and a question if waiting."))?;
+        let valid = |line: &str, limit| !line.trim().is_empty() && line.chars().count() <= limit;
+        if plan.steps.len() > 8 || plan.completed > plan.steps.len() || plan.steps.iter().any(|s| !valid(s, 120))
+            || plan.evidence.len() > 6 || plan.evidence.iter().any(|s| !valid(s, 400)) || plan.question.as_ref().is_some_and(|s| !valid(s, 400))
+            || (plan.steps.is_empty() && plan.question.is_none() && plan.evidence.is_empty()) {
+            return Err(AppError::invalid("Give up to eight short steps and their completed count, six sources and one question. Omit unused fields."));
+        }
+        let run = {
+            let db = self.db();
+            let mut run = db.run(caller_run)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
+            if !run.kind.is_conversation() || run.kind.lane() == Lane::Chat {
+                return Err(AppError::invalid("Only use chat_plan in a conversation with the owner."));
+            }
+            if let Some(old) = &run.chat_plan {
+                if plan.steps.is_empty() {
+                    plan.steps.clone_from(&old.steps);
+                    plan.completed = old.completed;
+                }
+                if plan.evidence.is_empty() {
+                    plan.evidence.clone_from(&old.evidence);
+                }
+            }
+            run.chat_plan = Some(plan);
+            db.save_run(&run)?;
+            run
+        };
+        self.sink().run_updated(&run);
+        Ok(json!({ "updated": true }))
+    }
+
     /// Names the thread the calling run is in (`Run::title`, on its first run): the conversation, or the report and
     /// the replies on it. When that first run is the caller, its end saves the name again, so it keeps it.
     pub fn name_thread_tool(&self, caller_run: &str, title: &str) -> Result<Value> {
@@ -1547,7 +1634,7 @@ mod tests {
 
         let back = ask("t", &long, false);
         assert_eq!(back["decision"], "block");
-        assert!(back["reason"].as_str().unwrap().contains("a report in Pat's Inbox has at most 300"), "{back}");
+        assert!(back["reason"].as_str().unwrap().contains("the preview Pat sees has at most 300"), "{back}");
         assert_eq!(ask("t", "Forty jars.", false), json!({}));
         assert_eq!(ask("t", &long, true), json!({}), "once is enough");
         assert_eq!(ask("gone", &long, false), json!({}), "the run is no longer live");
@@ -1774,6 +1861,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_chat_plan_pins_a_question_and_discussion_requires_a_new_brief() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let talk = saved_run(&o.db, &ada, task("Plan"), "Plan a release.", RunState::Succeeded, 5, None);
+        let (office, _) = told_office(&o).await;
+        let id = &talk.id;
+        assert!(office.chat_plan_tool(id, &json!({"steps":["Draft"], "completed":2})).is_err());
+        office.chat_plan_tool(id, &json!({"steps":["Check","Draft"], "completed":1, "evidence":["Checks passed."]})).unwrap();
+        office.chat_plan_tool(id, &json!({"question":"Which audience?"})).unwrap();
+        let plan = office.run(id).unwrap().chat_plan.unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(plan.question.as_deref(), Some("Which audience?"));
+        let question = json!({"question":true, "key":"release", "message":"Which audience?"});
+        assert!(office.notify_tool(id, &ada, &question).unwrap_err().message.contains("chat reply"));
+        let mut decision = json!({"choices":[{"label":"Publish","recommended":true}], "key":"release", "message":"Publish the release notes?"});
+        assert!(office.notify_tool(id, &ada, &decision).unwrap_err().message.contains("question"));
+        let reply = RunKind::Reply { to_run_id: id.clone(), label: "Plan".into(), task: true, card: false };
+        let note = saved_run(&o.db, &ada, reply, "Shared note (for discussion only)\nCheck the release title.", RunState::Succeeded, 3, None);
+        let mut with_brief = decision.clone();
+        with_brief["brief"] = json!([{"label":"Scope", "text":"All subscribers."}]);
+        assert!(office.notify_tool(&note.id, &ada, &with_brief).unwrap_err().message.contains("open question"));
+        office.chat_plan_tool(id, &json!({"steps":["Check","Draft"], "completed":2})).unwrap();
+        assert!(office.notify_tool(id, &ada, &decision).unwrap_err().message.contains("brief"));
+        decision["brief"] = json!([{"label":"Scope", "text":"All subscribers."}]);
+        office.notify_tool(id, &ada, &decision).unwrap();
+        office.set_discussion(id, true).unwrap();
+        assert!(office.notify_tool(id, &ada, &decision).unwrap_err().message.contains("What changed"));
+        decision["key"] = json!("another-draft");
+        assert!(office.notify_tool(id, &ada, &decision).unwrap_err().message.contains("original key"));
+        decision["key"] = json!("release");
+        decision["brief"] = json!([{"label":"What changed", "text":"Limited to the pilot."}]);
+        let other = saved_run(&o.db, &ada, task("Another chat"), "Another project.", RunState::Succeeded, 2, None);
+        assert!(office.notify_tool(&other.id, &ada, &decision).unwrap_err().message.contains("original chat"));
+        office.notify_tool(id, &ada, &decision).unwrap();
+        let cards = office.run(id).unwrap().cards;
+        assert_eq!(cards.len(), 1);
+        assert!(!cards[0].discussing);
+        assert_eq!(cards[0].brief[0].text, "Limited to the pilot.");
+    }
+
+    #[tokio::test]
+    async fn an_update_and_a_revision_keep_their_own_scope_on_the_same_topic() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let first = saved_run(&o.db, &ada, RunKind::Manual, "Check the release.", RunState::Succeeded, 15, None);
+        let office = held_office(&o).await;
+        let list = json!({
+            "key": "release", "message": "Publish these notices?",
+            "items": [{"id":"Public","text":"Public draft.","recommended":true}, {"id":"Pilot","text":"Pilot draft."}]
+        });
+        office.notify_tool(&first.id, &ada, &list).unwrap();
+        office.set_discussion(&first.id, true).unwrap();
+        office.notify_tool(&first.id, &ada, &json!({"key":"release", "message":"Pilot tests passed.", "news":true})).unwrap();
+        let cards = office.run(&first.id).unwrap().cards;
+        assert_eq!(cards.len(), 2);
+        assert!(cards[0].discussing && cards[1].ask == CardAsk::News);
+        assert!(office.answer_card(&first.id, 1, CardReply::Seen).unwrap().is_empty());
+        let original = office.run(&first.id).unwrap().cards.remove(0);
+        assert!(original.discussing && original.is_open());
+
+        let reply = RunKind::Reply { to_run_id: first.id, label: "Release".into(), task: false, card: false };
+        let next = saved_run(&o.db, &ada, reply, "Remove the public notice.", RunState::Succeeded, 1, None);
+        office.notify_tool(&next.id, &ada, &json!({
+            "key":"release", "message":"Publish the pilot notice?",
+            "brief":[{"label":"What changed","text":"Removed the public notice."}],
+            "items":[{"id":"Pilot","text":"Revised pilot draft."}]
+        })).unwrap();
+        let revised = office.run(&next.id).unwrap().cards.remove(0);
+        assert!(revised.is_open() && !revised.discussing);
+        let CardAsk::Items { items, .. } = revised.ask else { panic!("expected revised items") };
+        assert_eq!(items.len(), 1, "removed recommendations must stay out");
+        assert_eq!(items[0].id, "Pilot");
+    }
+
+    #[tokio::test]
     async fn a_list_grows_and_an_edit_notifies_nobody_again() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);
@@ -1896,7 +2058,7 @@ mod tests {
         raise(&asker, &list(&["pr:9"]));
         assert_eq!(open(&asker), 1);
         let v = raise(&asker, &json!({ "message": "PR 1 is live", "key": "pr:1", "news": true }));
-        assert!(v["note"].as_str().unwrap().starts_with("Recorded."), "{v}");
+        assert!(v["note"].as_str().unwrap().contains("Updates"), "{v}");
     }
 
     #[tokio::test]
@@ -1969,7 +2131,10 @@ mod tests {
         let fresh = saved_run(&o.db, &ada, task("The offsite"), "Plan the offsite.", RunState::Succeeded, 5, None);
         let old = saved_run(&o.db, &ada, task("The rota"), "Plan the rota.", RunState::Succeeded, 60, None);
         let (office, told) = told_office(&o).await;
-        let ask = |message: &str, key: &str| json!({ "message": message, "key": key, "choices": [{ "label": "Go ahead" }] });
+        let ask = |message: &str, key: &str| json!({
+            "message": message, "key": key, "choices": [{ "label": "Go ahead" }],
+            "brief": [{ "label": "Evidence", "text": "The team confirmed availability." }]
+        });
         assert_eq!(office.notify_tool(&fresh.id, &ada, &ask("Book the hall?", "hall")).unwrap()["notified"], false, "you wrote in it 5 minutes ago");
         assert_eq!(office.notify_tool(&old.id, &ada, &ask("Swap the Friday shift?", "shift")).unwrap()["notified"], true);
         let mut replied = saved(&o.db, &old.id);

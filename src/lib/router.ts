@@ -11,6 +11,7 @@ export type InboxView = "inbox" | "snoozed" | "archive";
 const INBOX_VIEWS: InboxView[] = ["inbox", "snoozed", "archive"];
 
 export type Route =
+  | { page: "chats" }
   /** The org chart, with a member's page open. `tab` is the part of the page to land on; under "skills", `focus` says
    *  which file or change is open, and under "work" which schedule to mark (`sched~<id>`). */
   | { page: "org"; memberId: string | null; tab: PanelTab | null; focus: string | null }
@@ -32,6 +33,7 @@ const TABS: PanelTab[] = ["job", "work", "skills", "profile"];
 function parseHash(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decoded);
   switch (parts[0]) {
+    case "chats": return { page: "chats" };
     case "inbox": return { page: "inbox", view: INBOX_VIEWS.find((v) => v === parts[1]) ?? "inbox", item: parts[2] ?? null };
     // Old links: the Activity page's numbers and the Analytics page are the Usage page now.
     case "usage": case "analytics": return { page: "usage" };

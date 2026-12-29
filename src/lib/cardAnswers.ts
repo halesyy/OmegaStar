@@ -1,3 +1,4 @@
+import { saveReview } from "./reviewDrafts";
 import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, Run } from "../api/types";
 import { whenInline } from "./format";
@@ -34,10 +35,10 @@ export function undoLatest(): boolean {
   return !!p;
 }
 
-/** Your own words that ask something: they answer the card, but its row stays in the Inbox for the reply. */
+/** An explicit written answer that also asks for a reply keeps the conversation open. */
 export const asksBack = (reply: CardReply): boolean => reply.type === "text" && asks(reply.text);
 
-/** One of `run`'s cards was answered with a question in your own words, so its row waits in the Inbox for the reply. */
+/** One of these answers asks for a follow-up in chat. */
 export const askedBack = (run: Run): boolean => run.cards.some((c) => c.answer?.how === "typed" && asks(c.answer.text));
 
 /** Your answer on the card at `index` of `run`'s cards. It waits `UNDO_MS`, shown as on its way with Undo, then goes,
@@ -65,6 +66,7 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
   let replies: Run[];
   try {
     replies = await call("answer_card", { runId: run.id, card: index, answer: reply });
+    if (card?.ask.type === "items" && reply.type !== "later") saveReview(run.id, index, null);
   } catch (err) {
     forget();
     toast(errorMessage(err), "err");
@@ -87,7 +89,7 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
     page && reply.type === "choice" ? `${name}'s new ${page.skill} page is in.`
     : page && reply.type === "reject" ? `${name}'s ${page.skill} page stays as it is.`
     : reply.type === "choice" ? `Sent to ${to}: ${ask?.type === "choices" ? ask.choices[reply.index] : ""}.`
-    : asksBack(reply) ? `Sent to ${to}. The answer comes back to your Inbox.`
+    : asksBack(reply) ? `Sent to ${to}. The answer will appear in Chats.`
     : reply.type === "items" || reply.type === "text" ? `Sent to ${to}.`
     : reply.type === "done" ? (replies.length > 1 ? `Done. ${replies.length} runs carry on.` : `Done. ${name} carries on.`)
     : reply.type === "cant" ? `Sent to ${to}: you can't do it.`
@@ -113,38 +115,11 @@ function saying(card: Card | undefined, reply: CardReply): string {
     }
     case "done": return "Done";
     case "cant": return "Can't do this";
-    case "seen": return "Got it";
+    case "seen": return "Update archived";
     case "dismiss": return "Not now";
     case "reject": return card?.proposal?.type === "resume" ? "Dismiss" : "No";
     case "later": return card?.timesBack ? "Later (parks it)" : `Later (${backDay(reply.until)})`;
     case "text":
     case "ask": return `"${reply.text}"`;
-  }
-}
-
-/** A question about the card at `index` of run `runId`'s cards. It answers nothing, so it goes straight to them and the
- *  card stays where it is. Resolves whether it went, having said why when it did not. */
-export async function askAboutCard(runId: string, index: number, name: string, text: string): Promise<boolean> {
-  try {
-    await call("answer_card", { runId, card: index, answer: { type: "ask", text } });
-    toast(`Asked ${name}. The card stays open until you answer it.`, "ok");
-    return true;
-  } catch (err) {
-    toast(errorMessage(err), "err");
-    return false;
-  }
-}
-
-/** Your words about every card run `runId` still waits on, a question or more to go on. Like `askAboutCard` it answers
- *  nothing, so it goes straight to them and every card stays where it is. Resolves whether it went, having said why
- *  when it did not. */
-export async function askAboutCards(runId: string, name: string, text: string): Promise<boolean> {
-  try {
-    await call("ask_about_cards", { runId, text });
-    toast(`Sent to ${name}. Nothing is answered yet.`, "ok");
-    return true;
-  } catch (err) {
-    toast(errorMessage(err), "err");
-    return false;
   }
 }

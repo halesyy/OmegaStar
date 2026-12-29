@@ -3,7 +3,7 @@
 // and answering it answers them all; where one of them offers other choices, their card shows in it too. Runs that
 // didn't finish on the same error close together are one entry. Pure.
 import type { Card, Run, Thread } from "../api/types";
-import { activityAt, blockedNow, broken, flags, latestFinished, rowThreads, STREAK, tidyAsks, topic, type OpenCard } from "./threads.ts";
+import { blockedNow, broken, flags, isLive, latestFinished, rowThreads, STREAK, tidyAsks, topic, type OpenCard } from "./threads.ts";
 
 /** Something waiting on you in a row (`item`). `thread`: the row's thread it is in; `run`: the run it is about. */
 export type Decision<T> = { id: string; item: T; thread: Thread; run: Run } & (
@@ -42,7 +42,13 @@ function rowDecisions<T extends { thread: Thread }>(item: T): Decision<T>[] {
   const out: Decision<T>[] = [];
   for (const x of open) {
     for (const run of [...x.replies].reverse().concat(x.root)) {
-      const cards = unsent(run);
+      if (isLive(run)) continue;
+      const pending = unsent(run).filter((c) => !c.card.discussing);
+      // Material outcomes stand on their own, even beside an action in the very same run.
+      for (const c of pending.filter((c) => c.card.ask.type === "news" && !c.card.answer)) {
+        out.push({ type: "card", id: `${run.id}:news:${c.index}`, item, thread: x, run, cards: [c], also: [], differ: [], joined: [] });
+      }
+      const cards = pending.filter((c) => c.card.ask.type !== "news");
       if (cards.some((c) => !c.card.answer)) out.push({ type: "card", id: `${run.id}:cards`, item, thread: x, run, cards, also: [], differ: [], joined: [] });
     }
     const last = latestFinished(x);
@@ -71,9 +77,14 @@ const differs = (a: Card, b: Card): boolean => JSON.stringify(a.ask) !== JSON.st
 export function decisions<T extends { thread: Thread }>(items: T[]): Decision<T>[] {
   const all = items.flatMap(rowDecisions);
   const first = new Map<string, CardDecision<T>>();
+  // Updates and decisions can refer to the same topic without answering each other.
+  const groupKey = (c: Card) => {
+    const key = topic(c);
+    return key && c.ask.type === "news" ? `news/${key}` : key;
+  };
   const claim = (d: CardDecision<T>) => {
     for (const c of d.cards) {
-      const key = c.card.answer ? null : topic(c.card);
+      const key = c.card.answer ? null : groupKey(c.card);
       if (key && !first.has(key)) first.set(key, d);
     }
   };
@@ -81,10 +92,10 @@ export function decisions<T extends { thread: Thread }>(items: T[]): Decision<T>
   const out: Decision<T>[] = [];
   for (const d of all) {
     if (d.type === "card" && d.cards.length === 1) {
-      const key = topic(d.cards[0].card);
+      const key = groupKey(d.cards[0].card);
       const seen = key ? first.get(key) : undefined;
       if (seen) {
-        const theirs = seen.cards.find((c) => !c.card.answer && topic(c.card) === key);
+        const theirs = seen.cards.find((c) => !c.card.answer && groupKey(c.card) === key);
         if (theirs && differs(theirs.card, d.cards[0].card)) seen.differ.push(d.cards[0]);
         else seen.also.push(d.run);
         if (all.every((x) => x === d || x.item !== d.item)) seen.joined.push(d.item);
@@ -152,12 +163,19 @@ function about<T>(d: Decision<T>): string | null {
   return c.key.slice("ask:".length).split(":")[0] || null;
 }
 
-/** The Inbox in two lists. Decisions (cards, blocks, failures, proposals, flags), oldest waiting first, with one
- *  employee's choice cards about the same thing together in a `Group` where the first of them waits; and Replies
- *  (the employee answered you), newest first. */
-export function inboxLists<T>(ds: Decision<T>[]): { decisions: (Decision<T> | Group<T>)[]; replies: Decision<T>[] } {
-  const waiting = ds.filter((d) => d.type !== "answered").sort((a, b) => since(a).localeCompare(since(b)));
-  const replies = ds.filter((d) => d.type === "answered").sort((a, b) => activityAt(b.thread).localeCompare(activityAt(a.thread)));
+/** A material outcome needs no acknowledgement. Ordinary conversation lives in Chats. */
+export const isUpdate = <T>(d: Decision<T>): boolean => d.type === "card" && d.cards[0].card.ask.type === "news";
+
+/** Find the visible entry for this run even when another employee leads the same topic. */
+export function entryFor<T>(list: Decision<T>[], run: Run, update: boolean): string | null {
+  return list.find((d) => d.type === "card" && isUpdate(d) === update &&
+    (d.run.id === run.id || d.also.some((r) => r.id === run.id) || d.differ.some((c) => c.run.id === run.id)))?.id ?? null;
+}
+
+/** Decisions oldest first, updates newest first. */
+export function inboxLists<T>(ds: Decision<T>[]): { decisions: (Decision<T> | Group<T>)[]; updates: Decision<T>[] } {
+  const waiting = ds.filter((d) => d.type !== "answered" && !isUpdate(d)).sort((a, b) => since(a).localeCompare(since(b)));
+  const updates = ds.filter(isUpdate).sort((a, b) => since(b).localeCompare(since(a)));
   const key = (d: Decision<T>) => {
     const a = about(d);
     return a ? `${d.run.employeeId}:${a}` : null;
@@ -183,14 +201,14 @@ export function inboxLists<T>(ds: Decision<T>[]): { decisions: (Decision<T> | Gr
       out.push(ng);
     }
   }
-  return { decisions: out, replies };
+  return { decisions: out, updates };
 }
 
 /** A row with the parts of its `Status` that say which view it sits in. */
 type Placed = { thread: Thread; status: { inbox: boolean; state: string; snoozedUntil: string | null } };
 
 /** The Inbox view's decisions: those of the rows in the Inbox, in its order. */
-export const inInbox = <T extends Placed>(items: T[]): Decision<T>[] => decisions(items.filter((i) => i.status.inbox));
+export const inInbox = <T extends Placed>(items: T[]): Decision<T>[] => decisions(items.filter((i) => i.status.inbox)).filter((d) => d.type !== "answered");
 
 /** The Later view's decisions: those of the rows put away until a time (snoozed), soonest back first. Cards you
  *  parked are listed apart, by run. */

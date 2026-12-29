@@ -482,6 +482,10 @@ export function fullOffice(): World {
     { type: "skillChanged", skill: "price-changes", file: "SKILL.md", change: "added" },
     said(planAnswer), done(plan),
   ];
+  plan.chatPlan = {
+    steps: ["Agree the price", "Check billing and support", "Prepare the rollout"], completed: 1,
+    evidence: ["The monthly rate moves from $29 to $34."], question: null,
+  };
   const planLive = add(mk("plan-2", "juniper", { type: "reply", toRunId: "plan-1", label: "March price change plan", task: true, card: false },
     "Yes, go ahead. Draft the email and check the billing side with Otto.", { state: "running", end: ago(3) }));
   w.events[planLive.id] = [
@@ -535,7 +539,13 @@ export function fullOffice(): World {
   ].join("\n\n");
   const slow = add(mk("slow-1", "otto", { type: "task", label: "Why was the site slow on Tuesday?", from: null, context: "" },
     "The booking page felt slow on Tuesday evening. What happened?", { end: ago(118), mins: 9, title: "Slow booking page on Tuesday evening, between six and seven, while studios opened next week's classes", summary: slowAnswer }));
-  w.events[slow.id] = [init(8), said("Looking at Tuesday evening's traces."), ...tool("s1", "Bash", "kubectl logs deploy/web --since=48h | grep slow", "212 slow requests"), ...tool("s2", "Bash", "psql -f explain-bookings.sql", "Seq scan on bookings"), ...tool("s3", "Edit", "infra/migrations/0142_bookings_starts_at.sql", "Added"), said(slowAnswer), done(slow)];
+  slow.chatPlan = {
+    steps: ["Trace the booking delay", "Speed up the booking page", "Decide when to tune reports"], completed: 2,
+    evidence: ["Tuesday's trace shows 212 slow requests.", "The query plan showed a full scan of bookings."],
+    question: "Should we tune the monthly report now or wait for the next peak?",
+  };
+  slow.summary += "\n\n" + slow.chatPlan.question;
+  w.events[slow.id] = [init(8), said("Looking at Tuesday evening's traces."), ...tool("s1", "Bash", "kubectl logs deploy/web --since=48h | grep slow", "212 slow requests"), ...tool("s2", "Bash", "psql -f explain-bookings.sql", "Seq scan on bookings"), ...tool("s3", "Edit", "infra/migrations/0142_bookings_starts_at.sql", "Added"), said(slow.summary ?? slowAnswer), done(slow)];
   // Juniper's booking page check, most mornings this week: quiet, each one fine.
   for (let d = 0; d <= 6; d++) {
     if (Date.parse(onDay(-d, 7, 34)) < NOW) add(mk(`booking-${d}`, "juniper", sched(S.booking, onDay(-d, 7, 30)), S.booking.instruction, { end: onDay(-d, 7, 34), mins: 4, costUsd: 0.3, summary: "Every studio's booking page loads and each deposit went through and was refunded." }));
@@ -628,6 +638,10 @@ export function fullOffice(): World {
   const refundRoot = add(mk("refund-1", "mae", { type: "task", label: "Refund policy wording", from: null, context: "" },
     "Can you rewrite the refund policy on the help centre? It's long and reads like a contract.", { end: onDay(-1, 15, 12), mins: 7, title: "Refund policy wording",
     summary: "Here's a shorter version. Two paragraphs instead of seven, and it says what happens before the fine print:\n\n> If a class is cancelled, you get your credit back straight away. For anything else, reply to your booking email within 14 days and we'll sort it out.\n\nIt's live as a draft on the help centre. Want me to publish it?" }));
+  refundRoot.chatPlan = {
+    steps: ["Review the existing policy", "Publish the revised wording", "Confirm who can approve refunds"],
+    completed: 2, question: null, evidence: ["The help centre now explains the 14-day refund window.", "Support can approve refunds below $50."],
+  };
   w.events[refundRoot.id] = [init(9), ...tool("f1", "Read", "help-centre/policies/refunds.md", "71 lines"), ...tool("f2", "Write", "help-centre/drafts/refunds.md", "Saved"), said(refundRoot.summary ?? ""), done(refundRoot)];
   // Ends as a turn often does: a line that it is updating its skill, the skill edit, then the answer.
   const refundAnswer = "Published. I've written the $50 rule into my refunds skill.\n\nOne question, since it affects everyone who talks to studios:";
@@ -636,6 +650,13 @@ export function fullOffice(): World {
     summary: refundAnswer,
     skillChanges: [{ skill: "refunds", file: "SKILL.md", change: "modified" }],
     cards: [card("Add this to the company page so everyone follows it?", { type: "choices", choices: ["Add it", "Keep it to support"], recommended: 0, details: [] }, {
+      why: "The policy is live. Decide whether the same limit should apply across the company.",
+      brief: [
+        { label: "Recommendation", text: "Record the limit on the company page so everyone gives studios the same answer.", shows: null },
+        { label: "Evidence", text: "The support procedure already allows refunds under $50. The help centre explains the timing.", shows: null },
+        { label: "Trade-off", text: "Extending the rule lets other teams act independently. Keeping it in support preserves a single point of review.", shows: null },
+        { label: "Scope", text: "Only the company page will change. No refunds will be issued.", shows: null },
+      ],
       key: "ask:refund-rule", proposal: { type: "companyLine", section: "How things work here", line: "- Refunds under $50 are approved without asking. Anything bigger goes to Maren.", replaces: [] },
     })],
   }), [

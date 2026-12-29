@@ -4,14 +4,14 @@ import type { EmployeeView, NewAttachment, Run, Thread } from "../../api/types";
 import { capitalize, firstName, relTime, typing } from "../../lib/format";
 import { fileConversations, useOrg, useQuery, type Conversation } from "../../lib/hooks";
 import { closeReader, openReader, ReaderContext, useReaderPath, type ReaderOpener } from "../../lib/reader";
+import { reviewNotes } from "../../lib/reviewDrafts";
 import { snoozePresets } from "../../lib/status";
 import { toast } from "../../lib/toasts";
 import { didNotFinish, flags, isLive, isOpen, isStreak, startedByYou, tidyAsks } from "../../lib/threads";
-import { CardAim, RunCards, type AimTarget } from "./CardView";
+import { RunCards } from "./CardView";
 import { LaterPreset } from "./LaterMenu";
 import { RowHistory } from "./RowHistory";
-import { BlockedCard } from "../BlockedCard";
-import { TidyProposal } from "../TidyProposal";
+import { ReviewLink } from "./ChatDecision";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { Visual } from "../Visual";
@@ -54,8 +54,6 @@ export function ThreadView({ e, rootId, thread, row, onSendDone, autoFocus = tru
   const { turns, error, reload, appendRun } = thread;
   const surface = useRef<ChatSurfaceHandle>(null);
   const [all, setAll] = useState(false);
-  const [aimed, setAimed] = useState<string | null>(null);
-  const aimer = useMemo(() => ({ aim: (t: AimTarget | null) => surface.current?.aim(t), aimed }), [aimed]);
   const root = turns?.[0]?.run;
   const replies = turns?.slice(1) ?? [];
   const live = turns?.find((t) => t.run.state === "running") ?? turns?.find((t) => isLive(t.run));
@@ -81,20 +79,19 @@ export function ThreadView({ e, rootId, thread, row, onSendDone, autoFocus = tru
   }, []);
   useEffect(() => {
     if (!readerPath) return;
-    // Ahead of the Inbox's own Escape. Not while a popover, lightbox or sheet is open, nor in a field that uses the
-    // key: the composer uses it only to stop answering a card.
+    // Popovers, sheets and editors handle Escape first.
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key !== "Escape" || ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey) return;
       if (document.querySelector('[aria-modal="true"], .popover')) return;
       const t = ev.target instanceof Element ? ev.target : null;
       if (t?.closest("[data-esc-stop], [role='dialog']")) return;
-      if (typing(t) && (aimed || !t?.closest(".composer-wrap"))) return;
+      if (typing(t) && !t?.closest(".composer-wrap")) return;
       ev.preventDefault();
       close();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [readerPath, aimed, close]);
+  }, [readerPath, close]);
 
   const liveKey = turns ? `${turns.length}:${turns[turns.length - 1]?.events.length}:${turns[turns.length - 1]?.live.length}` : "";
 
@@ -153,10 +150,10 @@ export function ThreadView({ e, rootId, thread, row, onSendDone, autoFocus = tru
   return (
     <div ref={box} className={`thread ${readerPath ? "thread-reading" : ""}`}>
       <ReaderContext.Provider value={reader}>
-      <CardAim.Provider value={aimer}>
       <ChatSurface
-        ref={surface} e={e} live={live} draftKey={`thread:${rootId}`} scrollKey={liveKey} onAim={setAimed}
-        placeholder={placeholder} cardNote={carded ? "This won't answer the card above." : null} onSend={send} onSendDone={carded ? undefined : onSendDone ?? undefined} onStop={stop} autoFocus={autoFocus}
+        ref={surface} e={e} live={live} draftKey={`thread:${rootId}`} scrollKey={liveKey}
+        itemComments={carded ? reviewNotes(turns.map((t) => t.run)) : ""}
+        placeholder={placeholder} cardNote={carded ? "Chat messages never approve a decision." : null} onSend={send} onSendDone={carded ? undefined : onSendDone ?? undefined} onStop={stop} autoFocus={autoFocus}
       >
         <div className="chat-inner">
           {row && row.related.length ? <RowHistory t={row} employees={snap?.employees ?? []} people={snap?.people ?? []} retry={streak && retry && tail.id === root.id ? <RetryButton run={root} name={name} /> : null}
@@ -168,15 +165,14 @@ export function ThreadView({ e, rootId, thread, row, onSendDone, autoFocus = tru
               <>
                 <Flags run={t.run} />
                 <RunCards run={t.run} e={e} />
-                {i === visible.length - 1 && t.run.denials.length > 0 && t.run.endedAt && !archived ? <BlockedCard run={t.run} employee={e} /> : null}
+                {i === visible.length - 1 && t.run.denials.length > 0 && t.run.endedAt && !archived ? <ReviewLink run={t.run} type="blocked" /> : null}
                 {retry && t.run.id === tail.id ? <div className="thread-retry"><RetryButton run={t.run} name={name} /></div> : null}
               </>
             )} />
           ))}
-          {proposal ? <TidyProposal run={root} employee={e} answering={replies.some((t) => isLive(t.run))} onReply={() => surface.current?.focus()} /> : null}
+          {proposal ? <ReviewLink run={root} type="proposal" /> : null}
         </div>
       </ChatSurface>
-      </CardAim.Provider>
       {readerPath ? <ReaderPane path={readerPath} onClose={close} /> : null}
       </ReaderContext.Provider>
     </div>
@@ -247,7 +243,7 @@ function ReportTurn({ turn, e, blocked, retry, streak = false, earlier = false }
           <Flags run={root} />
           <RunCards run={root} e={e} />
           {retry ? <div className="thread-retry"><RetryButton run={root} name={firstName(e.name)} /></div> : null}
-          {blocked && root.denials.length > 0 ? <BlockedCard run={root} employee={e} /> : null}
+          {blocked && root.denials.length > 0 ? <ReviewLink run={root} type="blocked" /> : null}
           <WhatIChanged run={root} />
         </div>
       </div>

@@ -3,7 +3,7 @@ import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, EmployeeView, HireProposal, Run, Thread } from "../api/types";
 import { answerCard, answering, askedBack, asksBack, undoAnswer, undoLatest, UNDO_MS } from "../lib/cardAnswers";
 import { saveEdits } from "../lib/cardEdits";
-import { inboxLists, inInbox, inLater, rowsOf, type Decision } from "../lib/decisions";
+import { inboxLists, inInbox, inLater, isUpdate, rowsOf, type Decision } from "../lib/decisions";
 import { dayHeading, firstName, typing, whenInline } from "../lib/format";
 import { refreshConversations, useOrg, useProposals, useQuery } from "../lib/hooks";
 import { setMark } from "../lib/marks";
@@ -64,7 +64,7 @@ const KEYS: [ReactNode, string][] = [
   [<>{kbd("1")} to {kbd("4")}</>, "Pick that choice"],
   [kbd("L"), "Later"],
   [kbd("X"), "No, Can't do this, Not now or Decline"],
-  [kbd("R"), "Reply in your own words"],
+  [kbd("R"), "Discuss or answer a question"],
   [kbd("E"), "Archive, or in the Archive reopen"],
   [kbd("Z"), "Undo your last answer before it goes"],
   [kbd("Esc"), "Back to the list"],
@@ -87,7 +87,7 @@ function said(card: Card | undefined, reply: CardReply, who: string): string {
     case "items": return `To ${who}: ${a?.type === "items" ? `${a.verb} ${reply.picks.filter((p) => p.tick).length}` : "your picks"}`;
     case "done": return `Done. ${who} carries on.`;
     case "cant": return `Told ${who} you can't.`;
-    case "seen": return "Got it";
+    case "seen": return "Update archived";
     case "dismiss": return "Not now";
     case "reject": return `No. ${who} drops it.`;
     case "later": return card?.timesBack ? "Parked in Later. It won't come back by itself." : `Later. Back ${whenInline(reply.until)}.`;
@@ -110,7 +110,7 @@ function inPlace(before: string[], now: Row[], extra: Map<string, Row>): Row[] {
 }
 
 /** The Inbox: what needs you, one item at a time. The list on the left says how many wait and holds every row (what
- *  OmegaStar itself needs first, then hire proposals, then decisions oldest waiting first, then replies newest first);
+ *  OmegaStar itself needs first, then hire proposals, then decisions oldest waiting first, then updates newest first);
  *  the item you are on is open on the right, its question and one short text above, and its answers straight under
  *  them, the main one on Enter; they stay in view when the item is taller than the window. Settling an item takes it
  *  out of the list at once (an answer still inside its Undo window included, with Undo in a toast), and the next rises
@@ -168,7 +168,7 @@ export function InboxScreen() {
       ...(alerts.data ?? []).map((a): Row => ({ kind: "alert", id: alertId(a), a })).filter((r) => !pending.has(r.id)),
       ...proposals.filter((p) => !pending.has(p.id)).map((p): Row => ({ kind: "hire", id: p.id, p })),
       ...lists.decisions.flatMap((x): Row[] => (x.type === "group" ? x.decisions.map((d) => ({ kind: "decision", id: d.id, d, group: x })) : [{ kind: "decision", id: x.id, d: x, group: null }])),
-      ...lists.replies.map((d): Row => ({ kind: "decision", id: d.id, d, group: null })),
+      ...lists.updates.map((d): Row => ({ kind: "decision", id: d.id, d, group: null })),
     ];
   }, [inboxDecisions, allProposals, proposals, pending, alerts.data, alerts.error]);
   // Later: what comes back at a time you picked, soonest first, then the cards you parked, newest first.
@@ -189,7 +189,9 @@ export function InboxScreen() {
     return id ? employees.find((x) => x.id === id)?.name ?? LEFT : null;
   };
   const group = grouping === "project" ? { of: projectOfRow, last: NO_PROJECT } : grouping === "owner" ? { of: ownerOfRow, last: LEFT } : null;
-  const groupOf = group?.of ?? null;
+  const update = (r: Row) => r.kind === "decision" && isUpdate(r.d);
+  const section = (r: Row) => update(r) ? "Updates" : "Decisions";
+  const groupOf = group ? (r: Row) => [group.of(r), section(r)].filter(Boolean).join(" · ") : section;
   const viewRows: Row[] | null =
     view === "inbox" ? (group && inboxRows ? grouped(inboxRows, group.of, group.last).rows : inboxRows)
     : view === "snoozed" ? laterRows
@@ -224,8 +226,9 @@ export function InboxScreen() {
   const live = shownRows?.filter((r) => !held.current.has(r.id)) ?? [];
   // The counts per project over a grouped Inbox count what the list shows, less the rows that already
   // left, just as the headings do, so the two always agree.
-  const projects = view === "inbox" && groupOf ? grouped(live, projectOfRow, NO_PROJECT).groups : [];
-  const inboxCount = inboxRows?.length ?? 0;
+  const projects = view === "inbox" && group ? grouped(live, projectOfRow, NO_PROJECT).groups : [];
+  const inboxCount = inboxRows?.filter((r) => !update(r)).length ?? 0;
+  const updates = live.filter(update);
 
   // ---------------------------------------------------------------- the open item
   const wanted = routeItem ?? lastOpen.get(view) ?? null;
@@ -347,7 +350,7 @@ export function InboxScreen() {
       // news asks nothing. Another's card under the same question answers that one only, so the entry stays. A question
       // in your own words, on this card or an earlier one, keeps it too, for the reply.
       answer: async (run, index, reply) => {
-        const last = (run === d.run || (d.type === "card" && d.cards.length === 1))
+        const last = reply.type === "seen" || (run === d.run || (d.type === "card" && d.cards.length === 1))
           && !run.cards.some((c, i) => i !== index && isOpen(c) && !answering(run.id, i)) && !asksBack(reply) && !askedBack(run);
         if (!last) {
           await answerCard(run, index, reply, name(run));
@@ -514,6 +517,10 @@ export function InboxScreen() {
           }
           if (row?.kind !== "decision") return;
           const d = row.d;
+          if (d.type === "card" && isUpdate(d)) {
+            void L.detailCtx.actionsFor(d).answer(d.run, d.cards[0].index, { type: "seen" });
+            break;
+          }
           const ok = d.type === "failures" ? d.failures.some((f) => archivable(f.thread, f.item.thread))
             : d.type !== "card" && d.type !== "blocked" && d.type !== "proposal" && archivable(d.thread, d.item.thread);
           if (!ok) return;
@@ -546,7 +553,7 @@ export function InboxScreen() {
   const bar = (
     <header className="ilist-bar">
       {view === "inbox" ? (
-        inboxCount ? <h1 className="ilist-name"><span><Roll value={inboxCount} /> to answer</span></h1> : <h1 className="sr-only">{viewTitle}</h1>
+        <h1 className="ilist-name">Inbox</h1>
       ) : (
         <h1 className="ilist-name">{viewTitle}{viewCount ? <span className="ilist-n num"><Roll value={viewCount} /></span> : null}</h1>
       )}
@@ -589,6 +596,14 @@ export function InboxScreen() {
     <div className="ibx">
       <section className="ilist" aria-label={viewTitle}>
         {bar}
+        {view === "inbox" && updates.length && inboxCount ? (
+          <nav className="ilist-jump" aria-label="Inbox sections">
+            <button type="button" className="btn btn-sm btn-ghost" aria-current={sel && !update(sel) ? "true" : undefined}
+              onClick={() => select(live.find((r) => !update(r))!.id, true)}>Decisions <span>{inboxCount}</span></button>
+            <button type="button" className="btn btn-sm btn-ghost" aria-current={sel && update(sel) ? "true" : undefined}
+              onClick={() => select(updates[0].id, true)}>Updates <span>{updates.length}</span></button>
+          </nav>
+        ) : null}
         {whoEmployee ? <p className="ilist-note">Only {firstName(whoEmployee.name)}'s. <button type="button" className="linkish" onClick={() => pickWho(null)}>Show everyone's</button></p>
           : view !== "inbox" ? <p className="ilist-note">{NOTES[view]}</p>
           : projects.length ? <p className="ilist-note ilist-sum num" aria-label="Open by project">{projects.map((g) => `${g.name} ${g.count}`).join(" · ")}</p> : null}
@@ -614,7 +629,7 @@ export function InboxScreen() {
             <div className="d-bar" ref={barRef}>
               <Byline row={shownRow} ctx={rowCtx} />
               <span className="grow" />
-              {talk ? <button type="button" className="btn btn-ghost btn-sm" onClick={talk}><Icon name="chat" size={14} /> Open the conversation</button> : null}
+              {talk ? <button type="button" className="btn btn-ghost btn-sm" onClick={talk}><Icon name="chat" size={14} /> Open chat</button> : null}
               <Popover anchor={barRef} open={keysOpen} onClose={() => setKeysOpen(false)} width={320}>
                 <dl className="ibx-keys" aria-label="Keyboard shortcuts">
                   {KEYS.map(([k, does], i) => <div key={i}><dt>{k}</dt><dd>{does}</dd></div>)}
@@ -662,7 +677,7 @@ function conversationOf(row: Row, ctx: DetailContext): (() => void) | null {
 function LaterControl({ row, ctx, onSnooze, onWake }: {
   row: Row; ctx: DetailContext; onSnooze: (d: Decision<Item>, until: Date) => void; onWake: (d: Decision<Item>) => void;
 }) {
-  if (row.kind !== "decision") return null;
+  if (row.kind !== "decision" || (isUpdate(row.d) && !row.d.item.status.snoozedUntil)) return null;
   const d = row.d;
   // Later puts the row away, so what you have typed on its cards is saved first, as any answer does.
   const saved = (go: () => void) => void saveEdits(d.type === "card" ? [...d.cards, ...d.differ] : []).then((ok) => { if (ok) go(); });
@@ -675,6 +690,27 @@ function LaterControl({ row, ctx, onSnooze, onWake }: {
     }
   }
   return <SnoozeButton snoozedUntil={d.item.status.snoozedUntil} onSnooze={(until) => saved(() => onSnooze(d, until))} onWake={() => onWake(d)} />;
+}
+
+/** Pause before leaving so a stale tap cannot authorise this action. */
+function Discuss({ decision }: { decision: Extract<Decision<Item>, { type: "card" }> }) {
+  const [busy, setBusy] = useState(false);
+  const discuss = async () => {
+    setBusy(true);
+    try {
+      if (!await saveEdits([...decision.cards, ...decision.differ])) return;
+      await call("set_discussion", { runId: decision.run.id, discussing: true });
+      refreshConversations();
+      openChat(decision.run.employeeId, threadFocus(decision.thread.root.id));
+    } catch (error) {
+      toast(errorMessage(error), "err");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <button type="button" className="btn btn-sm" data-entry-reply disabled={busy || isLive(decision.run)} onClick={() => void discuss()}>
+    <Icon name="chat" size={14} /> Discuss
+  </button>;
 }
 
 /** The open item's body and its answer row straight under it, giving way to the next as one: out with a short rise
@@ -696,6 +732,8 @@ function Swap({ row, phase, leaving, ctx, onSnooze, onWake }: {
         {/* The open card's own buttons (CardView's actionsSlot), then the item's actions. */}
         <div className="d-slot cv-slot" ref={setSlot} />
         <div className="d-acts" ref={setFoot} />
+        {row.kind === "decision" && row.d.type === "card" && !isUpdate(row.d) && !row.d.item.status.snoozedUntil
+          ? <Discuss decision={row.d} /> : null}
         <LaterControl row={row} ctx={ctx} onSnooze={onSnooze} onWake={onWake} />
       </div>
     </div>

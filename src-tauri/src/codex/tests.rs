@@ -378,7 +378,7 @@ fn a_threads_settings_carry_the_office_and_computer_use() {
     assert!(p.get("model").is_none() && p.get("threadId").is_none());
     assert_eq!(p["config"]["mcp_servers"]["omega"]["url"], "http://office.invalid/mcp/t");
     assert_eq!(p["config"]["mcp_servers"]["cua_repl"], cua);
-    for name in ["read_skill", "notify", "name_thread", "delegate"] {
+    for name in ["read_skill", "notify", "chat_plan", "name_thread", "delegate"] {
         assert_eq!(p["config"]["mcp_servers"]["omega"]["tools"][name]["approval_mode"], "approve");
     }
     assert_eq!((&p["config"]["default_permissions"], &p["config"]["permissions"][PROFILE]), (&json!(PROFILE), &profile));

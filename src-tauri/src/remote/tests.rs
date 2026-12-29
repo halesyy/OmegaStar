@@ -344,10 +344,11 @@ async fn a_phone_hears_of_work_when_a_live_run_writes_a_whole_message_and_nothin
 }
 
 #[tokio::test]
-async fn a_conversation_is_in_the_phones_inbox_from_its_answer_until_you_reply_or_mark_it_done() {
+async fn plain_chat_answers_stay_in_the_thread_and_out_of_the_phones_inbox() {
     let f = Fixture::new("remote-answered").await;
     let listed = |id: &str| f.office.inbox().unwrap().threads.iter().any(|t| t.root.id == id);
-    assert!(listed(&f.answered), "Ada's answer waits for you, as it does in the Inbox on the computer");
+    assert!(!listed(&f.answered), "ordinary answers stay in chat");
+    assert_eq!(f.office.thread_view(&f.answered).unwrap().thread.root.id, f.answered);
 
     let asked = f.office.start_task(&f.ada, "Draft the spring menu.", vec![]).unwrap();
     assert!(!listed(&asked.id), "nothing to read until Ada answers");
@@ -355,7 +356,7 @@ async fn a_conversation_is_in_the_phones_inbox_from_its_answer_until_you_reply_o
     f.office.set_archived(&f.answered, true).unwrap();
     assert!(!listed(&f.answered), "you marked it done");
     f.office.set_archived(&f.answered, false).unwrap();
-    assert!(listed(&f.answered));
+    assert!(!listed(&f.answered));
 
     f.office.reply_to_run(&f.answered, "And the cold room?", false, vec![]).unwrap();
     assert!(!listed(&f.answered), "your reply is with Ada");
@@ -420,6 +421,10 @@ async fn a_card_in_a_conversation_stays_in_the_phones_inbox_while_its_employee_w
     assert!(db.insert_run(&asks, &asks.id).unwrap());
     assert!(listed(&asks.id), "Ada's card waits for you");
 
+    f.office.set_discussion(&asks.id, true).unwrap();
+    assert!(!listed(&asks.id), "a discussion is not an actionable approval");
+    assert!(f.office.thread_view(&asks.id).unwrap().thread.root.cards[0].discussing);
+    f.office.set_discussion(&asks.id, false).unwrap();
     let check = RunKind::Reply { to_run_id: asks.id.clone(), label: "Book the van".into(), task: true, card: false };
     saved_run(&db, &ada, check, "Your check is due.", RunState::Running, 0, Some(&asks.id));
     assert!(listed(&asks.id), "the card still waits for you while Ada works on a later turn");

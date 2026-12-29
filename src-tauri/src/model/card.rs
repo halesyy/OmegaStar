@@ -56,8 +56,10 @@ pub struct Card {
     /// What OmegaStar does when you go ahead: the card is its proposal, not an employee's ask.
     #[serde(default)]
     pub proposal: Option<Proposal>,
-    /// Labelled rows shown under the card: what a proposal OmegaStar raised conflicts with, or the facts to decide on
-    /// from a card asked before `why` held them. `notify` no longer takes it, so it is empty on every new ask.
+    /// A pending decision under discussion stays open for revision but cannot be answered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discussing: bool,
+    /// Context for the opened decision. The inbox preview uses why.
     #[serde(default)]
     pub brief: Vec<BriefRow>,
     #[serde(default)]
@@ -114,6 +116,7 @@ impl Card {
             times_back: 0,
             parked: false,
             proposal: None,
+            discussing: false,
             brief: vec![],
             edited: false,
             said_at: None,
@@ -123,6 +126,16 @@ impl Card {
     /// Waiting on your answer. News waits on nothing: it is only unseen until you see it.
     pub fn is_open(&self) -> bool {
         self.answer.is_none() && self.ask != CardAsk::News
+    }
+
+    /// A revision must identify its changes before it can supersede a paused decision.
+    pub fn explains_revision(&self) -> bool {
+        self.brief.iter().any(|row| row.label.eq_ignore_ascii_case("What changed"))
+    }
+
+    /// An update may describe the same topic as a decision. Each has its own Inbox entry and lifetime.
+    pub fn shares_entry(&self, other: &Card) -> bool {
+        (self.ask == CardAsk::News) == (other.ask == CardAsk::News) && self.topic().is_some_and(|topic| other.topic().as_ref() == Some(&topic))
     }
 
     /// No answer yet: open, or news you have not seen.

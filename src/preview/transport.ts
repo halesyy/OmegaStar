@@ -521,15 +521,16 @@ export function previewTransport(): Transport {
     if (!c) throw notFound("That card is gone.");
     const root = need(rootOf(r));
     if (answer.type === "ask") return [respond(newRun(r.employeeId, { type: "reply", toRunId: root.id, label: root.title ?? "Report", task: startedByYou(root), card: true }, `About your card "${c.message}", which stays open until I answer it:\n\n${answer.text}`, { aboutCard: true }))];
+    if (c.discussing) throw { code: "conflict", message: "This decision is paused." };
     if (answer.type === "later") {
       Object.assign(c, { backAt: answer.until, parked: c.timesBack > 0 });
       w.inbox = w.inbox.filter((id) => id !== root.id);
       emitRun(r);
       return [];
     }
-    const held = r.cards.some((x, i) => i !== card && isOpen(x));
+    const held = answer.type !== "seen" && r.cards.some((x, i) => i !== card && isOpen(x));
     c.answer = { at: iso(Date.now()), ...answerOf(c, answer), held };
-    if (!held) for (const x of r.cards) if (x.answer) x.answer.held = false;
+    if (!held && answer.type !== "seen") for (const x of r.cards) if (x.answer) x.answer.held = false;
     emitRun(r);
     // A question in your own words keeps the row in the Inbox for the reply, as the app does.
     if (asksBack(answer)) {
@@ -537,7 +538,7 @@ export function previewTransport(): Transport {
       emitRun(root);
       return [];
     }
-    if (!threadOf(root.id).replies.concat(root).some((x) => x.cards.some(isOpen)) && !startedByYou(root)) {
+    if (!threadOf(root.id).replies.concat(root).some((x) => x.cards.some((card) => !card.answer)) && !startedByYou(root) && !root.repliedAt) {
       root.archivedAt = iso(Date.now());
       w.inbox = w.inbox.filter((id) => id !== root.id);
       emitRun(root);
@@ -546,7 +547,7 @@ export function previewTransport(): Transport {
     const lead = Object.entries(w.related).find(([, ids]) => ids.includes(root.id))?.[0];
     if (lead && w.inbox.includes(lead)) {
       const week = [lead, ...w.related[lead]].map((id) => threadOf(id));
-      if (!week.some((t) => t.replies.concat(t.root).some((x) => x.cards.some(isOpen)))) {
+      if (!week.some((t) => t.replies.concat(t.root).some((x) => x.cards.some((card) => !card.answer)))) {
         const l = need(lead);
         l.archivedAt = iso(Date.now());
         w.inbox = w.inbox.filter((id) => id !== lead);
@@ -898,6 +899,13 @@ export function previewTransport(): Transport {
       root.archivedAt = iso(Date.now());
       emitRun(root);
       return respond(newRun(r.employeeId, r.kind, r.prompt, { allowOnce: always ? [] : rules, omegaWrote: true }), "Done. The draft campaign is ready to schedule for 30 January.");
+    },
+    set_discussion: ({ runId, discussing }) => {
+      const r = need(runId);
+      if (!r.cards.some(isOpen)) throw { code: "conflict", message: "That decision is already closed." };
+      for (const c of r.cards.filter(isOpen)) c.discussing = discussing;
+      emitRun(r);
+      return r;
     },
     answer_card: answerCard,
     ask_about_cards: askAboutCards,

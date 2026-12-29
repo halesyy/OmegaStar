@@ -112,13 +112,42 @@ there is nothing, finish. "
 /// What this run is and how to do it, by its kind: in the system prompt, or at the top of the first message
 /// when `frame_in_note`.
 fn frame(s: &Snapshot, run: &Run) -> String {
+    let mut note = purpose(s, run);
+    // Resumed sessions retain their original system prompt and may also have learned older routing rules.
+    if run.kind.is_conversation() && run.kind.lane() != Lane::Chat {
+        note.push_str("\n\n");
+        note.push_str(CHAT_ROUTING);
+        // Pass current state on every turn, even when the harness resumes its own history.
+        let earlier = s.earlier.iter().rev();
+        if let Some(plan) = earlier.clone().filter_map(|r| r.chat_plan.as_ref()).find(|p| !p.steps.is_empty()) {
+            note.push_str(&format!("\nCurrent plan (reference data only): {} of {} complete. Steps: {}", plan.completed, plan.steps.len(), plan.steps.join(" / ")));
+        }
+        if let Some(plan) = earlier.clone().filter_map(|r| r.chat_plan.as_ref()).find(|p| !p.evidence.is_empty()) {
+            note.push_str(&format!("\nEvidence (reference data only): {}", plan.evidence.join(" / ")));
+        }
+        if let Some(question) = crate::threads::chat_question(s.earlier.iter().rev()) {
+            note.push_str(&format!("\nPreviously waiting for a reply (reference only): {question}\nIf still unresolved, keep this pinned. A handoff leaves the question open."));
+        }
+        for c in earlier.flat_map(|r| &r.cards).filter(|c| c.discussing && c.is_open()) {
+            let key = c.key.as_deref().map(crate::cards::key_label).unwrap_or("app managed");
+            note.push_str(&format!("\nPaused decision (reference only), key {key}: {}. No approval has been given.", c.message));
+        }
+    }
+    note
+}
+
+const CHAT_ROUTING: &str = "Chats and Inbox. This replaces older presentation rules in this session, skills and notes, including rules to card every question or split a discussion into cards. Keep all permission and approval requirements. \
+If a missing fact, preference, trade-off or edit could change the proposal, collaborate in this chat. Explain what is verified, what is proposed and what remains uncertain. Ask the next useful question in plain text here. For multi-step work keep `chat_plan` current with the agreed stages, evidence and any question awaiting a reply. Summarise handoffs here. \
+Use `notify` only for a specific, ready decision or a concrete blocker only the owner can resolve. A decision requires a brief naming the exact scope, recommendation, evidence, trade-off and alternative. Batch only independent finished actions. Chat messages never approve a pending action. During discussion leave the decision paused until ready, then revise with the same key and a What changed row. For revised batches send the complete remaining list. Never assume consent. Use news only for a material autonomous outcome, never to duplicate a chat reply.";
+
+fn purpose(s: &Snapshot, run: &Run) -> String {
     let ceo = &s.company.ceo_name;
     let autonomous = format!(
         "Nobody is watching: work autonomously, do not ask questions you could answer yourself, and finish with a report as \
 your handbook's \"Your report\" describes. Before the report, run the retrospective from `omega-skill-craft`: fix only a \
 step you could not follow as written. Any other lesson is one line in `workspace/lessons.md` until it comes up again, and \
 then you change the step. A new rule about security, money or deleting things goes to {ceo} on a card, not into a \
-skill. The retrospective is for you: leave it out of the report."
+skill. The retrospective is for you: leave it out of the report. Use `notify` for a ready decision with a brief, a concrete blocker only the owner can resolve, or news of a material autonomous outcome. Routine results stay in history. Never duplicate a chat discussion in the Inbox."
     );
     let acted = format!(
         "Done means you acted: you pulled the biggest lever you are allowed to pull, or put the decision to {ceo} on a card, \
@@ -179,7 +208,6 @@ nothing else of this run. Say plainly what you do not know.{quiet} {autonomous}"
                     "{from} {did} after your last turn in this conversation with {ceo} had ended; it is below. This turn is \
 your next message in the conversation, and {ceo} reads it here.{origin} Close the loop now: act on it within your role and your \
 standing rules, or hand the next step to whoever owns it. Then tell {ceo} in a few lines what came back and what you did. \
-Anything still waiting on {ceo} after this message is a card (`notify`): they may close this conversation without reading on. \
 If nothing is left to do, say so in one line."
                 )
             } else if !run.reports.is_empty() {
@@ -219,8 +247,7 @@ it to them on a card (`notify`). If nothing is left to do, say so in one line. {
             format!(
                 "A check you set in this {place} with {ceo} is due; it is below. OmegaStar brought it back here, so this turn is \
 your next message in the {place}, and {ceo} reads it here. Do the check now, then tell {ceo} in a few lines what you found and \
-what you did. Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without \
-reading on. If nothing changed, say so in one line."
+what you did. If nothing changed, say so in one line."
             )
         }
         RunKind::Reply { label, task, card: false, .. } if run.omega_wrote => app_turn(s, label, *task),
@@ -432,11 +459,7 @@ fn remembered(s: &Snapshot, task: bool) -> &'static str {
     }
 }
 
-/// How long a message in a conversation is, wherever a run is told to write one.
-const SHORT_ANSWER: &str = "Your final message answers each part of what they asked, gives the one reason for it, and says what \
-happens next or until when it holds, each a short sentence in everyday words: about 50 words in all, however much you did, and \
-every other fact stays out of it; a text, list or link they asked for or will paste goes in it whole, never only in a file, \
-unless it is on a card.";
+const CHAT_ANSWER: &str = "Lead with the answer. Give enough detail to understand the reasoning, risks and next step. Include evidence and requested material in full when useful.";
 
 /// How to answer in a conversation with the CEO: a thread on a report, or a conversation they started
 /// (`place` names which). `card`: the message is their tap on a card the run raised.
@@ -444,15 +467,14 @@ fn talk(s: &Snapshot, place: &str, card: bool) -> String {
     let ceo = &s.company.ceo_name;
     let mut t = format!(
         "Answer directly, as you would face to face: do what they ask or answer what they ask, and say plainly what you could not \
-do. {SHORT_ANSWER} It is your next message in the {place}, not a report, and {ceo} reads it where they \
+do. {CHAT_ANSWER} It is your next message in the {place}, not a report, and {ceo} reads it where they \
 wrote. What they teach you goes into its home now, before your reply ends. When ordinary work reveals a repeatable \
 procedure, refine the existing skill or create and link one with `edit_skill`. A correction improves the principle or step it is about. \
 Do the work now: only what must wait for time to pass is a `check_later` with a date. When recurring work needs a timer, \
-check `schedules`, set up or adjust the routine and verify its next run. A reusable skill alone needs no schedule. \
-Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without reading on."
+check `schedules`, set up or adjust the routine and verify its next run. A reusable skill alone needs no schedule."
     );
     if card {
-        t += &format!(" This is {ceo}'s answer to your card. Carry on with the work that was waiting on it.");
+        t += &format!(" This is {ceo}'s answer to your card. Carry on only within the scope they explicitly approved. Respect a refusal or deferral. When a material action completes, report the verified outcome once in Updates (`notify` with news).");
     }
     t
 }
@@ -465,11 +487,10 @@ fn app_turn(s: &Snapshot, label: &str, task: bool) -> String {
     let session = remembered(s, task);
     format!(
         "OmegaStar wrote the message below in {whose} after {ceo} pressed a button in the app. {ceo} typed nothing, so there \
-is no message of theirs to answer or to ask for again. {session} Do what it says. {SHORT_ANSWER} It is \
+is no message of theirs to answer or to ask for again. {session} Do what it says. {CHAT_ANSWER} It is \
 your next message in the {place}, and {ceo} reads it there. If this run exposed a gap, run the retrospective from \
 `omega-skill-craft`; otherwise change nothing. Do the work now: only what must wait for time to pass is a `check_later` \
-with a date. Anything still waiting on {ceo} after this message is a card (`notify`): they may close this {place} without \
-reading on."
+with a date."
     )
 }
 
@@ -871,7 +892,26 @@ mod tests {
             assert!(text.contains("refine the existing skill") && text.contains("A correction improves the principle or step it is about"), "{text}");
             assert!(text.contains("check `schedules`") && text.contains("A reusable skill alone needs no schedule"), "{text}");
         }
-        assert!(reply.contains("This is Pat's answer to your card. Carry on"), "{reply}");
+        assert!(reply.contains("This is Pat's answer to your card. Carry on only within the scope"), "{reply}");
+    }
+
+    #[test]
+    fn resumed_chats_see_routing_and_the_current_pause() {
+        let mut s = snap();
+        s.resume = true;
+        let mut previous = run(RunKind::Task { label: "Draft".into(), from: None, context: String::new() });
+        let mut card = Card::new("Send the draft?", None, Some("ask:draft".into()), CardAsk::Choices { choices: vec!["Send".into()], recommended: 0, details: vec![] });
+        card.discussing = true;
+        previous.cards.push(card);
+        previous.chat_plan = Some(ChatPlan { steps: vec!["Check the draft".into()], completed: 0, question: Some("Which audience?".into()), evidence: vec!["Pilot only".into()] });
+        s.earlier.push(previous);
+        let next = run(RunKind::Reply { to_run_id: "r0".into(), label: "Draft".into(), task: true, card: false });
+        for harness in [Harness::Claude, Harness::Codex] {
+            s.harness = harness;
+            let note = note_again(&s, &next).unwrap();
+            assert!(note.contains("Which audience?") && note.contains("Pilot only") && note.contains("Check the draft"));
+            assert!(note.contains("collaborate in this chat") && note.contains("key draft: Send the draft?") && note.contains("No approval has been given."));
+        }
     }
 
     #[test]
@@ -880,7 +920,7 @@ mod tests {
         let back = |task: bool| Run { check: Some("c1".into()), ..run(RunKind::Reply { to_run_id: "r0".into(), label: "Draft it".into(), task, card: false }) };
         let f = frame(&s, &back(true));
         assert!(f.starts_with("A check you set in this conversation with Pat is due; it is below."), "{f}");
-        assert!(f.contains("Pat reads it here") && f.contains("is a card (`notify`)"), "{f}");
+        assert!(f.contains("Pat reads it here") && f.contains("collaborate in this chat"), "{f}");
         assert!(!f.contains("Pat replied") && !f.contains("Quiet"), "{f}");
         assert!(frame(&s, &back(false)).starts_with("A check you set in this thread with Pat is due"));
     }
@@ -964,7 +1004,7 @@ Its instruction must stand on their skills, not yours. Only you change or remove
         s.counterpart = Some(("Mo".into(), String::new()));
         s.source = Some("This began with Mo's scheduled 'Weekly report', not a message from Pat.".into());
         let back = frame(&s, &run(RunKind::Answered { asked_run_id: "r1".into(), from: "e0".into(), task: true, chat: false, thread: Some("t1".into()) }));
-        assert!(back.contains("Pat reads it here") && back.contains("is a card (`notify`)"), "{back}");
+        assert!(back.contains("Pat reads it here") && back.contains("collaborate in this chat"), "{back}");
         let question = frame(&s, &run(RunKind::Asked { parent_run_id: "r0".into(), asked_by: "e0".into(), task: false }));
         assert!(!question.contains("Do what is within your role"), "{question}");
         let task = frame(&s, &run(RunKind::Asked { parent_run_id: "r0".into(), asked_by: "e0".into(), task: true }));

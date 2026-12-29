@@ -103,6 +103,27 @@ export function leadOf(cards: OpenCard[]): OpenCard {
 export const openCards = (t: Thread): OpenCard[] =>
   [...t.replies].reverse().concat(t.root).flatMap((run) => run.cards.flatMap((card, index) => (card.answer ? [] : [{ run, index, card }])));
 
+/** Chats include conversations started from a background decision, even before the first message. */
+export const isChat = (t: Thread): boolean => !t.root.archivedAt && (isTask(t) || !!t.root.steered ||
+  t.replies.some((r) => r.aboutCard || (!r.omegaWrote && r.kind.type === "reply")) ||
+  openCards(t).some((c) => c.card.discussing));
+
+// Older clients sent discussion-only messages with this prefix.
+const LEGACY_NOTE = "Shared note (for discussion only)\n";
+
+/** A posted question survives reading and unrelated handoffs. A new user turn clears the previous one. */
+export function chatQuestion(runs: Run[]): string | null {
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i];
+    if (run.endedAt && run.chatPlan?.question) return run.chatPlan.question;
+    if (run.kind.type === "answered" || run.check || run.prompt?.startsWith(LEGACY_NOTE)) continue;
+    if (!run.endedAt || run.cards.some((c) => isOpen(c) && !c.discussing)) return null;
+    const line = run.summary?.trim().split("\n").pop()?.trim();
+    return line && line.endsWith("?") && asks(line) ? line : null;
+  }
+  return null;
+}
+
 /** A conversation you are in: one going on (not archived, with replies) that you started or typed into. Turns OmegaStar
  *  wrote from a tap alone do not make one. Mirrors Rust `threads::talking`. */
 const talking = (t: Thread): boolean =>

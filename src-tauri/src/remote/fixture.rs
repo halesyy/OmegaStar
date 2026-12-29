@@ -203,7 +203,8 @@ impl Fixture {
         carded.needs_you = vec!["Order the spare parts?".into()];
         carded.cards = vec![card];
 
-        let mut listed = finished(&ada, RunKind::Manual, "Answer the suppliers.", RunState::Succeeded);
+        // A task with a ready decision still reaches the phone. A plain chat reply (answered below) does not.
+        let mut listed = finished(&ada, task("Answer the suppliers"), "Answer the suppliers.", RunState::Succeeded);
         let reply = |id: &str, about: &str, text: &str, recommended: bool| CardItem { id: id.into(), text: text.into(), about: Some(about.into()), when: None, recommended, file: None, edited: false };
         let replies = vec![
             reply("r1", "Asks which day suits a delivery", "Tuesday morning suits us, thank you.", true),

@@ -1,11 +1,13 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { call } from "../api/client";
 import type { EmployeeView, NewAttachment } from "../api/types";
 import { firstName, typing } from "../lib/format";
 import { refreshOrg, useOrg, useThread } from "../lib/hooks";
 import { lastMoved, useMarkSeen } from "../lib/marks";
 import { navigate, type Route } from "../lib/router";
-import { parseThreadFocus, threadFocus } from "../lib/threads";
+import { chatQuestion, isOpen, parseThreadFocus, threadFocus } from "../lib/threads";
+import { ChatPlanPanel } from "../components/conversation/ChatPlanPanel";
+import { useReaderPath } from "../lib/reader";
 import { Icon } from "../components/Icon";
 import { ErrorNote, Skeleton } from "../components/ui";
 import { NewConversation } from "../components/conversation/NewConversation";
@@ -76,9 +78,25 @@ function ThreadConversation({ e, rootId }: { e: EmployeeView; rootId: string }) 
   }, [ready, carded]);
 
   const title = s.title || "Conversation";
+  const question = !s.archived && chatQuestion(runs);
+  const discussing = runs.some((r) => r.cards.some((c) => isOpen(c) && c.discussing));
+  const reading = useReaderPath(rootId);
+  const [showPlan, setShowPlan] = useState<boolean | null>(null);
+  const planOpen = !reading && (showPlan ?? (window.innerWidth >= 1080 && (discussing || runs.some((r) => r.chatPlan))));
+
   return (
-    <ConversationFrame title={title} picker={<ConversationPicker e={e} rootId={rootId} title={title} />} state={<QuietState s={s} />} menu={<ConversationMenu e={e} rootId={rootId} s={s} />}>
-      <ThreadView e={e} rootId={rootId} thread={thread} row={s.row?.thread ?? null} onSendDone={s.archived ? null : sendDone} />
+    <ConversationFrame title={title} picker={<ConversationPicker e={e} rootId={rootId} title={title} />} state={<QuietState s={s} />} menu={<>
+      {!reading && <button type="button" className="btn btn-sm btn-ghost" aria-expanded={planOpen} onClick={() => setShowPlan(!planOpen)}><Icon name="lines" size={14} /> Work plan</button>}
+      <ConversationMenu e={e} rootId={rootId} s={s} />
+    </>}>
+      <div className="chat-work">
+        <div className="chat-main">
+          {question ? <div className="chat-question"><strong>Your turn</strong><span>{question}</span></div>
+            : discussing ? <div className="chat-question"><strong>Discussing</strong><span>Approval is paused. You can ask for changes here.</span></div> : null}
+          <ThreadView e={e} rootId={rootId} thread={thread} row={s.row?.thread ?? null} onSendDone={s.archived ? null : sendDone} />
+        </div>
+        {planOpen && thread.turns && <ChatPlanPanel runs={runs} name={name} onClose={() => setShowPlan(false)} />}
+      </div>
     </ConversationFrame>
   );
 }

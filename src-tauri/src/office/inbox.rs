@@ -264,32 +264,31 @@ impl Office {
         Ok(changed)
     }
 
-    /// Your reply in a report's thread. It goes into the thread's run while that works, or else starts a
-    /// run that resumes the thread's session, so the employee answers with everything it saw. The reply
-    /// joins the thread and the report stays in the Inbox, unless `archive`: "send, and bring the answer
-    /// back only if it needs me", which waits until no card in the thread is open.
-    /// A reply you type answers no card: each stays open until you answer it on the card. Answers you tapped that
-    /// were held back for them go with it, ahead of what you typed.
+    /// Discussion never submits a held answer. Only settling the last card releases the batch.
     pub fn reply_to_run(&self, run_id: &str, text: &str, archive: bool, attachments: Vec<NewAttachment>) -> Result<Run> {
-        let held: Vec<String> = {
-            let db = self.db();
-            let t = Self::thread_in(&db, run_id)?;
-            if archive && threads::open_card(&t).is_some() {
-                return Err(AppError::conflict("Answer the card first, or dismiss it."));
-            }
-            let ceo = ceo_of(&db)?;
-            std::iter::once(&t.root).chain(&t.replies).flat_map(|r| held_said(r, &ceo)).collect()
-        };
-        let said = held.into_iter().chain(Some(text.trim().to_string()).filter(|t| !t.is_empty())).collect::<Vec<_>>().join("\n\n");
-        let reply = self.reply_with(run_id, &said, archive, vec![], attachments, ReplyBy::Ceo)?;
-        let sent = {
-            let db = self.db();
-            db.tx(|| send_held(&db, run_id))?
-        };
-        for r in &sent {
-            self.sink().run_updated(r);
+        if archive && threads::open_card(&Self::thread_in(&self.db(), run_id)?).is_some() {
+            return Err(AppError::conflict("Answer the card first, or dismiss it."));
         }
-        Ok(reply)
+        self.reply_with(run_id, text.trim(), archive, vec![], attachments, ReplyBy::Ceo)
+    }
+
+    /// A run's pending actions are reviewed together. Leave news, deferred and held answers alone.
+    /// Persist the pause on the original cards so a revision can supersede them normally.
+    pub fn set_discussion(&self, run_id: &str, discussing: bool) -> Result<Run> {
+        let run = {
+            let db = self.db();
+            let mut run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
+            if !run.state.is_finished() || !run.has_open_card() {
+                return Err(AppError::conflict("This decision is no longer available for review."));
+            }
+            for card in run.cards.iter_mut().filter(|c| c.is_open()) {
+                card.discussing = discussing;
+            }
+            db.save_run(&run)?;
+            run
+        };
+        self.sink().run_updated(&run);
+        Ok(run)
     }
 
     /// Tries again a finished run that failed, was lost or was stopped. A hand-off (a colleague's ask, delegated work,
@@ -515,7 +514,7 @@ impl Office {
             // and marked under one lock, so a run ending meanwhile either keeps the answer or is found by the read below.
             let mut submitted = vec![];
             for (id, a) in lock(&self.0.active).iter_mut() {
-                let Some(i) = a.cards.iter().position(|c| c.waiting() && c.topic().as_deref() == Some(topic.as_str())) else { continue };
+                let Some(i) = a.cards.iter().position(|c| c.waiting() && card.shares_entry(c)) else { continue };
                 let mut c = a.cards[i].clone();
                 let Some(fits) = cards::same_reply(&card.ask, &reply, &c.ask) else { continue };
                 let Some(answer) = answered(&mut c, &fits, &ceo, at, told.as_deref()).ok().and(c.answer.clone()) else { continue };
@@ -524,8 +523,7 @@ impl Office {
                     let Some(event) = a.submit(&card_reply_text(&c, &answer, &ceo), Sent::OwnCard(&c)) else { continue };
                     submitted.push((id.clone(), event));
                 }
-                // Answered, so it no longer needs you for it. A question in your
-                // own words keeps its thread in the Inbox for the reply.
+                // A follow-up question keeps the conversation available in Chats.
                 a.needs_you.retain(|m| *m != c.message);
                 a.asked |= asks_back(&answer);
                 a.cards[i] = c;
@@ -915,28 +913,10 @@ fn replace_file(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Marks the answers the finished runs of `run_id`'s thread held back sent, since they went with your typed reply.
-/// Their open cards stay open. Returns those runs, saved. Call inside a transaction.
-fn send_held(db: &Store, run_id: &str) -> Result<Vec<Run>> {
-    let t = Office::thread_in(db, run_id)?;
-    let mut out = vec![];
-    for mut r in std::iter::once(t.root).chain(t.replies) {
-        if !r.state.is_finished() || !r.cards.iter().any(|c| c.answer.as_ref().is_some_and(|a| a.held)) {
-            continue;
-        }
-        for a in r.cards.iter_mut().filter_map(|c| c.answer.as_mut()) {
-            a.held = false;
-        }
-        db.save_run(&r)?;
-        out.push(r);
-    }
-    Ok(out)
-}
-
 /// Puts your `reply` on `card`, card `index` of the first run, and on every other card about the same thing still waiting
 /// on you in all of them, put off with Later included, where it fits (`cards::same_reply`), each worded for its own card
 /// (`cards::answer`) and with the items you edited on `card` (`cards::share_edits`), and saves them. A finished run
-/// still asking something else holds it back. A question in your own words keeps its thread in the Inbox for the answer
+/// still asking something else holds it back. A question in your own words keeps its thread in Chats for the answer
 /// (`wait_for_reply`). Returns, in the runs' order, what each now sends (`take_held`). Call inside a transaction.
 fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, given: &Given) -> Result<Vec<Option<String>>> {
     let Given { reply, ceo, at, told, ref topic } = *given;
@@ -949,7 +929,7 @@ fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card,
         for (i, c) in r.cards.iter_mut().enumerate() {
             if n == 0 && Some(i) == index {
                 answered(c, reply, ceo, at, told)?;
-            } else if topic.is_some() && c.waiting() && c.topic() == topic {
+            } else if topic.is_some() && c.waiting() && card.shares_entry(c) {
                 let Some(fits) = cards::same_reply(&card.ask, reply, &c.ask) else { continue };
                 if answered(c, &fits, ceo, at, told).is_err() {
                     continue;
@@ -1040,11 +1020,10 @@ pub(super) fn question_answered(prompt: &str) -> Option<&str> {
 }
 
 /// What follows your own words on a card: they closed it, so a decision still needed is asked again.
-const TYPED_CLOSES: &str = "This answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again.";
+const TYPED_CLOSES: &str = "This answer closed the card, so it is no longer in their Inbox. If the scope is unclear, keep talking in chat before requesting a decision.";
 
-/// What follows your own words on a card when they ask something (`asks_back`): they closed it, but its thread waits in the
-/// Inbox for the reply (`wait_for_reply`), so the answer and the decision go there instead of on a new card.
-const TYPED_ASKS: &str = "This answer closed the card, but this thread stays in their Inbox for your reply. If they asked you something, answer it in your reply, where they read it and can answer you back, and leave that decision off a new card until they do.";
+/// A question in a legacy card answer keeps the chat open for a reply (`wait_for_reply`).
+const TYPED_ASKS: &str = "This question closed the card without authorising an action. Answer in chat and resolve any open issues there before requesting a decision.";
 
 /// Your own words on a card that ask something: they still close it, but you wait for the answer.
 pub(super) fn asks_back(answer: &CardAnswer) -> bool {
@@ -1115,31 +1094,6 @@ mod tests {
         r.needs_you = vec!["Boost the post?".into()];
         r.cards = vec![Card::new("Boost the post?", None, Some("ask:boost".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] })];
         r
-    }
-
-    #[test]
-    fn a_reply_you_type_sends_what_was_held_and_answers_no_card() {
-        let dir = temp_dir("typed");
-        let db = Store::open(&dir.join("office.db")).unwrap();
-        let e = employee_named("Cy");
-        db.save_employee(&e).unwrap();
-        let mut report = two_cards(&e);
-        report.cards[1].answer = Some(CardAnswer { at: now(), how: AnswerHow::Tapped, text: "Chose: Post.".into(), held: true });
-        assert!(db.insert_run(&report, &report.id).unwrap());
-        let mut working = carded(&e);
-        working.kind = RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false };
-        working.state = RunState::Running;
-        assert!(db.insert_run(&working, &report.id).unwrap());
-
-        let sent = db.tx(|| send_held(&db, &working.id)).unwrap();
-        assert_eq!(sent.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![report.id.as_str()]);
-        let s = db.run(&report.id).unwrap().unwrap().run;
-        assert!(s.cards[0].is_open(), "the card you did not answer stays open");
-        assert!(s.cards[1].answer.as_ref().is_some_and(|a| !a.held), "the tap went with the reply");
-        assert!(db.run(&working.id).unwrap().unwrap().run.has_open_card());
-        assert!(db.tx(|| send_held(&db, &report.id)).unwrap().is_empty(), "nothing goes twice");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1955,7 +1909,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reply_you_type_carries_the_answers_held_for_it_and_leaves_the_rest_open() {
+    async fn discussion_pauses_actions_and_chat_never_sends_held_answers() {
         let dir = temp_dir("card-typed");
         let e = employee_named("Cy");
         let report = two_cards(&e);
@@ -1963,14 +1917,17 @@ mod tests {
         office.answer_card(&report.id, 1, CardReply::Choice { index: 0 }).unwrap();
         assert_eq!(office.reply_to_run(&report.id, "Thanks.", true, vec![]).unwrap_err().message, "Answer the card first, or dismiss it.");
         assert!(office.thread(&report.id).unwrap().replies.is_empty(), "Send & done sent nothing while a card is open");
+        office.set_discussion(&report.id, true).unwrap();
+        assert!(office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).is_err());
         let reply = office.reply_to_run(&report.id, "What does a boost cost?", false, vec![]).unwrap();
-        assert!(reply.prompt.ends_with("Your card: \"Post the recap?\"\nChose: Post.\n\nWhat does a boost cost?"), "{}", reply.prompt);
+        assert!(!reply.prompt.contains("Chose:"), "{}", reply.prompt);
         let s = office.db().run(&report.id).unwrap().unwrap().run;
-        assert!(s.cards[0].is_open(), "a reply you type answers no card");
-        assert!(s.cards[1].answer.as_ref().is_some_and(|a| !a.held), "it went with the reply");
+        assert!(s.cards[0].is_open() && s.cards[0].discussing);
+        assert!(s.cards[1].answer.as_ref().is_some_and(|a| a.held));
         assert!(s.archived_at.is_none());
+        office.set_discussion(&report.id, false).unwrap();
         let replies = office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).unwrap();
-        assert!(replies[0].prompt.ends_with("Your card: \"Boost the post?\"\nChose: Go."), "only the new answer goes: {}", replies[0].prompt);
+        assert!(replies[0].prompt.contains("Chose: Go.") && replies[0].prompt.contains("Chose: Post."));
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1994,7 +1951,7 @@ mod tests {
         lock(&office.0.active).insert(live.id.clone(), Active { token: "t".into(), employee_id: e.id.clone(), cards: live.cards.clone(), input: Some(input), ..Default::default() });
         let stored = |r: &Run| office.db().run(&r.id).unwrap().unwrap().run;
         let replies = office.answer_card(&asked.id, 0, CardReply::Text { text: " What did the last boost get us? ".into() }).unwrap();
-        let note = "This answer closed the card, but this thread stays in their Inbox for your reply. If they asked you something, answer it in your reply, where they read it and can answer you back, and leave that decision off a new card until they do.";
+        let note = "This question closed the card without authorising an action. Answer in chat and resolve any open issues there before requesting a decision.";
         let message: Value = serde_json::from_str(&heard.try_recv().unwrap()).unwrap();
         assert!(message["message"]["content"].as_str().unwrap().contains(note));
         assert_eq!(lock(&office.0.active)[&live.id].waiting, [message["uuid"].as_str().unwrap()]);
@@ -2039,7 +1996,7 @@ mod tests {
             let replies = office.answer_card(&run.id, 0, CardReply::Text { text: (*text).into() }).unwrap();
             let s = office.db().run(&run.id).unwrap().unwrap().run;
             assert_eq!((s.steered, s.archived_at.is_none()), (*asks, *asks), "{text}");
-            assert_eq!(replies[0].prompt.contains("this thread stays in their Inbox for your reply"), *asks, "{text}");
+            assert_eq!(replies[0].prompt.contains("Answer in chat and resolve"), *asks, "{text}");
         }
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -2057,12 +2014,12 @@ mod tests {
         let stored = |r: &Run| office.db().run(&r.id).unwrap().unwrap().run;
         let replies = office.answer_card(&report.id, 1, CardReply::Text { text: " Only on Friday. ".into() }).unwrap();
         assert_eq!(replies.len(), 1, "the other run has nothing else to ask, so it hears it now");
-        assert!(replies[0].prompt.ends_with("Your card: \"Post the recap?\"\nAnswered: \"Only on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again."), "{}", replies[0].prompt);
+        assert!(replies[0].prompt.ends_with("Your card: \"Post the recap?\"\nAnswered: \"Only on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If the scope is unclear, keep talking in chat before requesting a decision."), "{}", replies[0].prompt);
         let s = stored(&report);
         assert_eq!(s.cards[1].answer.as_ref().map(|a| (a.how, a.text.as_str(), a.held)), Some((AnswerHow::Typed, "Only on Friday.", true)));
         assert!(s.cards[0].is_open(), "it answers that card only");
         let replies = office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).unwrap();
-        let both = "Your card: \"Boost the post?\"\nChose: Go.\n\nYour card: \"Post the recap?\"\nAnswered: \"Only on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again.";
+        let both = "Your card: \"Boost the post?\"\nChose: Go.\n\nYour card: \"Post the recap?\"\nAnswered: \"Only on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If the scope is unclear, keep talking in chat before requesting a decision.";
         assert!(replies[0].prompt.ends_with(both), "{}", replies[0].prompt);
         assert_eq!(office.answer_card(&same.id, 0, CardReply::Text { text: "Again.".into() }).unwrap_err().message, "That card was already answered.");
         drop(office);
@@ -2354,7 +2311,7 @@ mod tests {
         let report = with_news(&e, false);
         let office = held_office(&dir, &e, &[&report]).await;
         let told = office.answer_card(&report.id, 0, CardReply::Text { text: " Send me the numbers on Friday. ".into() }).unwrap();
-        assert!(matches!(&told[..], [r] if r.prompt.ends_with("Answered: \"Send me the numbers on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If you still need their decision, raise the card again.")), "{told:?}");
+        assert!(matches!(&told[..], [r] if r.prompt.ends_with("Answered: \"Send me the numbers on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If the scope is unclear, keep talking in chat before requesting a decision.")), "{told:?}");
         assert!(office.db().run(&report.id).unwrap().unwrap().run.archived_at.is_some(), "it counts as seen");
         drop(office);
         let _ = fs::remove_dir_all(&dir);
@@ -2871,7 +2828,9 @@ mod tests {
 
         office.answer_card(&typed.id, 0, tick("r1")).unwrap();
         let reply = office.reply_to_run(&typed.id, "Thanks.", false, vec![]).unwrap();
-        assert!(reply.prompt.ends_with(&format!("{told}\n\nThanks.")), "{}", reply.prompt);
+        assert!(!reply.prompt.contains(&told), "a chat message cannot release edited approvals");
+        let sent = office.answer_card(&typed.id, 1, CardReply::Choice { index: 0 }).unwrap();
+        assert!(sent[0].prompt.contains(&told));
 
         let replies = office.answer_card(&asked.id, 0, tick("r1")).unwrap();
         assert_eq!(replies.iter().filter(|r| r.prompt.ends_with(&told)).count(), 2, "the same item on another card goes out in your words too");

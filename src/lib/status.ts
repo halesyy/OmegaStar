@@ -2,8 +2,8 @@
 // read what `threadStatus` returns and decide nothing themselves. Pure.
 import type { Thread } from "../api/types";
 import type { Mark, Marks } from "./marks";
-import { toolName } from "./rules";
-import { activityAt, blockedNow, broken, flags, isLive, isTask, lastReply, latestFinished, openCards, proposalWaits, threadBusy } from "./threads";
+import { toolName } from "./rules.ts";
+import { activityAt, blockedNow, broken, chatQuestion, flags, isChat, isLive, isTask, lastReply, latestFinished, openCards, proposalWaits, rowThreads, threadBusy } from "./threads.ts";
 
 /** What a conversation is waiting on: you, the employee (working, or queued for a free slot), a time (snoozed),
  *  nothing ever again (done), or nothing right now (idle). */
@@ -12,9 +12,7 @@ type State = "needsYou" | "working" | "queued" | "snoozed" | "done" | "idle";
 /** Where one conversation stands. */
 export type Status = {
   state: State;
-  /** It is a row of the Inbox: a report that reached you, or a conversation or replied thread the employee
-   *  answered or holding a card from an ended run you have not answered, until you archive it. A snoozed row sits under Snoozed
-   *  instead. */
+  /** At least one active action or material update in this row. */
   inbox: boolean;
   /** It moved since you last looked, or its snooze ended. */
   unread: boolean;
@@ -67,7 +65,7 @@ function lastSpeaker(t: Thread): "you" | "them" {
  *  Mirrors Rust `threads::asks_you` and `threads::broken`. */
 function flagged(t: Thread): boolean {
   const r = latestFinished(t);
-  return openCards(t).length > 0 || proposalWaits(t) || flags(r).length > 0 || blockedNow(t) || broken(r);
+  return openCards(t).some((c) => c.card.ask.type !== "news" && !c.card.discussing) || proposalWaits(t) || flags(r).length > 0 || blockedNow(t) || broken(r);
 }
 
 /** A snooze that has ended and you have not looked at since: snoozing means "remind me". */
@@ -81,7 +79,7 @@ const seenFloor = (mark: Mark, since: string): number => Math.max(ms(mark.seenAt
 /** Why a thread needs you, as one line. */
 function threadReason(t: Thread, mark: Mark, now: number): string {
   const r = latestFinished(t);
-  const card = openCards(t)[0];
+  const card = openCards(t).find((c) => c.card.ask.type !== "news" && !c.card.discussing);
   if (card) return card.card.message;
   if (proposalWaits(t)) return "Proposes skill changes";
   const flag = flags(r)[0];
@@ -100,15 +98,22 @@ export function threadStatus(t: Thread, filed: boolean, { marks, since, now }: S
   const answered = !busy && lastSpeaker(t) === "them";
   const done = !!t.root.archivedAt;
   const waiting = !done && (filed || answered || openCards(t).some((c) => !isLive(c.run)));
+  const question = isChat(t) && chatQuestion([t.root, ...t.replies]);
+  const inbox = !done && rowThreads(t).some((x) => {
+    if (x.root.archivedAt) return false;
+    const r = latestFinished(x);
+    return openCards(x).some((c) => !c.card.discussing && !isLive(c.run)) ||
+      proposalWaits(x) || flags(r).length > 0 || blockedNow(x) || (broken(r) && (filed || x.root.kind.type !== "scheduled"));
+  });
   const unread = waiting && answered && (ms(activityAt(t)) > seenFloor(mark, since) || woke(mark, now));
   const snoozed = !done && ms(mark.snoozedUntil) > now;
   const live = [t.root, ...t.replies].filter(isLive);
-  const state = stateOf({ done, snoozed, busy, queued: live.every((r) => r.state === "queued"), waiting, unread, flagged: flagged(t) });
+  const state = stateOf({ done, snoozed, busy, queued: live.every((r) => r.state === "queued"), waiting, unread, flagged: !!question || flagged(t) });
   return {
     state,
-    inbox: waiting && !snoozed,
+    inbox: inbox && !snoozed,
     unread,
-    reason: state === "needsYou" ? threadReason(t, mark, now) : null,
+    reason: state === "needsYou" ? question || threadReason(t, mark, now) : null,
     snoozedUntil: snoozed ? mark.snoozedUntil! : null,
   };
 }

@@ -1,19 +1,20 @@
-import { Fragment, useRef, useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { call, errorMessage } from "../api/client";
 import type { Alert, BriefRow, Card, CardReply, CardRoutine, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, Thread } from "../api/types";
-import { askAboutCard, askAboutCards, usePendingAnswers } from "../lib/cardAnswers";
-import { saveEdit, savingEdit } from "../lib/cardEdits";
+import { usePendingAnswers } from "../lib/cardAnswers";
 import type { CardDecision, Decision, Group } from "../lib/decisions";
 import { dateLong, firstName, listNames, plural, shortAge, taskLabel, threadTitle, whenInline } from "../lib/format";
 import { useQuery, useThread } from "../lib/hooks";
 import { lastMoved, useMarkSeen } from "../lib/marks";
 import { navigate, openChat, openMember } from "../lib/router";
+import { reviewDraft } from "../lib/reviewDrafts";
 import { toolName } from "../lib/rules";
 import { toast } from "../lib/toasts";
 import { activityAt, archivable, askedAbout, askedText, didNotFinish, isLive, isOpen, isTeamWeek, latestFinished, leadOf, reviewResponsibilities, rowThreads, STREAK, threadBusy, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
 import { asksWhat, count, routineOf, saidLines, weekAsks, yesFor } from "../lib/teamWeek";
 import { kindNames } from "../lib/workTitle";
+import { TidyProposal } from "../components/TidyProposal";
 import { BlockedCard } from "../components/BlockedCard";
 import { Icon, LogoMark, type IconName } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
@@ -22,7 +23,7 @@ import { extendeeName, pickedWay, wayOptions } from "../components/HireWays";
 import { Avatar, tipWhenCut } from "../components/ui";
 import { CardImages } from "../components/conversation/CardImages";
 import { CardLink, webUrl } from "../components/conversation/CardLink";
-import { CardList, CardProposal, CardText, CardView, CardWork, ChoiceRows, choiceOptions, filesAreChoices, keepFocus } from "../components/conversation/CardView";
+import { CardList, CardProposal, CardView, CardWork, ChoiceRows, choiceOptions, filesAreChoices } from "../components/conversation/CardView";
 import { lines } from "../components/conversation/RowHistory";
 import { ThreadView, useRetry } from "../components/conversation/ThreadView";
 import { WeekRows } from "../components/conversation/WeekRows";
@@ -317,9 +318,7 @@ export function Byline({ row, ctx: { employees } }: { row: Row; ctx: RowContext 
 /** The open item's title, a step smaller when it is a long question in the employee's own words. */
 const Title = ({ text }: { text: string }) => <h2 className={`d-title ${text.length > 90 ? "d-title-sm" : ""}`}>{text}</h2>;
 
-/** The brief of a card asked before cards were one text: each fact once, in labelled rows, with the attachment a row
- *  shows under its text. Such a card keeps the layout it was written for until you answer it: its file above the
- *  question, the brief under the answers. */
+/** The full context comes before the options. Older rows can include attachments. */
 function Brief({ card }: { card: Card }) {
   const link = webUrl(card.link);
   const shown = (shows: BriefRow["shows"]): ReactNode => {
@@ -333,7 +332,7 @@ function Brief({ card }: { card: Card }) {
     <dl className="d-brief">
       {card.brief.map((r, i) => (
         <Fragment key={i}>
-          <dt>{r.label}</dt>
+          <dt className={r.label.toLowerCase() === "what changed" ? "d-revision" : undefined}>{r.label}</dt>
           <dd><Markdown text={r.text} breaks />{shown(r.shows)}</dd>
         </Fragment>
       ))}
@@ -492,6 +491,7 @@ function CardBody({ d, group, e, employees, act, actions, slot, inBar = false }:
     <>
       {rest.length ? <CardSet d={d} cards={[c, ...rest]} e={e} act={act} actions={actions} /> : (
         <>
+          {c.card.brief.length ? <Brief card={c.card} /> : null}
           <div className="d-card d-card-main">
             <CardView
               card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} actionsSlot={beside ? own : slot} inBar={inBar}
@@ -499,11 +499,17 @@ function CardBody({ d, group, e, employees, act, actions, slot, inBar = false }:
             />
             {beside ? <div className="d-slot cv-slot" ref={setOwn} /> : null}
           </div>
-          {c.card.brief.length ? <Brief card={c.card} /> : null}
         </>
       )}
       {loose.length ? <div className="d-subs">{loose.map((x) => line(x, true))}</div> : null}
-      {also ? <p className="d-note">{also} {d.also.length === 1 ? "asks" : "ask"} the same. Your answer goes to everyone asking.</p> : null}
+      {c.card.ask.type === "news" ? d.also.map((r) => (
+        <section className="d-sec" key={r.id}>
+          <h3 className="d-sec-h">{employees.find((x) => x.id === r.employeeId)?.name ?? "Team update"}</h3>
+          {r.cards.filter((update) => !update.answer && update.ask.type === "news" && update.key === c.card.key).map((update, i) => (
+            <Fragment key={i}><p>{update.message}</p>{update.why ? <p>{update.why}</p> : null}{update.brief.length ? <Brief card={update} /> : null}</Fragment>
+          ))}
+        </section>
+      )) : also ? <p className="d-note">{also} {d.also.length === 1 ? "asks" : "ask"} the same. Your answer goes to everyone asking.</p> : null}
       {d.differ.length ? <OtherChoices cards={d.differ} employees={employees} act={act} /> : null}
       {group ? <GroupMore d={d} group={group} who={who} act={act} /> : null}
     </>
@@ -546,6 +552,7 @@ function TeamWeekBody({ d, group, ctx, actions, slot }: { d: CardDecision<Item>;
 }
 
 function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; group: Group<Item> | null; ctx: DetailContext; actions: Portal; slot: HTMLElement | null }) {
+  useMarkSeen(d.type === "card" && d.cards[0].card.ask.type === "news" ? d.item.thread.root.id : null, since(d));
   const week = weekCard(d);
   if (week) return <TeamWeekBody d={week} group={group} ctx={ctx} actions={actions} slot={slot} />;
   const { employees, people } = ctx;
@@ -578,8 +585,7 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
         : archive(true);
       break;
     case "proposal":
-      // It waits in its thread, where a reply can correct it before you approve.
-      body = <ItemThread item={d.item} e={e} onSendDone={act.sendDone} />;
+      body = <TidyProposal run={root} employee={e} answering={busy} onReply={() => openChat(e.id, threadFocus(root.id))} />;
       break;
     case "broken": {
       const retry = root.kind.type !== "scheduled";
@@ -600,16 +606,33 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
   const brief = !!lead?.card.brief.length;
   const work = lead && !filesAreChoices(lead.card) ? <CardWork card={lead.card} runId={lead.run.id} index={lead.index} name={who} working={isLive(lead.run)} /> : null;
   const asked = d.type === "card" ? askedAbout(d.thread, d.run) : [];
-  const report = d.type === "answered" || d.type === "proposal" || d.type === "card" || failures ? null : d.run.summary;
+  const prior = lead?.card.key && lead.card.ask.type !== "news"
+    ? [root, ...d.thread.replies].flatMap((r) => r.cards.map((card, index) => ({ run: r, card, index })))
+      .reverse().find(({ card }) => card.key === lead.card.key && card.ask.type !== "news" && card.answer?.how === "replaced")
+    : null;
+  const previous = prior?.card;
+  const notes = prior && previous?.ask.type === "items" ? reviewDraft(prior.run.id, prior.index).notes : undefined;
+  const report = d.type === "answered" || d.type === "proposal" || failures || brief || d.run.summary === why || d.run.summary === title ? null : d.run.summary;
   return (
     <>
-      {brief ? work : null}
       <Title text={d.type === "answered" ? topic(d.thread, employees, people) : title} />
       {why ? <p className="d-why">{why}</p> : null}
-      {brief ? null : work}
+      {previous ? <details className="d-history">
+        <summary>Compare with the previous decision</summary>
+        <p>{previous.message}</p>
+        {previous.why && <p>{previous.why}</p>}
+        {previous.brief.length > 0 && <Brief card={previous} />}
+        {previous.ask.type === "items" && previous.ask.items.map((i) => <div key={i.id}>
+          <p>{i.id} · {i.text}</p>
+          {notes?.[i.id]?.trim() && <p className="d-note">Your previous note · {notes[i.id]}</p>}
+        </div>)}
+        {previous.ask.type === "choices" && <p>{previous.ask.choices.join(" · ")}</p>}
+      </details> : null}
+      {lead && report ? <Report who={who} text={report} run={d.run} /> : null}
+      {work}
       {body}
       <Asked runs={asked} who={who} />
-      <Report who={who} text={report} run={d.run} />
+      {lead ? null : <Report who={who} text={report} run={d.run} />}
       {foot ? actions(foot) : null}
     </>
   );
@@ -649,10 +672,8 @@ function recommends(card: Card): string | null {
 
 /** A run's several questions, one under another, the first the entry's title. A choice shows its options as rows, and
  *  No, with the employee's pick already chosen; change any, then one Send answers them all, after an Undo window.
- *  Reply answers a choice in your own words instead, or asks about it first. A question that needs words, a list or a
- *  to-do is answered on its own card, and Send waits for it. Reply to the employee, beside Send, opens a line under
- *  them all: your words about every card at once (a question, or more to go on), sent now and answering none. While
- *  the run is still working nothing is answered yet. */
+ *  A question that needs words, a list or a
+ *  to-do is answered on its own card. Discussion takes place in the original chat. */
 function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: OpenCard[]; e: EmployeeView; act: ItemActions; actions: Portal }) {
   const who = firstName(e.name);
   const going = usePendingAnswers();
@@ -662,21 +683,7 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
     Object.fromEntries(choices.map((c) => [c.index, c.card.ask.type === "choices" ? c.card.ask.recommended : 0])));
   const working = cards.some((c) => isLive(c.run));
   const waiting = cards.filter((c) => c.card.ask.type !== "choices" && c.card.ask.type !== "news" && isOpen(c.card) && !on(c));
-  // A choice you would rather answer in your own words, or ask about first: its line, open under its choices, and the
-  // words on it, kept here so Undo gives them back.
-  const [writing, setWriting] = useState<Record<number, boolean>>({});
-  const [texts, setTexts] = useState<Record<number, string>>({});
-  const [asking, setAsking] = useState(false);
-  const askAbout = (c: OpenCard) => async (text: string) => {
-    setAsking(true);
-    try { return await askAboutCard(c.run.id, c.index, who, text); } finally { setAsking(false); }
-  };
-  const [replying, setReplying] = useState(false);
   const asks = cards.some((c) => isOpen(c.card));
-  const askAll = async (text: string) => {
-    setAsking(true);
-    try { return await askAboutCards(d.run.id, who, text); } finally { setAsking(false); }
-  };
   const n = choices.length;
   const reply = (pick: number | "no" = 0): CardReply => (pick === "no" ? { type: "reject" } : { type: "choice", index: pick });
   const send = () => act.answerMany(choices.map((c) => ({ card: c, reply: reply(picks[c.index]) })), [d.id]);
@@ -694,7 +701,7 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
               {brief ? work : null}
               {titled ? null : <div className="d-q-t">{c.card.message}</div>}
               {!titled && c.card.why ? <div className="d-q-why">{c.card.why}</div> : null}
-              {brief ? null : work}
+              {brief ? <Brief card={c.card} /> : work}
               {a.type === "choices" && isOpen(c.card) && !on(c) ? (<>
                 {brief ? null : <CardContext card={c.card} />}
                 <CardProposal proposal={c.card.proposal} />
@@ -705,34 +712,14 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
                     { key: "no", label: resume(c.card) ? "Dismiss" : "No" },
                   ]}
                 />
-                <div className="d-q-picks">
-                  <button
-                    type="button" className="btn btn-ghost btn-sm" aria-expanded={!!writing[c.index]} disabled={working}
-                    onClick={() => setWriting((w) => ({ ...w, [c.index]: !w[c.index] }))}
-                  >
-                    Reply
-                  </button>
-                </div>
-                {writing[c.index] ? (
-                  <div className="d-q-words enter-drop">
-                    <CardText
-                      name={who} hint={`Your answer for ${who}, or a question about it`} autoFocus sending={working || asking}
-                      text={texts[c.index] ?? ""} setText={(t) => setTexts((x) => ({ ...x, [c.index]: t }))}
-                      onText={(t) => { if (!savingEdit(c.run.id, c.index)) void saveEdit(c.run.id, c.index).then((ok) => { if (ok) void act.answer(c.run, c.index, { type: "text", text: t }); }); }}
-                      onAsk={askAbout(c)}
-                    />
-                  </div>
-                ) : null}
                 {brief ? <CardContext card={unshown(c.card)} /> : null}
               </>) : (
                 <div className="d-card"><CardView card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} /></div>
               )}
-              {brief ? <Brief card={c.card} /> : null}
             </li>
           );
         })}
       </ol>
-      {replying && asks ? <EntryReply who={who} sending={working || asking} onSend={askAll} /> : null}
       {asks ? actions(
         <>
           {n ? (
@@ -742,42 +729,9 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
               onClick={send}
             />
           ) : null}
-          <button type="button" className="btn btn-ghost" aria-expanded={replying} disabled={working} data-entry-reply onClick={() => setReplying((r) => !r)}>
-            Reply to {who}
-          </button>
         </>,
       ) : null}
     </>
-  );
-}
-
-/** The line under a run's several questions for words about all of them: a question, or more to go on. It answers
- *  none, so Send (or Enter) sends it to the employee straight away and every card stays as it is; the line clears once
- *  it went. It keeps the focus while it sends and after: a key pressed outside it reaches the Inbox's shortcuts, where
- *  Enter answers every card. `onSend` resolves whether it went. */
-function EntryReply({ who, sending, onSend }: { who: string; sending: boolean; onSend: (text: string) => Promise<boolean> }) {
-  const [text, setText] = useState("");
-  const input = useRef<HTMLInputElement>(null);
-  const going = useRef(false);
-  const said = text.trim();
-  const go = async () => {
-    if (going.current || sending || !said) return;
-    going.current = true;
-    input.current?.focus();
-    try { if (await onSend(said)) setText(""); } finally { going.current = false; }
-  };
-  const hint = `Ask ${who} about these, or tell them more`;
-  return (
-    <div className="d-q-words d-entry-reply enter-drop">
-      <div className="card-text" onPointerDown={keepFocus}>
-        <input
-          ref={input} className="input" value={text} readOnly={sending} placeholder={hint} aria-label={hint} data-card-reply autoFocus
-          onChange={(ev) => setText(ev.target.value)}
-          onKeyDown={(ev) => { if (ev.key === "Enter" && !ev.nativeEvent.isComposing && said) { ev.preventDefault(); void go(); } }}
-        />
-        <button className="btn btn-sm" disabled={sending || !said} data-tip={`Goes to ${who} now (Enter). Nothing is answered.`} onClick={() => void go()}>Send</button>
-      </div>
-    </div>
   );
 }
 
@@ -855,6 +809,7 @@ function OtherChoices({ cards, employees, act }: { cards: OpenCard[]; employees:
             <CardWork card={c.card} runId={c.run.id} index={c.index} name={firstName(e.name)} working={isLive(c.run)} />
             <p className="d-q-t">{c.card.message}</p>
             {c.card.why ? <p className="d-q-why">{c.card.why}</p> : null}
+            {c.card.brief.length ? <Brief card={c.card} /> : null}
             <div className="d-card"><CardView card={c.card} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} /></div>
           </div>
         );
