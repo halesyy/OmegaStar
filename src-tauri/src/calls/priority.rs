@@ -147,8 +147,17 @@ mod tests {
         mac::WAITED_FOR - unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) }
     }
 
+    /// Whether macOS holds this whole process below ordinary work, as it does a job on GitHub's Macs: none of its
+    /// threads can rise then.
+    fn held_down() -> bool {
+        std::thread::spawn(|| priority(mac::this_thread())).join().unwrap() < 31
+    }
+
     #[test]
     fn a_thread_starts_ordinary_and_is_raised_by_itself() {
+        if held_down() {
+            return;
+        }
         let now = || priority(mac::this_thread());
         let (ordinary, raised) = std::thread::spawn(move || {
             let ordinary = now();
@@ -163,6 +172,9 @@ mod tests {
 
     #[test]
     fn a_thread_someone_else_started_is_raised() {
+        if held_down() {
+            return;
+        }
         let (end, wait) = mpsc::channel::<()>();
         let theirs = raise_started(|| std::thread::spawn(move || wait.recv()));
         assert_eq!(priority(theirs.as_pthread_t()), waited_for());
