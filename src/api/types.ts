@@ -527,12 +527,14 @@ export type RemoteStatus = {
   pairedAt: string | null;
   lastSeenAt: string | null;   // the last time the phone connected
   pushOn: boolean;             // phone notifications
+  canRing: boolean;            // the phone has said where its calls ring
   error: string | null;        // why the relay can't be reached; cleared once it can
   code: PairCode | null;       // the code showing while pairing
   activity: RemoteActivity[];  // what the paired phone did lately, newest first
 };
 /** Something the paired phone did: `connected` when it started a session, else the change it made, by its remote
- *  command (`answer_card`, `reply_to_run`, …, and `push_register` for a new push token). */
+ *  command (`answer_card`, `reply_to_run`, …, `push_register` or `ring_register` for a new place its
+ *  notifications or calls go, and `ring_forget` once it takes no more calls). */
 export type RemoteActivity = { at: string; what: string };
 /** A code for a phone to scan: the QR as a data URL, the link it holds, and when it stops working. */
 export type PairCode = { qr: string; link: string; expiresAt: string };

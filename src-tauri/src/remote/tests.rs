@@ -8,6 +8,7 @@ use crate::model::{AnswerHow, Card, CardAsk, CardReply, Run, RunKind, RunState, 
 use crate::store::Store;
 use futures_util::stream::{SplitSink, SplitStream};
 use std::collections::HashMap;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::handshake::server::{Callback, ErrorResponse, Request as Upgrade, Response as Upgraded};
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -17,20 +18,51 @@ type Rooms = Arc<Mutex<HashMap<String, HashMap<String, mpsc::UnboundedSender<Mes
 
 /// A relay with the real one's room rules: one socket per role, the one replaced closed with 4001, binary frames
 /// forwarded to the other role, and `peer` text frames when the other role joins or leaves. Returns its host:port.
-async fn fake_relay() -> String {
+pub(crate) async fn fake_relay() -> String {
+    fake_relay_and_pushes().await.0
+}
+
+/// `fake_relay`, with each push posted to it.
+pub(crate) async fn fake_relay_and_pushes() -> (String, mpsc::UnboundedReceiver<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let rooms: Rooms = Arc::default();
+    let (pushes, posted) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
-            tokio::spawn(relay_socket(tcp, rooms.clone()));
+            let (rooms, pushes) = (rooms.clone(), pushes.clone());
+            tokio::spawn(async move {
+                let mut method = [0; 1];
+                let _ = tcp.peek(&mut method).await;
+                match &method {
+                    b"P" => relay_push(tcp, pushes).await,
+                    _ => relay_socket(tcp, rooms).await,
+                }
+            });
         }
     });
-    addr
+    (addr, posted)
+}
+
+/// Hands a push posted to the fake relay to `pushes`, and answers it with the HTTP status its token names, or 204.
+async fn relay_push(mut tcp: TcpStream, pushes: mpsc::UnboundedSender<Value>) {
+    let mut request = vec![];
+    let push: Value = loop {
+        if tcp.read_buf(&mut request).await.unwrap_or(0) == 0 {
+            return;
+        }
+        let body = request.windows(4).position(|w| w == b"\r\n\r\n").map(|end| &request[end + 4..]);
+        if let Some(push) = body.and_then(|b| serde_json::from_slice(b).ok()) {
+            break push;
+        }
+    };
+    let status = push["token"].as_str().and_then(|t| t.parse().ok()).unwrap_or(204u16);
+    let _ = pushes.send(push);
+    let _ = tcp.write_all(format!("HTTP/1.1 {status} \r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).await;
 }
 
 /// A relay control frame.
-fn peer(state: &str) -> Message {
+pub(crate) fn peer(state: &str) -> Message {
     Message::Text(json!({ "t": "peer", "state": state }).to_string().into())
 }
 
@@ -91,10 +123,10 @@ async fn relay_socket(tcp: TcpStream, rooms: Rooms) {
     writer.abort();
 }
 
-type PhoneStream = SplitStream<Ws>;
+pub(crate) type PhoneStream = SplitStream<Ws>;
 
 /// Joins `room` at `relay` as `role`.
-async fn socket(relay: &str, room: &str, role: &str) -> Ws {
+pub(crate) async fn socket(relay: &str, room: &str, role: &str) -> Ws {
     let mut req = format!("ws://{relay}/v1/room?role={role}").into_client_request().unwrap();
     req.headers_mut().insert(AUTHORIZATION, format!("Bearer {room}").parse().unwrap());
     tokio_tungstenite::connect_async(req).await.unwrap().0
@@ -112,30 +144,37 @@ async fn replaced(ws: &mut Ws) {
 }
 
 /// The next message from the relay, within 10 seconds.
-async fn next(rx: &mut PhoneStream) -> Message {
+pub(crate) async fn next(rx: &mut PhoneStream) -> Message {
     tokio::time::timeout(Duration::from_secs(10), rx.next()).await.expect("the relay sends something").unwrap().unwrap()
 }
 
 /// A test phone in a room, with a session open.
-struct Phone {
-    tx: SplitSink<Ws, Message>,
-    rx: PhoneStream,
-    keys: wire::Keys,
+pub(crate) struct Phone {
+    pub tx: SplitSink<Ws, Message>,
+    pub rx: PhoneStream,
+    pub keys: wire::Keys,
     next_id: u64,
 }
 
 impl Phone {
     /// Joins `room` at `relay` as the phone, waits for the computer, and runs the handshake with `key`.
-    async fn join(relay: &str, room: &str, key: &[u8; 32]) -> Phone {
+    pub async fn join(relay: &str, room: &str, key: &[u8; 32]) -> Phone {
         let (mut tx, mut rx) = socket(relay, room, "phone").await.split();
-        while next(&mut rx).await != peer("joined") {}
+        let joined = |msg: &Message| msg.to_text().is_ok_and(|text| serde_json::from_str::<Value>(text).is_ok_and(|v| v == json!({ "t": "peer", "state": "joined" })));
+        while !joined(&next(&mut rx).await) {}
         let exchange = wire::Exchange::generate();
         let hello = json!({ "v": 1, "nonce": wire::encode(&wire::random_bytes()), "pub": wire::encode(exchange.public()), "api": { "min": 1, "max": 1 }, "app": { "platform": "ios", "version": "1.0.0" } }).to_string();
         let mut frame = vec![wire::HELLO];
         frame.extend_from_slice(hello.as_bytes());
         tx.send(Message::Binary(frame.into())).await.unwrap();
-        let Message::Binary(reply) = next(&mut rx).await else { panic!("the computer's hello is binary") };
-        assert_eq!(reply[0], wire::HELLO);
+        let reply = loop {
+            match next(&mut rx).await {
+                Message::Binary(reply) if reply[0] == wire::HELLO => break reply,
+                // Sealed for the phone that was here before.
+                Message::Binary(_) => {}
+                other => panic!("the computer's hello is binary: {other:?}"),
+            }
+        };
         let theirs: Value = serde_json::from_slice(&reply[1..]).unwrap();
         let shared = exchange.shared(&wire::decode32(theirs["pub"].as_str().unwrap()).unwrap()).unwrap();
         let (k_phone, k_laptop) = wire::derive(key, &shared, hello.as_bytes(), &reply[1..]);
@@ -143,7 +182,7 @@ impl Phone {
     }
 
     /// The next sealed message from the computer.
-    async fn recv(&mut self) -> Value {
+    pub async fn recv(&mut self) -> Value {
         loop {
             if let Message::Binary(frame) = next(&mut self.rx).await {
                 return serde_json::from_slice(&self.keys.open(&frame).expect("the frame opens")).unwrap();
@@ -152,7 +191,7 @@ impl Phone {
     }
 
     /// The next event from the computer.
-    async fn event(&mut self) -> Value {
+    pub async fn event(&mut self) -> Value {
         loop {
             let msg = self.recv().await;
             if msg["t"] == "evt" {
@@ -161,8 +200,12 @@ impl Phone {
         }
     }
 
+    pub async fn rings_at(&mut self, token: &str) {
+        assert_eq!(self.call("ring_register", json!({ "platform": "ios", "token": token, "sandbox": true }), None).await["ok"], true);
+    }
+
     /// Sends request `cmd` and returns its response.
-    async fn call(&mut self, cmd: &str, args: Value, op: Option<&str>) -> Value {
+    pub async fn call(&mut self, cmd: &str, args: Value, op: Option<&str>) -> Value {
         self.next_id += 1;
         let id = self.next_id;
         let req = json!({ "t": "req", "id": id, "cmd": cmd, "args": args, "op": op });
@@ -178,7 +221,7 @@ impl Phone {
 }
 
 /// Waits until the link's status passes `ok`.
-async fn wait_for(remote: &Remote, ok: impl Fn(&Status) -> bool) -> Status {
+pub(crate) async fn wait_for(remote: &Remote, ok: impl Fn(&Status) -> bool) -> Status {
     let mut rx = remote.subscribe();
     let status = tokio::time::timeout(Duration::from_secs(10), rx.wait_for(|s| ok(s))).await;
     let status = status.unwrap_or_else(|_| panic!("the status stayed {:?}", remote.status())).unwrap().clone();
@@ -186,13 +229,13 @@ async fn wait_for(remote: &Remote, ok: impl Fn(&Status) -> bool) -> Status {
 }
 
 /// The pairing room and key in a pairing link.
-fn room_and_key(link: &str) -> (String, [u8; 32]) {
+pub(crate) fn room_and_key(link: &str) -> (String, [u8; 32]) {
     let query: HashMap<&str, &str> = link.split_once('?').unwrap().1.split('&').filter_map(|kv| kv.split_once('=')).collect();
     (query["room"].into(), wire::decode32(query["key"]).unwrap())
 }
 
 /// Pairs a test phone through `relay` and returns it connected to the long-term room.
-async fn paired_phone(remote: &Remote, relay: &str) -> Phone {
+pub(crate) async fn paired_phone(remote: &Remote, relay: &str) -> Phone {
     let code = remote.pair_start().await.unwrap();
     assert_eq!((remote.status().state, remote.status().code.as_ref()), (State::Pairing, Some(&code)), "Settings can show the code again");
     assert!(code.link.contains(&format!("relay={relay}&")));
@@ -211,10 +254,17 @@ async fn paired_phone(remote: &Remote, relay: &str) -> Phone {
     phone
 }
 
-/// An office linked to a test relay, with a phone paired to it.
-async fn linked(tag: &str) -> (Fixture, String, Remote, Phone) {
+/// An office linked to a test relay, or to the one at `OMEGASTAR_RELAY`, with a phone paired to it.
+pub(crate) async fn linked(tag: &str) -> (Fixture, String, Remote, Phone) {
+    let relay = match std::env::var("OMEGASTAR_RELAY") {
+        Ok(real) => real,
+        Err(_) => fake_relay().await,
+    };
+    linked_through(relay, tag).await
+}
+
+pub(crate) async fn linked_through(relay: String, tag: &str) -> (Fixture, String, Remote, Phone) {
     let f = Fixture::new(tag).await;
-    let relay = fake_relay().await;
     let remote = Remote::new(relay.clone());
     remote.start(f.office.clone());
     let phone = paired_phone(&remote, &relay).await;
@@ -636,10 +686,10 @@ async fn a_computer_replaced_in_the_room_stays_out_and_says_so() {
     assert_eq!(remote.status().state, State::Pairing);
 }
 
-/// A pairing through `relay`, with a push token and pushes on.
+/// A pairing through `relay`, with pushes on, and the same address for pushes and rings, as an Android phone's is.
 fn pairing(relay: &str) -> Pairing {
-    let push = PushTarget { platform: "ios".into(), token: "t1".into(), sandbox: true };
-    Pairing { relay: relay.into(), room_id: wire::random_id(), key: wire::random_id(), device_name: "Test Phone".into(), paired_at: chrono::Utc::now(), push: Some(push), push_on: true, last_seen_at: None, activity: vec![] }
+    let push = PushTarget { platform: "android".into(), token: "t1".into(), sandbox: false };
+    Pairing { relay: relay.into(), room_id: wire::random_id(), key: wire::random_id(), device_name: "Test Phone".into(), paired_at: chrono::Utc::now(), push: Some(push.clone()), push_on: true, ring: Some(push), last_seen_at: None, activity: vec![] }
 }
 
 #[tokio::test]
@@ -662,6 +712,46 @@ async fn a_phone_setting_that_cannot_be_saved_says_so_and_off_still_holds() {
     let req = api::request(json!({ "t": "req", "id": 1, "cmd": "push_register", "args": { "platform": "ios", "token": "t2", "sandbox": true } }).to_string().as_bytes()).unwrap();
     assert!(actor.answer(&target, &req).await.is_err(), "the phone hears its token was not kept");
     assert_eq!(actor.pairing.as_ref().unwrap().push.as_ref().unwrap().token, "t1");
+}
+
+#[tokio::test]
+async fn a_phone_says_where_it_rings_until_it_takes_no_calls_is_unlinked_or_another_takes_its_place() {
+    let (f, relay, remote, mut phone) = linked("remote-ring").await;
+    assert!(!remote.status().can_ring);
+    phone.rings_at("r1").await;
+    phone.rings_at("r1").await;
+    assert!(remote.status().can_ring);
+    assert_eq!(activity(&remote), ["ring_register", "connected"], "shown once");
+    assert_eq!(store::load(&f.dir).unwrap().ring, Some(PushTarget { platform: "ios".into(), token: "r1".into(), sandbox: true }));
+    assert_eq!(store::load(&f.dir).unwrap().push, None, "its alerts are another address");
+    for _ in 0..2 {
+        assert_eq!(phone.call("ring_forget", json!({}), None).await["ok"], true);
+    }
+    assert_eq!((remote.status().can_ring, store::load(&f.dir).unwrap().ring), (false, None));
+    assert_eq!(activity(&remote), ["ring_forget", "ring_register", "connected"], "shown once");
+
+    phone.rings_at("r1").await;
+    let mut phone = paired_phone(&remote, &relay).await;
+    assert_eq!((remote.status().can_ring, store::load(&f.dir).unwrap().ring), (false, None), "another phone says it for itself");
+    phone.rings_at("r2").await;
+    remote.unpair().await.unwrap();
+    assert!(!remote.status().can_ring);
+}
+
+#[tokio::test]
+async fn an_address_that_no_longer_works_is_forgotten_for_pushes_and_rings_alike() {
+    let f = Fixture::new("remote-gone").await;
+    let remote = Remote::new(RELAY.into());
+    let rx = remote.0.rx.lock().unwrap().take().unwrap();
+    let mut actor = Actor::new(remote.0.clone(), f.office.clone(), rx);
+    actor.pairing = Some(pairing(RELAY));
+
+    actor.handle(Cmd::TokenGone("an older one".into()));
+    assert!(remote.status().can_ring, "only the address that failed");
+    actor.handle(Cmd::TokenGone("t1".into()));
+    assert!(!remote.status().can_ring);
+    let saved = store::load(&f.dir).unwrap();
+    assert_eq!((saved.push, saved.ring), (None, None));
 }
 
 #[tokio::test]
