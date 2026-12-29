@@ -283,6 +283,20 @@ pub struct Owed {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ChatPlan {
+    #[serde(default)]
+    pub steps: Vec<String>,
+    /// The number of completed steps. The next step, if any, is current.
+    #[serde(default)]
+    pub completed: usize,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[serde(default)]
+    pub question: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Run {
     pub id: String,
     pub employee_id: String,
@@ -317,11 +331,13 @@ pub struct Run {
     /// name its kind gives it.
     #[serde(default)]
     pub title: Option<String>,
+    /// Shared state posted by this turn. Each earlier version stays with its turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_plan: Option<ChatPlan>,
     /// When you last replied to this report from the Inbox.
     #[serde(default)]
     pub replied_at: Option<Ts>,
-    /// You wrote into it while it worked, or asked a question on one of its thread's cards, so its report waits for you
-    /// in the Inbox like a reply, whatever kind of run it is.
+    /// You wrote into it while it worked, or asked about one of its cards. Keep it reachable in Chats.
     #[serde(default)]
     pub steered: bool,
     /// For a reply: your question about one of the thread's cards (`CardReply::Ask`), or about all a run still waits on
@@ -450,6 +466,7 @@ impl Run {
             cards: vec![],
             archived_at: None,
             title: None,
+            chat_plan: None,
             replied_at: None,
             steered: false,
             about_card: false,

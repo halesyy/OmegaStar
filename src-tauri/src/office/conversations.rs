@@ -18,7 +18,7 @@ impl Office {
         let top = Self::top_ids(&employees);
 
         let mut open = Self::rows(db, threads::View::Inbox)?;
-        let inbox: Vec<String> = open.iter().map(|t| t.root.id.clone()).collect();
+        let candidates = open.len();
         let mut filed: HashSet<String> = open.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).map(|t| t.root.id.clone()).collect();
         let mut grouped = threads::group(db.open_replies()?);
         let mut roots = db.open_tasks()?;
@@ -34,6 +34,8 @@ impl Office {
             let replies = grouped.remove(&root.id).unwrap_or_default();
             open.push(Thread::new(root, replies));
         }
+        // Keep every conversation reachable, including a paused background request with no chat replies yet.
+        let inbox = open.iter().enumerate().filter(|(i, t)| threads::inbox_entry(t, *i < candidates)).map(|(_, t)| t.root.id.clone()).collect();
         open.sort_by_key(|t| Reverse(threads::activity_at(&t.root, &t.replies)));
         let schedules: Vec<Schedule> = db.all_schedules()?.into_iter().map(|(s, _)| s).collect();
         let routines = threads::review_routines(&open, &schedules);

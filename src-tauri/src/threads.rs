@@ -8,9 +8,8 @@
 //! Rows group threads that belong together, so you see one row per piece of work rather than one per run:
 //! a report with everything it set off in conversation, or an ask a report made with everything that came
 //! back from it (`file`), and a schedule's failures in a row or everyone waiting on the same chore
-//! (`merge_rows`). A row is in the Inbox only while it needs you (`needs_you`): a card, a flag, a blocked
-//! tool, breakage you can act on, or the report of a run you wrote into. Every other row that reached you is in
-//! the Archive, which never asks anything, and so is what you marked done.
+//! (`merge_rows`). `needs_you` keeps a row accessible during a discussion. `inbox_entry` decides which
+//! rows also appear in the Inbox. Open conversations remain available in Chats.
 
 use crate::claude::clip;
 use crate::model::*;
@@ -102,18 +101,34 @@ pub fn latest_finished(t: &Thread) -> &Run {
     t.replies.iter().rev().find(|r| r.ended_at.is_some()).unwrap_or(&t.root)
 }
 
-/// The employee has answered and nothing is on its way: no run in the thread is queued or running, and its newest
-/// turn has ended. A thread like that, not yet marked done, is an Inbox row whether or not it asks anything. Mirrors
-/// `threadStatus` in `lib/status.ts`.
-pub fn answered(t: &Thread) -> bool {
-    std::iter::once(&t.root).chain(&t.replies).all(|r| r.state.is_finished()) && t.replies.last().unwrap_or(&t.root).ended_at.is_some()
+/// The last explicitly pinned question, newest turn first. A handoff, a check or a note leaves it in place.
+pub fn chat_question<'a>(turns: impl Iterator<Item = &'a Run>) -> Option<&'a str> {
+    for r in turns {
+        if let Some(q) = r.chat_plan.as_ref().and_then(|plan| plan.question.as_deref()) {
+            return Some(q);
+        }
+        if !keeps_question(r) {
+            break;
+        }
+    }
+    None
 }
 
-/// A thread waits for you even where it files under no Inbox row of its own: the employee answered (`answered`), or
-/// a run that has ended left a card with no answer yet, news included, so a later turn does not hide it. Mirrors
-/// `threadStatus` in `lib/status.ts`.
-pub fn waits_for_you(t: &Thread) -> bool {
-    answered(t) || std::iter::once(&t.root).chain(&t.replies).any(|r| r.state.is_finished() && r.cards.iter().any(|c| c.pending()))
+/// Preserve unanswered questions across handoffs, checks and legacy discussion-only messages.
+pub fn keeps_question(r: &Run) -> bool {
+    matches!(r.kind, RunKind::Answered { .. }) || r.check.is_some() || r.prompt.starts_with("Shared note (for discussion only)\n")
+}
+
+/// Only an actionable request, a failure that reached the owner, or a material update belongs in the Inbox.
+/// A paused request still holds its thread open for revision. Ordinary answers are available in Chats.
+pub fn inbox_entry(row: &Thread, filed: bool) -> bool {
+    std::iter::once(row).chain(&row.related).filter(|t| t.root.archived_at.is_none()).any(|t| {
+        std::iter::once(&t.root).chain(&t.replies).any(|r| r.state.is_finished() && r.cards.iter().any(|c| c.pending() && !c.discussing))
+            || (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
+            || latest_finished(t).flags().next().is_some()
+            || waits_on_tool(t)
+            || (broken(t) && (filed || !matches!(t.root.kind, RunKind::Scheduled { .. })))
+    })
 }
 
 /// The thread asks you something: a card you have not answered or news you have not seen anywhere in it, the changes

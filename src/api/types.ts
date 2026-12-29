@@ -272,13 +272,14 @@ export type Card = {
   backAt: string | null; timesBack: number; parked: boolean;
   proposal: Proposal | null;
   brief: BriefRow[];
+  discussing?: boolean;
   edited: boolean;
   saidAt: string | null;
 };
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };
 /** A row of a card's brief: a short label, its text (simple markdown), and which of the card's attachments it shows
- *  under the text. Only cards asked before `why` became the card's one text have rows, and the app's own proposals. */
+ *  under the text. */
 export type BriefRow = { label: string; text: string; shows: "images" | "file" | "link" | null };
 /** A weekly review's one number, for the Inbox's team week, with the review's lines:
  *  what worked, what didn't, the change it proposes, the work to stop, and the change the review before proposed
@@ -296,7 +297,9 @@ export type CardReply =
   | { type: "choice"; index: number } | { type: "items"; picks: ItemPick[] } | { type: "done" } | { type: "dismiss" } | { type: "reject" }
   | { type: "text"; text: string } | { type: "ask"; text: string }
   | { type: "later"; until: string } | { type: "cant" } | { type: "seen" };
+export type ChatPlan = { steps: string[]; completed: number; evidence: string[]; question: string | null };
 export type Run = {
+  chatPlan?: ChatPlan;
   id: string; employeeId: string; kind: RunKind; prompt: string;
   omegaWrote: boolean;         // OmegaStar wrote the prompt (an approval, a returned report), not you
   state: RunState;
@@ -639,6 +642,7 @@ export type Commands = {
   approve_blocked: { args: { runId: string; rules: string[]; always: boolean }; ret: Run };
   /** Your answer on a run's card (`card`: its index in `cards`). It goes to every run asking the same thing. Returns the replies it started.
    *  A question (`ask`) answers nothing: it returns the one reply that carries it. */
+  set_discussion: { args: { runId: string; discussing: boolean }; ret: Run };
   answer_card: { args: { runId: string; card: number; answer: CardReply }; ret: Run[] };
   /** Your words about every card of a run still asking for your answer, a question or more to go on. Like a question about one card it
    *  answers nothing and every card stays open. Returns the reply that carries it. */

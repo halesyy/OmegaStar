@@ -600,7 +600,8 @@ impl Office {
         let resume = db.session_started_for(&session, Some(harness))? && held;
         // A local Codex id is a candidate only. Keep the fallback even when the
         // app-server is expected to resume. Replies may span several sessions.
-        let earlier = if (resume && harness == Harness::Claude) || (run.reply_to().is_none() && !db.session_used(&session)?) {
+        // Resumed chats still need current app-side state, including a pause made after the previous turn.
+        let earlier = if run.reply_to().is_none() && ((resume && harness == Harness::Claude) || !db.session_used(&session)?) {
             vec![]
         } else if let Some(root) = run.reply_to() {
             let thread = Self::thread_in(&db, root)?;
@@ -1561,6 +1562,7 @@ struct Ended {
 /// (`handoffs::join`), or it joined a piece of work (`track_work`, `my_work`). Kept when its end saves that copy over
 /// `stored`. Pure.
 pub(super) fn keep_yours(run: &mut Run, stored: &Run) {
+    run.chat_plan.clone_from(&stored.chat_plan);
     run.steered |= stored.steered;
     run.replied_at = run.replied_at.max(stored.replied_at);
     run.quiet &= stored.quiet;
@@ -1779,8 +1781,19 @@ fn replace_older_cards_in(db: &Store, newer: &Run, at: Ts) -> Result<Vec<Run>> {
     // Its own thread stays whatever it replaced: the newer card is asked there.
     let t = Office::thread_in(db, &newer.id)?;
     let thread: HashSet<String> = std::iter::once(t.root).chain(t.replies).map(|r| r.id).collect();
+    let revisions: Vec<_> = newer.open_cards().filter(|c| c.explains_revision()).filter_map(Card::topic).collect();
     for (r, all) in &mut out {
-        for c in r.cards.iter_mut().filter(|c| decision(c) && (*all || c.topic().is_some_and(|k| topics.contains(&k)))) {
+        // A background routine or an already running agent must not overtake a pause made from the Inbox.
+        let replaces = |c: &Card| {
+            if !decision(c) {
+                return false;
+            }
+            if c.discussing {
+                return thread.contains(&r.id) && c.topic().is_some_and(|k| revisions.contains(&k));
+            }
+            *all || c.topic().is_some_and(|k| topics.contains(&k))
+        };
+        for c in r.cards.iter_mut().filter(|c| replaces(c)) {
             c.answer = Some(CardAnswer { at, how: AnswerHow::Replaced, text: String::new(), held: false });
             (c.back_at, c.parked) = (None, false);
         }
@@ -4948,6 +4961,34 @@ mod tests {
         assert_eq!(how(&asked).map(|h| h.0), Some(AnswerHow::Replaced));
         assert!(saved(&asked).archived_at.is_some());
         assert_eq!(how(&other), None, "another key is another question");
+    }
+
+    #[test]
+    fn a_paused_decision_waits_for_a_revision_in_the_same_thread() {
+        let dir = temp_dir("paused-decision");
+        let db = Store::open(&dir.join("office.db")).unwrap();
+        let e = fixtures::employee();
+        db.save_employee(&e).unwrap();
+        let mut original = routine_run(&e, "daily", 30, RunState::Succeeded);
+        let mut card = Card::new("Post the draft?", None, Some("ask:draft".into()), CardAsk::Choices { choices: vec!["Post".into()], recommended: 0, details: vec![] });
+        card.discussing = true;
+        original.cards.push(card.clone());
+        assert!(db.insert_run(&original, &original.id).unwrap());
+        let saved = || db.run(&original.id).unwrap().unwrap().run.cards.remove(0);
+        let unrelated = routine_run(&e, "daily", 20, RunState::Succeeded);
+        assert!(db.insert_run(&unrelated, &unrelated.id).unwrap());
+        db.tx(|| replace_older_cards_in(&db, &unrelated, now())).unwrap();
+        assert!(saved().is_open() && saved().discussing);
+
+        let mut revised = Run::new(&e.id, RunKind::Reply { to_run_id: original.id.clone(), label: "Draft".into(), task: false, card: false }, "Reduce the scope.".into(), now());
+        card.discussing = false;
+        card.brief.push(BriefRow { label: "What changed".into(), text: "Pilot only.".into(), shows: None });
+        revised.cards.push(card);
+        assert!(db.insert_run(&revised, &original.id).unwrap());
+        db.tx(|| replace_older_cards_in(&db, &revised, now())).unwrap();
+        assert_eq!(saved().answer.unwrap().how, AnswerHow::Replaced);
+        assert!(cards::answer(&mut saved(), &CardReply::Choice { index: 0 }, "Pat", now()).is_err());
+        assert!(revised.cards[0].is_open());
     }
 
     #[test]

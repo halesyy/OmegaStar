@@ -6,7 +6,7 @@ import { threadTitle } from "../../lib/format";
 import { refreshConversations, useConversations, useOrg } from "../../lib/hooks";
 import { pruneMarks, seenSince, useMarks, type Marks } from "../../lib/marks";
 import { nextWake, threadStatus, type Status, type StatusContext } from "../../lib/status";
-import { conversationOf, threadFocus } from "../../lib/threads";
+import { activityAt, chatQuestion, conversationOf, isChat, rowThreads, threadFocus } from "../../lib/threads";
 import { kindNames } from "../../lib/workTitle";
 
 /** A thread with what the Inbox and the conversation header show about it. `title` names it as the rest of the app
@@ -21,12 +21,23 @@ export function toItem(thread: Thread, snap: OrgSnapshot, filed: boolean, ctx: S
   return { thread, employee, title, status: threadStatus(thread, filed, ctx) };
 }
 
+/** Related work can belong to a different employee. Chats always open the actual conversation. */
+export function recentChats(items: Item[], snap: OrgSnapshot, ctx: StatusContext) {
+  return items.flatMap((item) => rowThreads(item.thread).flatMap((thread) => {
+    if (!isChat(thread)) return [];
+    const chat = thread === item.thread ? item : toItem(thread, snap, false, ctx);
+    if (!chat) return [];
+    const runs = [thread.root, ...thread.replies];
+    return [{ ...chat, question: chatQuestion(runs), paused: runs.some((r) => r.cards.some((c) => c.discussing && !c.answer)), at: activityAt(thread) }];
+  })).sort((a, b) => b.at.localeCompare(a.at));
+}
+
 /** One employee's open threads, newest first, so each keeps its place as the others move. */
 export const employeeItems = (items: Item[], employeeId: string): Item[] =>
   items.filter((i) => i.employee.id === employeeId).sort((a, b) => b.thread.root.createdAt.localeCompare(a.thread.root.createdAt));
 
 /**
- * Which conversation opening an employee lands on, so it arrives on what matters: when their last run needs you, the
+ * Open the latest direct conversation first. If there is none, when their last run needs you, choose the
  * thread that holds it; else the first of their live work that is a conversation; else a thread of theirs that needs
  * you; else what they are working on that has no conversation (a due check, a routine), which opens as its own thread
  * and is listed nowhere else while it runs; else the newest of their open conversations; else null, a new
@@ -34,6 +45,8 @@ export const employeeItems = (items: Item[], employeeId: string): Item[] =>
  */
 export function conversationFor(e: EmployeeView, items: Item[] | null): string | null {
   const mine = items ? employeeItems(items, e.id) : [];
+  const chat = items?.find((i) => i.employee.id === e.id && isChat(i.thread));
+  if (chat) return threadFocus(chat.thread.root.id);
   const waiting = mine.filter((i) => i.status.state === "needsYou");
   const last = e.lastRun;
   if (e.presence === "attention" && last) {

@@ -42,8 +42,8 @@ export function TidyProposal({ run, employee, answering, onReply }: {
       <div className="tp-plan"><Markdown text={run.proposed} /></div>
       <div className="tp-actions">
         <button className="btn btn-primary btn-sm" disabled={busy || answering} onClick={() => void approve()}><Icon name="check" size={13} /> Approve these changes</button>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onReply}><Icon name="reply" size={14} /> Reply</button>
-        <span className="tp-hint">{answering ? `${name} is answering, and the plan may change.` : "Reply to ask about the plan or correct it. Nothing changes until you approve."}</span>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onReply}><Icon name="reply" size={14} /> Open chat</button>
+        <span className="tp-hint">{answering ? `${name} is answering, and the plan may change.` : "Ask questions or suggest changes in chat. Nothing changes until you approve."}</span>
       </div>
     </section>
   );

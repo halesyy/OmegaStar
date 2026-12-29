@@ -1,5 +1,5 @@
 /* ================================================ The Inbox: the list on the left, one item open on the right.
-   The open item is its question, one short text and what you choose from, with its answers straight under them.
+   The open decision keeps the supporting facts and options together.
    Settling an item closes its row as the next rises into place (see Inbox.tsx). */
 .ibx { height: 100%; display: grid; grid-template-columns: clamp(300px, 26% + 100px, 420px) minmax(0, 1fr); min-height: 0; }
 /* The answers sit wherever the open item's words end, so a toast lands over the foot of the list, never on them. */
@@ -12,6 +12,10 @@
    to Later and the Archive. */
 .ilist-bar { flex: none; display: flex; align-items: center; gap: 8px; height: var(--head-h); padding: 0 12px 0 20px; }
 .ilist-name { flex: 1; min-width: 0; margin: 0; display: flex; align-items: baseline; gap: 8px; font-size: var(--t-md); font-weight: 650; letter-spacing: -0.01em; color: var(--ink); white-space: nowrap; }
+.ilist-jump { flex: none; display: flex; gap: 8px; padding: 0 16px 12px; }
+.ilist-jump .btn { flex: 1; color: var(--muted); font-weight: 550; }
+.ilist-jump .btn[aria-current] { color: var(--sel-ink); background: var(--sel); }
+.ilist-jump .btn span { font-variant-numeric: tabular-nums; font-weight: 650; }
 .ilist-n { color: var(--faint); font-weight: 600; }
 .ilist-views { flex: none; display: flex; gap: 2px; margin-left: auto; }
 .ilist-views .btn { color: var(--muted); }
@@ -107,7 +111,7 @@
 }
 /* The answers follow the words. An item taller than the window scrolls, and they stay at its foot. */
 .d-body { flex: 0 1 auto; min-height: 0; overflow: auto; padding: 4px var(--d-pad); }
-.d-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 20px var(--d-pad) 24px; }
+.d-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 20px var(--d-pad) 24px; }
 :is(.d-foot, .d-slot) .btn { height: 38px; padding: 0 16px; font-size: 14px; }
 .d-foot > .btn:last-child { align-self: flex-end; margin-left: auto; margin-right: -16px; }
 .d-slot:empty { display: none; }
@@ -131,7 +135,7 @@
 .d-card .card-link { height: auto; min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
 .d-card .card-link:hover { text-decoration-color: currentColor; }
 /* An older card's brief: a label column and a text column, a row for each fact, the attachment a row shows under its text. */
-.d-brief { display: grid; grid-template-columns: 96px minmax(0, 1fr); column-gap: 24px; max-width: 780px; margin: 20px 0 0; }
+.d-brief { display: grid; grid-template-columns: minmax(96px, 23%) minmax(0, 1fr); column-gap: 18px; max-width: 780px; margin: 20px 0 0; }
 .d-brief > dt { padding: 12px 0; border-top: 1px solid var(--line); font-size: 12.5px; font-weight: 600; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
 .d-brief > dd { min-width: 0; margin: 0; padding: 12px 0; border-top: 1px solid var(--line); }
 .d-brief > dd > .md { font-size: 15px; line-height: 1.55; color: var(--ink); }
@@ -254,3 +258,8 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
   :is(.d-foot, .d-slot) .kc { display: none; }
   .d-slot, .d-slot > .card-choices, .d-slot > .card-items-foot { gap: 4px; }
 }
+
+.d-history { margin: 18px 0; color: var(--ink-2); font-size: 14px; }
+.d-history summary { cursor: pointer; color: var(--live); font-weight: 550; }
+.d-history p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.d-brief .d-revision { color: var(--live); }

@@ -567,6 +567,7 @@ pub fn run() {
             commands::retry_run,
             commands::reply_to_run,
             commands::approve_blocked,
+            commands::set_discussion,
             commands::answer_card,
             commands::ask_about_cards,
             commands::card_file,

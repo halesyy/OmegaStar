@@ -1,0 +1,16 @@
+.chats { height: 100%; display: flex; flex-direction: column; }
+.chats-scroll { min-height: 0; overflow-y: auto; }
+.chats-page { width: min(100%, 860px); margin: 0 auto; padding: 32px; }
+.chats-page section { margin: 28px 0; }
+.chats-page h2 { margin: 0 0 12px; font-size: 16px; font-weight: 650; letter-spacing: -0.02em; }
+.chats-team { display: flex; gap: 8px; flex-wrap: wrap; }
+.chats-row, .chats-search { width: 100%; display: flex; align-items: center; gap: 14px; color: var(--muted); }
+.chats-search { padding: 10px 14px; background: var(--sunken); border-radius: var(--r-input); }
+.chats-search input { flex: 1; min-width: 0; background: none; color: var(--ink); border: none; font: inherit; }
+.chats-row { text-align: left; padding: 16px 8px; border-bottom: 1px solid var(--line); }
+.chats-row:hover { background: var(--raised); }
+.chats-text { min-width: 0; flex: 1; display: grid; gap: 4px; }
+.chats-text > * { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.chats-text strong { font-size: 15px; font-weight: 600; color: var(--ink); }
+.chats-row time { font-size: var(--t-sm); }
+.chats-unread { height: 7px; width: 7px; border-radius: 50%; background: var(--live); }

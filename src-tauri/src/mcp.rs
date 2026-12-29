@@ -81,7 +81,7 @@ fn handoff(args: &Value) -> Handoff<'_> {
 
 /// Tools whose full definition Claude Code always shows. It lists the others by name until a run searches for them, and
 /// a run told to call one of these often called it straight away and guessed its arguments.
-const ALWAYS_SHOWN: [&str; 5] = ["edit_skill", "look_result", "name_thread", "notify", "read_skill"];
+const ALWAYS_SHOWN: [&str; 6] = ["chat_plan", "edit_skill", "look_result", "name_thread", "notify", "read_skill"];
 
 fn read_skill() -> Value {
     json!({
@@ -153,6 +153,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "edit_reference" => office.edit_reference_tool(&run_id, &me, args),
         "show" => office.show_tool(&run_id, args),
         "open" => office.open_tool(&run_id, &me, s("target")),
+        "chat_plan" => office.chat_plan_tool(&run_id, args),
         "name_thread" => office.name_thread_tool(&run_id, s("title")),
         "track_work" => {
             let waiting: Vec<&str> = match args.get("waiting") {
@@ -324,7 +325,13 @@ pub(crate) fn tools(calls: bool) -> Value {
     let notify = obj(
         json!({
             "message": { "type": "string", "description": "One question with one question mark, at most 70 characters, e.g. 'Merge PR #12, the pricing page?', never a label such as 'PR #12' or two questions such as 'Tried it? Merge PR #12?'. For news, the headline. Never a code or password." },
-            "why": { "type": "string", "description": "The card's one text, at most 240 characters (about 40 words), in plain sentences: first what this is and what changes for them if they say yes, then the catch. E.g. 'The pricing page shows yearly prices first. People paying monthly will need one more tap to find theirs.' No proof, history or checks: those stay in this conversation, one click from the card. On spending money, contacting customers or changing accounts or access, the catch names the guess that could be wrong. A task says why it has to be them. News and a chore take one line, at most 120." },
+            "why": { "type": "string", "description": "A short preview of what changes and the catch, up to 240 characters (120 for news or a chore). On spending, access or customer contact the catch names the guess that could be wrong." },
+            "brief": { "type": "array", "maxItems": 6, "description": "Labelled context for the opened decision. Required for choices or items in chat. Cover exact scope, recommendation, evidence, trade-off, alternative and What changed after discussion.",
+                "items": obj(json!({
+                    "label": { "type": "string", "maxLength": 40 },
+                    "text": { "type": "string", "maxLength": 800, "description": "Plain language, simple markdown and links." }
+                }), &["label","text"])
+            },
             "key": { "type": "string", "description": "What the card is about, e.g. 'pr:12' or 'spring-sale'. Required for all but a chore. Notify again with it to change your card; close it with close_ask once it is settled without them. Once they have answered it, a run that was already working and asks the same question again hears their answer instead, unless why starts with 'What changed: ' and says it." },
             "file": { "type": "string", "description": "Optional, with any card but a chore. The file it is about, in your folder or one of your workspaces: a markdown or text file (.md or .txt, up to 200 KB), e.g. 'workspace/drafts/supplier-reply.md', which the card shows as it is when they read it, or a video (.mp4, .mov, .m4v, .webm) or recording (.mp3, .m4a, .wav, .ogg), which plays on the card. Attach the finished draft, the playable video or the form filled in as text (a form on the web goes in link), never directions for finding it or filling it in." },
             "files": {
@@ -348,7 +355,7 @@ pub(crate) fn tools(calls: bool) -> Value {
             },
             "items": {
                 "type": "array", "maxItems": 10,
-                "description": "Things to approve one by one, up to 10. Each gets a tick box and an optional note.",
+                "description": "Up to 10 independent, finished actions. Keep drafting, dependent steps and discussion in chat. When revising a paused list include every remaining item.",
                 "items": obj(json!({
                     "id": { "type": "string", "description": "Its short everyday name, at most 16 characters, shown in bold, e.g. 'r/tauri' or 'GeekNews', never 'r1' or 'd2'." },
                     "text": { "type": "string", "description": "Exactly what would go out, in full, at most 2000 characters, e.g. the post. Put what it is about in about, not here." },
@@ -362,7 +369,7 @@ pub(crate) fn tools(calls: bool) -> Value {
             "chore": { "type": "string", "description": "Something only they can do, as one of: 'chrome' (reconnect Claude in Chrome) or 'sign-in:<site>' (sign in to a site, e.g. 'sign-in:acme'). They press Done and every run waiting on it carries on. Needs no key." },
             "url": { "type": "string", "description": "Optional, with chore: the page it is done on, e.g. the site's sign-in page, which opens in their browser. http or https only." },
             "task": task,
-            "question": { "type": "boolean", "description": "true: a fact only they know, e.g. which account a bill is paid from. They answer in their own words, so never guess options for it." },
+            "question": { "type": "boolean", "description": "Only for autonomous work blocked on a fact the owner alone knows. In chat ask in your message and pin the question with chat_plan." },
             "news": { "type": "boolean", "description": "true: something material they should know that needs no decision, e.g. spend started or stopped, something shipped, a number crossed a line. A promise to tell them is kept with news." }
         }),
         &["message"],
@@ -400,7 +407,7 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "notify",
-            "description": "Put one thing in front of the person you work for, as a card in their Inbox with the answer built in, and send a desktop notification. They read the card once, so it stands alone: the question in message, what a yes does and the catch in why, and one of choices (1 to 4 ways to go ahead, mark the one you recommend), items (a list they approve one by one), chore (reconnect Chrome or sign in to a site), task (a to-do only they can do), question (a fact only they know, answered in their own words) or news (something material they should know that needs no decision). One thing per card; a run may raise up to five. Name what it is about in key: the same key from you or a colleague is one item in their Inbox, and notifying again with your key changes your card in place with no new notification, which is how you edit a card; a list raised with the key of your open list adds to it. When it is about something you wrote or made, such as a draft, a video or a recording to approve, or a form to sign, pass the thing itself in file (the finished draft, the playable video, the form filled in as text), files to compare a few, or each list item's own file, and for something online, such as a pull request or a form on the web, its link, so they review it on the card; never directions for finding it or filling it in, and leave paths and links out of message and why. Going ahead is never the answer you assume for spending, public posts, customer messages, deleting data, new vendors or payment details. Their answers come back to you in this conversation as one short fixed message, once every card of the run is answered. Choices and items cards have Later and No built in, and tasks and questions Later, so never add them: Later is not a no, and the card comes back to them by itself on the day they pick, then a second Later keeps it in their Later list, marked parked, and it no longer comes back by itself; No means do not do it and do not ask again. News stays in their Inbox until they mark it seen, and nothing comes back. Never for routine updates or results: those go in your report.",
+            "description": "Inbox only. For exploration, missing facts or revisions in a chat, ask in your message and pin the question with chat_plan. When ready, request a specific decision with choices (mark the recommendation) or items (independent finished approvals only), with a short why and a full brief. Attach the actual draft in file, files, or each item's file, or link the page. Use chore or task for an owner-only blocker. Reserve question for autonomous work blocked on a fact. Use news only for material autonomous outcomes requiring no action. Routine results stay in history. Reuse the same key to revise a decision, explaining what changed. A revision during discussion replaces the list and needs a What changed row. Other additions extend the list. Chat and notes never approve pending actions. Wait for explicit card answers before proceeding. Later and No are built in. Never assume permission.",
             "inputSchema": notify,
         },
         {
@@ -417,6 +424,16 @@ pub(crate) fn tools(calls: bool) -> Value {
             "inputSchema": obj(json!({
                 "target": { "type": "string", "description": "The full path of a file or folder, or an https link, e.g. 'https://acme.example/sign-in'." }
             }), &["target"]),
+        },
+        {
+            "name": "chat_plan",
+            "description": "Update the shared plan in this chat. Send the full current stages in order and how many are complete, with evidence (short facts or markdown source links). Pin the next question here and in your message when waiting on the owner. A question alone preserves the previous plan. This never creates an Inbox item.",
+            "inputSchema": obj(json!({
+                "steps": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 120 } },
+                "completed": { "type": "integer", "minimum": 0, "maximum": 8 },
+                "evidence": { "type": "array", "maxItems": 6, "items": { "type": "string", "maxLength": 400 } },
+                "question": { "type": "string", "maxLength": 400 }
+            }), &[]),
         },
         {
             "name": "name_thread",

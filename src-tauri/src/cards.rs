@@ -143,7 +143,7 @@ What a yes does goes in why."
         )));
     }
     if message.matches('?').count() > 1 {
-        return Err(AppError::invalid("A card asks one thing. Raise one card for each decision."));
+        return Err(AppError::invalid("Ask one ready decision here. Keep open questions and dependent edits together in chat."));
     }
     let task = args.get("task").filter(|t| !t.is_null());
     let given = [list("choices").is_some(), list("items").is_some(), text("chore").is_some(), task.is_some(), flag("question"), flag("news")];
@@ -174,15 +174,22 @@ What a yes does goes in why."
         CardAsk::Chore { .. } | CardAsk::News => (WHY_CHARS, "one line on what it changes"),
         _ => (ASK_WHY_CHARS, "what a yes does, then the catch"),
     };
-    if args.get("brief").is_some_and(|b| !b.is_null() && b.as_array().is_none_or(|rows| !rows.is_empty())) {
-        return Err(AppError::invalid(format!(
-            "A card has no brief any more. Put it in why, at most {most} characters: {says}. \
-Proof, history and sources stay in this conversation, one click from the card."
-        )));
+    let mut brief = Vec::new();
+    if let Some(value) = args.get("brief").filter(|v| !v.is_null()) {
+        let rows = value.as_array().filter(|v| v.len() <= 6).ok_or_else(|| AppError::invalid("Give up to six brief rows with a label and text."))?;
+        for row in rows {
+            let field = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or("").trim();
+            let label = one_line(field("label"));
+            let text = field("text");
+            if label.is_empty() || label.chars().count() > 40 || text.is_empty() || text.chars().count() > 800 || row.get("shows").is_some_and(|v| !v.is_null()) {
+                return Err(AppError::invalid("Each brief row needs a label (up to 40 characters) and text (up to 800). Attach files on the card."));
+            }
+            brief.push(BriefRow { label, text: text.into(), shows: None });
+        }
     }
     if let Some(n) = why.as_ref().map(|w| w.chars().count()).filter(|n| *n > most) {
         return Err(AppError::invalid(format!(
-            "why is at most {most} characters on this card (yours has {n}): {says}. The rest stays in this conversation."
+            "why is at most {most} characters on this card (yours has {n}): {says}. Put the supporting context in brief rows."
         )));
     }
     let key = match (chore, text("key")) {
@@ -216,6 +223,7 @@ Proof, history and sources stay in this conversation, one click from the card."
         return Err(AppError::invalid("images must be png, jpg, gif or webp files, so they show on the card."));
     }
     let mut card = Card::new(message, why, key, ask);
+    card.brief = brief;
     card.file = file.map(String::from);
     card.files = files;
     card.link = text("link").map(web_link).transpose()?;
@@ -933,6 +941,9 @@ pub fn tomorrow_morning(at: Ts) -> Ts {
 /// on a card put off with Later (`Card::put_off`), waiting to come back or parked, takes the place of its Later. A
 /// proposal's own answers say what OmegaStar did with it. When the answer does not fit, the card is left as it was.
 pub fn answer(card: &mut Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<()> {
+    if card.discussing && card.pending() {
+        return Err(AppError::conflict("This decision is paused. Resume review in the chat first."));
+    }
     if !card.waiting() {
         return Err(AppError::conflict("That card was already answered."));
     }
@@ -1245,7 +1256,7 @@ mod tests {
         assert_eq!(err(json!({ "choices": [{ "label": "A", "recommended": true }, { "label": "B" }], "chore": "chrome" })), several);
         assert_eq!(err(json!({ "question": true, "news": true })), several);
         assert!(err(json!({ "message": "x".repeat(81), "choices": yes_no })).contains("at most 80 characters (yours has 81)"));
-        assert_eq!(err(json!({ "message": "Merge #12? And #13?", "choices": yes_no })), "A card asks one thing. Raise one card for each decision.");
+        assert_eq!(err(json!({ "message": "Merge #12? And #13?", "choices": yes_no })), "Ask one ready decision here. Keep open questions and dependent edits together in chat.");
         let c = card(&json!({ "message": " Merge PR #12? ", "why": "Busiest page.\nReviewed.", "key": "PR #12", "choices": yes_no })).unwrap();
         assert_eq!((c.message.as_str(), c.why.as_deref(), c.key.as_deref()), ("Merge PR #12?", Some("Busiest page. Reviewed."), Some("ask:pr-#12")));
         assert!(card(&json!({ "message": "Merge PR #12?", "choices": yes_no })).unwrap_err().message.starts_with("Add a key"));
@@ -1396,19 +1407,15 @@ mod tests {
     }
 
     #[test]
-    fn a_brief_is_refused_saying_where_its_words_go_now() {
-        let go = json!([{ "label": "Merge", "recommended": true }]);
-        for brief in [json!([{ "label": "The fix", "text": "Show it." }]), json!("The fix: show it.")] {
-            let refused = err(json!({ "choices": go, "brief": brief }));
-            assert!(refused.contains("in why, at most 280 characters: what a yes does") && refused.contains("stay in this conversation"), "{refused}");
+    fn briefs_carry_evidence_without_granting_access_to_attachments() {
+        let make = |brief| asked(json!({ "choices": [{ "label": "Merge", "recommended": true }], "brief": brief }));
+        let row = json!({ "label": "Evidence", "text": "All tests passed." });
+        assert_eq!(card(&make(json!([row]))).unwrap().brief[0].text, "All tests passed.");
+        for bad in [json!("text"), json!([{}]), json!([{"label":"x","text":"y","shows":"file"}]), json!(vec![row;7])] {
+            assert!(err(make(bad)).contains("brief"));
         }
-        for short in [json!({ "news": true }), json!({ "chore": "chrome" })] {
-            let mut args = asked(short);
-            args["brief"] = json!([{ "label": "What changed", "text": "It shipped." }]);
-            assert!(err(args).contains("in why, at most 140 characters: one line"));
-        }
-        for left_out in [json!([]), json!(null)] {
-            assert!(card(&asked(json!({ "choices": go, "brief": left_out }))).is_ok());
+        for empty in [json!([]), json!(null)] {
+            assert!(card(&make(empty)).unwrap().brief.is_empty());
         }
     }
 

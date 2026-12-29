@@ -281,6 +281,11 @@ pub async fn approve_blocked(office: O<'_>, run_id: String, rules: Vec<String>, 
 }
 
 #[tauri::command]
+pub async fn set_discussion(office: O<'_>, run_id: String, discussing: bool) -> Result<Run> {
+    office.set_discussion(&run_id, discussing)
+}
+
+#[tauri::command]
 pub async fn answer_card(office: O<'_>, run_id: String, card: usize, answer: CardReply) -> Result<Vec<Run>> {
     office.answer_card(&run_id, card, answer)
 }

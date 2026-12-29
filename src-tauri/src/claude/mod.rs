@@ -668,7 +668,7 @@ mod tests {
             serde_json::from_str::<Value>(file(&inv, "settings.json")).unwrap()["hooks"]["Stop"][0]["hooks"][0].clone()
         };
         assert_eq!(stop(scheduled("s1", false)), json!({ "type": "http", "url": "http://127.0.0.1:1/mcp/t/closing/report", "timeout": 10 }));
-        assert_eq!(stop(RunKind::Task { label: "Draft it".into(), from: None, context: String::new() })["url"], "http://127.0.0.1:1/mcp/t/closing/conversation");
+        assert_eq!(stop(RunKind::Task { label: "Draft it".into(), from: None, context: String::new() }), Value::Null);
         assert_eq!(stop(scheduled("s1", true)), Value::Null);
     }
 
