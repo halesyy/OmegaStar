@@ -76,7 +76,7 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: OmegaStar ${{ github.ref_name }}
           releaseBody: |
-            Download the installer for your computer from the assets below. You'll need [Claude Code](https://claude.com/claude-code) installed and signed in.
+            Download the installer for your computer from the assets below. You'll need [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex) installed and signed in.
 
             - **macOS:** the `_aarch64.dmg` for Apple Silicon Macs (M1 and later), or the `_x64.dmg` for Intel Macs.
             - **Windows:** the `-setup.exe`. It isn't signed yet, so Edge may say it "isn't commonly downloaded". Point at that download, click the **...** that appears, choose **Keep**, then click the arrow next to **Delete** and choose **Keep anyway**. If "Windows protected your PC" appears instead, click **More info**, then **Run anyway**.

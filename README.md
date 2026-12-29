@@ -11,7 +11,7 @@
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Mac</a> &middot;
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Windows</a> &middot;
   <a href="https://github.com/itsfutsy/OmegaStar/releases/latest">Linux</a>
-  <br><sub>Free, open source and in beta. You'll need <a href="https://code.claude.com/docs">Claude Code</a> or Codex. For now, you have to install Claude Code and sign in to get through setup, even if you'll use Codex. You'll need a paid Claude plan or an API account to sign in.</sub>
+  <br><sub>Free, open source and in beta. You'll need to install <a href="https://code.claude.com/docs">Claude Code</a> or <a href="https://developers.openai.com/codex">Codex</a> and sign in. Claude Code needs a paid Claude plan or an API account.</sub>
 </p>
 
 <p align="center"><img src=".github/assets/hero.jpg" alt="The OmegaStar org chart: the owner at the top, and AI employees below with what each one is doing or when they work next" width="100%"></p>
@@ -48,7 +48,7 @@ The **Inbox** groups ready decisions and owner-only blockers separately from upd
 
 You can put real people you work with on the org chart too, so employees know who to ask about what, without those people having to install anything.
 
-**Under the hood,** every employee is Claude Code itself, running in the background under your login with `claude -p`. That gives them your models, command line tools and user-level MCP servers. With the Chrome extension they can use your signed-in Chrome too. That lets them work with the tools and logins you already have. After setup you can switch to Codex if its CLI is installed and signed in.
+**Under the hood,** employees on Claude Code run in the background under your login with `claude -p`. That gives them your models, command line tools and user-level MCP servers. With the Chrome extension they can use your signed-in Chrome too. That lets them work with the tools and logins you already have. On Codex, employees run in the background under your login with the Codex CLI, using what you've set up in Codex. You choose which one your employees run on during setup and can change it later in Settings.
 
 **Permissions.** You can give an employee one of two permission levels, Supervised or Autonomous. Everyone starts on Supervised. On Claude Code, when a command or tool needs permission, you choose Allow once or Always allow in your Inbox.
 
@@ -58,7 +58,7 @@ Autonomous never asks. Neither does Codex. If you want to approve things first, 
 
 ## Quickstart
 
-1. Install Claude Code and sign in, even if you plan to use Codex. Run `claude auth status` in a terminal and look for `loggedIn: true`.
+1. Install Claude Code or Codex and sign in. If you skip this, OmegaStar gives you the commands when you first open it.
 
 2. Download the [latest release](https://github.com/itsfutsy/OmegaStar/releases/latest) for your computer.
 
@@ -66,7 +66,7 @@ Autonomous never asks. Neither does Codex. If you want to approve things first, 
    - **Windows:** `-setup.exe`. I haven't signed it yet. If Edge says it "isn't commonly downloaded", hover over the download, click **...** and choose **Keep**. Click the arrow next to **Delete**, then **Keep anyway**. If you see "Windows protected your PC", click **More info**, then **Run anyway**.
    - **Linux:** `.AppImage`, tested on Ubuntu 24.04.
 
-3. Open OmegaStar, fill in your company name, your name and your title, and turn on "Start OmegaStar at login". Expect a few permission requests at first.
+3. Open OmegaStar, pick Claude Code or Codex, fill in your company name, your name and your title, and turn on "Start OmegaStar at login". On Claude Code, expect a few permission requests at first.
 
 4. Hire someone from a template like Chief of Staff. A conversation opens with an example task ready to edit and send.
 
