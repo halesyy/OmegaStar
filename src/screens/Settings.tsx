@@ -15,7 +15,7 @@ import { CodexRows, codexNeedsYou, codexSummary } from "./settings/Codex";
 import { AboutRow, SupportCard, aboutSummary } from "./settings/About";
 import { NotificationRows, RepliesRows, notifySummary, repliesSummary } from "./settings/Notifications";
 import { BackupRows, Restoring, backupSummary } from "./settings/Backups";
-import { PairCard, PhoneRows, isPaired, phoneSummary } from "./settings/Phone";
+import { CallRows, PairCard, PhoneRows, isPaired, phoneSummary } from "./settings/Phone";
 import "./Settings.css";
 
 /** The groups on the page, in order. */
@@ -86,7 +86,15 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
     // A tool nobody could run on needs nothing from you.
     const inUse = (h: Harness) => s.harness === h || !!snap?.employees.some((e) => e.harness === h);
     const groups: GroupEntry[] = [
-      ...(paired && remote.data ? [{ id: "phone" as const, title: "Phone", summary: phoneSummary(remote.data), rows: <PhoneRows status={remote} saves={saves} /> }] : []),
+      {
+        id: "phone", title: "Phone", summary: phoneSummary(remote.data),
+        rows: (
+          <>
+            <PhoneRows status={remote} saves={saves} />
+            <CallRows calls={s.calls} paired={paired} canRing={!!remote.data?.canRing} caller={snap?.employees[0]} change={change} saves={saves} />
+          </>
+        ),
+      },
       {
         id: "claude", title: "Claude Code", summary: claudeSummary(st, proxyOn), warn: inUse("claude") && claudeNeedsYou(st, proxyOn),
         rows: <ClaudeCodeRows st={st} path={settings.data.claudePath ?? ""} proxy={settings.data.proxy} proxyOn={proxyOn} change={change} saves={saves} onStatus={status.reload} />,

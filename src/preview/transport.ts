@@ -2,7 +2,7 @@
 // office.ts. Loaded by src/api/client.ts only under `npm run dev` outside Tauri, so production never contains it.
 import type { Transport } from "../api/client";
 import type {
-  Alert, AnswerHow, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HireProposal, HumanRequest, OrgSnapshot,
+  Alert, AnswerHow, CallVoice, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HireProposal, HumanRequest, OrgSnapshot,
   RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread, Work,
 } from "../api/types";
 import { asksBack } from "../lib/cardAnswers";
@@ -213,6 +213,15 @@ export function previewTransport(): Transport {
         ],
       }
     : UNPAIRED;
+  // `?calls=` turns calls on, with their voice at that state: `fetching`, `failed` or `ready`. `silent` is ready too, for
+  // a phone that has not said where to ring it.
+  const VOICE_BYTES = 188_000_000;
+  const callsAt = params.get("calls");
+  let voice: CallVoice = callsAt === "fetching" ? { state: "fetching", done: 60_000_000, total: VOICE_BYTES }
+    : callsAt === "failed" ? { state: "failed", message: "The download stopped. Check your internet and try again." }
+    : callsAt ? { state: "ready" }
+    : { state: "missing", total: VOICE_BYTES };
+  if (callsAt) w.settings.calls = { ...w.settings.calls, on: true };
   /** The sidebar's one-time asks that are due, until either of a card's buttons answers it: in `phone-ask` both, the
    *  phone app first, and in `star-ask` the star alone. */
   let asks: SidebarAsk[] = state === "phone-ask" ? ["phone", "star"] : state === "star-ask" ? ["star"] : [];
@@ -1163,6 +1172,12 @@ export function previewTransport(): Transport {
       remote = { ...remote, pushOn: on };
       emit("remote:updated", remote);
       return remote;
+    },
+    calls_status: () => voice,
+    calls_fetch: () => {
+      voice = { state: "fetching", done: 0, total: VOICE_BYTES };
+      emit("calls:updated", voice);
+      return null;
     },
     usage_limits: () => w.usage,
     refresh_usage: () => {

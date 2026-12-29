@@ -130,6 +130,7 @@ const SETTINGS: AppSettings = {
   notifications: { mode: "batched", quiet: { startMinute: 22 * 60, endMinute: 7 * 60 } },
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   quickAsk: false,
+  calls: { on: false, quiet: { startMinute: 21 * 60, endMinute: 7 * 60 } },
 };
 
 const CATALOG: SkillInfo[] = [

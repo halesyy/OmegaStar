@@ -481,6 +481,7 @@ export type AppSettings = {
    *  yet, so the office keeps to UTC. */
   timeZone: string | null;
   quickAsk: boolean;               // a shortcut opens a small box over any app, to message someone
+  calls: CallSettings;
 };
 
 /** all: each as it comes. batched: an employee's decisions in the 90 seconds after their first show as one. off: none. */
@@ -489,6 +490,15 @@ export type NotifyMode = "all" | "batched" | "off";
 export type QuietHours = { startMinute: number; endMinute: number };
 /** quiet: no notification shows then, and one summary of what came in shows when they end; null: never quiet. */
 export type NotificationSettings = { mode: NotifyMode; quiet: QuietHours | null };
+
+/** Employees may ring your phone, which needs one paired. quiet: no call rings then unless you ask for it; null: at any hour. */
+export type CallSettings = { on: boolean; quiet: QuietHours | null };
+/** Where the files that hear you and speak on a call stand on this computer, in bytes. */
+export type CallVoice =
+  | { state: "missing"; total: number }
+  | { state: "fetching"; done: number; total: number }
+  | { state: "ready" }
+  | { state: "failed"; message: string };
 
 /** A CLI proxy (CLIProxyAPI) that runs go through; an empty url means none. */
 export type ProxySettings = { url: string; apiKey: string; managementKey: string };
@@ -696,6 +706,9 @@ export type Commands = {
   /** Forgets the paired phone, telling it first if it is connected. */
   remote_unpair: { args: Record<string, never>; ret: null };
   remote_set_push: { args: { on: boolean }; ret: RemoteStatus };
+  calls_status: { args: Record<string, never>; ret: CallVoice };
+  /** Fetches the voice for calls again after it failed. Turning calls on starts the first fetch. */
+  calls_fetch: { args: Record<string, never>; ret: null };
   usage_limits: { args: Record<string, never>; ret: UsageLimits };
   refresh_usage: { args: Record<string, never>; ret: UsageLimits };
   use_signed_in_account: { args: Record<string, never>; ret: Company };
@@ -719,6 +732,7 @@ export type Events = {
   /** What `alerts` returns may have changed. */
   "alerts:updated": null;
   "remote:updated": RemoteStatus;
+  "calls:updated": CallVoice;
   /** An employee's `open` of a notes file: show it beside the conversation whose first run is `rootId`. */
   "reader:open": { rootId: string; path: string };
 };
