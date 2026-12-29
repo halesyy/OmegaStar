@@ -49,6 +49,20 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/sherpa
+          key: sherpa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-sherpa.sh') }}
+
+      # The library that hears you on a call. The build stops when the file it links is not the one pinned in the script.
+      - name: Fetch sherpa-onnx
+        shell: bash
+        run: |
+          scripts/fetch-sherpa.sh "$RUNNER_TEMP/sherpa"
+          echo "SHERPA_ONNX_ARCHIVE_DIR=$RUNNER_TEMP/sherpa" >> "$GITHUB_ENV"
+          # The Rust cache brings back the folder it was unpacked into with nothing in it, and a build would use that.
+          rm -rf src-tauri/target/sherpa-onnx-prebuilt
+
       - name: Check shell scripts
         if: runner.os == 'Linux'
         run: shellcheck scripts/*.sh
