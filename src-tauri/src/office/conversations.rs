@@ -12,7 +12,7 @@ impl Office {
 
     /// `conversations` over a store. An Inbox row stands for every thread filed under it, so those
     /// threads never show again on their own.
-    fn conversations_in(db: &Store) -> Result<Conversations> {
+    pub(super) fn conversations_in(db: &Store) -> Result<Conversations> {
         let employees = db.employees()?;
         let current: HashSet<&str> = employees.iter().map(|e| e.id.as_str()).collect();
         let top = Self::top_ids(&employees);

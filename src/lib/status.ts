@@ -16,6 +16,8 @@ export type Status = {
   inbox: boolean;
   /** It moved since you last looked, or its snooze ended. */
   unread: boolean;
+  /** It asks you something now, read or not: a question, a card, a flag, a blocked tool, or a run that broke. */
+  yours: boolean;
   /** Why it needs you, as one line; null unless `state` is needsYou. */
   reason: string | null;
   /** When its snooze ends, while it is snoozed. */
@@ -108,11 +110,13 @@ export function threadStatus(t: Thread, filed: boolean, { marks, since, now }: S
   const unread = waiting && answered && (ms(activityAt(t)) > seenFloor(mark, since) || woke(mark, now));
   const snoozed = !done && ms(mark.snoozedUntil) > now;
   const live = [t.root, ...t.replies].filter(isLive);
-  const state = stateOf({ done, snoozed, busy, queued: live.every((r) => r.state === "queued"), waiting, unread, flagged: !!question || flagged(t) });
+  const asking = !!question || flagged(t);
+  const state = stateOf({ done, snoozed, busy, queued: live.every((r) => r.state === "queued"), waiting, unread, flagged: asking });
   return {
     state,
     inbox: inbox && !snoozed,
     unread,
+    yours: asking && !busy && !done,
     reason: state === "needsYou" ? question || threadReason(t, mark, now) : null,
     snoozedUntil: snoozed ? mark.snoozedUntil! : null,
   };

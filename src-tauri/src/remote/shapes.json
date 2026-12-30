@@ -282,6 +282,15 @@
     "workspaces": []
   },
   "inbox": {
+    "active": [
+      {
+        "employeeId": "string",
+        "runId": "string",
+        "settle": "boolean",
+        "state": "string",
+        "what": "string"
+      }
+    ],
     "alerts": [
       {
         "error": "string",

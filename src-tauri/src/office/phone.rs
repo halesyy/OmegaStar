@@ -152,7 +152,7 @@ impl Activity {
 /// for word: it names no person or colleague, drops more openers from what was asked ("ok", "hey, can you"), says "New
 /// task" for a blank one, names other kinds in the words written for the employee ("A colleague's answer"), keeps up to
 /// 120, and capitalises.
-fn what(run: &Run) -> String {
+pub(super) fn what(run: &Run) -> String {
     let what = match (&run.title, &run.kind) {
         (Some(title), _) => title.clone(),
         (None, RunKind::Reply { label, task: false, card: true, .. }) => inbox::question_answered(&run.prompt).map_or_else(|| label.clone(), your_answer_on),
@@ -179,9 +179,9 @@ fn your_answer_on(question: &str) -> String {
 const SAID_KEPT: usize = 30;
 const SAID_CHARS: usize = 2_000;
 
-/// What `run` is called in `Work`: the name its conversation was given, kept on its first run (`firsts`, by id), else
+/// What `run` is called in `Work` and Active: the name its conversation was given, kept on its first run (`firsts`, by id), else
 /// `what`.
-fn name(run: &Run, firsts: &HashMap<String, Run>) -> String {
+pub(super) fn name(run: &Run, firsts: &HashMap<String, Run>) -> String {
     what(firsts.get(run.thread_root()).filter(|first| first.title.is_some()).unwrap_or(run))
 }
 
@@ -227,17 +227,24 @@ pub struct InboxView {
     /// routine a yes is about. Left out when there is none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub routines: Vec<threads::CardRoutine>,
+    /// Every chat you have not settled, and whatever else anyone is working on, in the order the phone lists them. It
+    /// is about the whole office, not only the threads above.
+    pub active: Vec<active::ActiveRow>,
 }
 
 impl Office {
     /// Use the same routing as the desktop. Device-local snoozes apply only on the device that set them.
     pub fn inbox(&self) -> Result<InboxView> {
-        let Conversations { threads, inbox, mut routines } = self.conversations()?;
+        let (Conversations { threads, inbox, mut routines }, active) = self.read_snapshot(|db| {
+            let open = Self::conversations_in(db)?;
+            let active = Self::active(db, &open.threads)?;
+            Ok((open, active))
+        })?;
         let filed: HashSet<String> = inbox.into_iter().collect();
         let threads: Vec<Thread> = threads.into_iter().filter(|t| filed.contains(&t.root.id)).collect();
         let sent: HashSet<&str> = threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies)).map(|r| r.id.as_str()).collect();
         routines.retain(|r| sent.contains(r.run_id.as_str()));
-        Ok(InboxView { threads, alerts: self.alerts()?, routines })
+        Ok(InboxView { threads, alerts: self.alerts()?, routines, active })
     }
 
     pub fn thread_view(&self, run_id: &str) -> Result<ThreadView> {

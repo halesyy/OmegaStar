@@ -161,12 +161,12 @@ impl Office {
         self.read_snapshot(|db| Self::thread_in(db, run_id))
     }
 
-    /// A reply that lands on an archived thread brings it back to the Inbox only when it needs you:
-    /// "Send & done" meant you did not want the answer back, unless the answer raises something.
+    /// A reply that lands on an archived thread brings it back only when it needs you: settling a chat or "Send & done"
+    /// meant you did not want the answer back, unless the answer raises something or leaves you a question.
     pub(super) fn surface_thread(&self, reply: &Run) -> Result<()> {
         let Some(root_id) = reply.reply_to() else { return Ok(()) };
-        let flagged = !reply.needs_you.is_empty() || !reply.denials.is_empty() || matches!(reply.state, RunState::Failed | RunState::Lost);
-        if !flagged {
+        let needs_you = !reply.needs_you.is_empty() || !reply.denials.is_empty() || threads::broke(reply) || threads::leaves_question(reply);
+        if !needs_you {
             return Ok(());
         }
         let root = {
@@ -1789,6 +1789,37 @@ mod tests {
         // A retry of a run you wrote into goes on with you, not to the Archive.
         office.retry_run(&broke.id).unwrap();
         assert!(office.run(&broke.id).unwrap().archived_at.is_none());
+        drop(office);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_settled_chat_comes_back_only_when_an_answer_needs_you() {
+        let dir = temp_dir("settled-question");
+        let e = employee_named("Cy");
+        let mut chat = Run::new(&e.id, task("Menu"), "Plan the menu.".into(), now());
+        chat.state = RunState::Succeeded;
+        chat.ended_at = Some(now());
+        let office = held_office(&dir, &e, &[&chat]).await;
+        // Settles the chat, then has a turn of `kind` land on it that ends `state`, says `summary` and pins `pinned`.
+        let comes_back = |kind: RunKind, state: RunState, summary: &str, pinned: Option<&str>| {
+            office.set_archived(&chat.id, true).unwrap();
+            let mut turn = Run::new(&e.id, kind, "Go on.".into(), now());
+            turn.state = state;
+            turn.ended_at = Some(now());
+            turn.summary = Some(summary.into());
+            turn.chat_plan = pinned.map(|q| ChatPlan { steps: vec![], completed: 0, evidence: vec![], question: Some(q.into()) });
+            assert!(office.db().insert_run(&turn, &chat.id).unwrap());
+            office.surface_thread(&turn).unwrap();
+            office.run(&chat.id).unwrap().archived_at.is_none()
+        };
+        let reply = || RunKind::Reply { to_run_id: chat.id.clone(), label: "Menu".into(), task: true, card: false };
+        let handoff = || RunKind::Answered { asked_run_id: "asked".into(), from: e.id.clone(), task: true, chat: false, thread: Some(chat.id.clone()) };
+        assert!(!comes_back(reply(), RunState::Succeeded, "Want prices too? I left them out.", None), "an answer that does not end on a question");
+        assert!(comes_back(reply(), RunState::Succeeded, "Two drafts are ready.\nWhich one?", None));
+        assert!(comes_back(reply(), RunState::Failed, "I ran out of time.", None));
+        assert!(!comes_back(handoff(), RunState::Succeeded, "Passed it on.\nAnything else?", None), "a handoff asks only by pinning a question");
+        assert!(comes_back(handoff(), RunState::Succeeded, "The supplier wrote back.", Some("Which supplier?")));
         drop(office);
         let _ = fs::remove_dir_all(&dir);
     }

@@ -87,6 +87,8 @@ export const openMember = (memberId: string, tab: PanelTab | null = null, focus:
 /** A conversation with an employee: with `focus` a thread, without one a new conversation. */
 export const openChat = (employeeId: string, focus: string | null = null, replace = false) =>
   navigate({ page: "chat", employeeId, focus }, { replace });
+/** `focus`, one of an employee's conversations, is the page on screen. */
+export const chatOnScreen = (employeeId: string, focus: string): boolean => location.hash === routeHash({ page: "chat", employeeId, focus });
 /** A run where its work is: the conversation it is part of (the run route finds it). */
 export const openRun = (runId: string) => navigate({ page: "run", runId });
 /** The Inbox on `view`, with `item` open (its entry's id). `replace` for moving between items without history. */
