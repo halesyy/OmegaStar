@@ -602,16 +602,19 @@ impl Office {
         let mut upgrading = employees.iter().any(|e| !upgrades.of(&e.id).is_empty()) && self.upgrading(&employees)?;
         let tz = self.db().settings()?.unwrap_or_default().zone();
         for e in employees.into_iter().filter(|e| e.auto_tidy) {
-            let (busy, last, taught, backlog) = {
+            let (busy, last, full, taught, backlog) = {
                 let db = self.db();
                 let runs = db.tidy_runs(&e.id)?;
                 let taught = db.unreviewed(&e.id)?;
-                // What the last tidy you did not approve had no room for, once it finished: one that failed is not retried at once.
-                let backlog = match runs.iter().find(|r| !matches!(r.kind, RunKind::Tidy { reason: TidyReason::Approved, .. })) {
+                // The last tidy you did not approve: an approved one only makes its plan's changes, so it hears nothing
+                // you taught and rewrites no page.
+                let full = runs.iter().find(|r| !matches!(r.kind, RunKind::Tidy { reason: TidyReason::Approved, .. })).cloned();
+                // What it had no room for, once it finished: one that failed is not retried at once.
+                let backlog = match &full {
                     Some(r) if r.state == RunState::Succeeded => taught.iter().filter(|s| s.at < r.started_at.unwrap_or(r.created_at)).count(),
                     _ => 0,
                 };
-                (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), taught.len(), backlog)
+                (!db.active_runs_of(&e.id)?.is_empty(), runs.into_iter().next(), full, taught.len(), backlog)
             };
             let mut due = upgrades.of(&e.id);
             let trusted = self.db().rewrites_approved(&e.id)?;
@@ -626,9 +629,10 @@ impl Office {
             // Their first tidy since the newest version came due skips the wait. One that failed leaves the next to
             // the usual pace, and to a week after it at the latest, so the upgrade is never left undone.
             // Once you trust their rewrites, a tidy that rewrote some pages and left others is followed by one a day later.
+            // An approved tidy in between does none of the upgrade, so it holds none of this back.
             let newest = due.iter().map(|(_, since)| *since).max();
             let more = |r: &Run| trusted && r.state == RunState::Succeeded && at - r.created_at >= chrono::Duration::hours(NEXT_PAGES_HOURS) && !self.rewrites_tested(&r.id).is_empty();
-            let skip = newest.is_some_and(|since| last.as_ref().is_none_or(|r| r.created_at < since || more(r) || tidy::rested(r.created_at, at)));
+            let skip = newest.is_some_and(|since| full.as_ref().is_none_or(|r| r.created_at < since || more(r) || tidy::rested(r.created_at, at)));
             let why = if skip {
                 Some(UPGRADE.to_string())
             } else {
