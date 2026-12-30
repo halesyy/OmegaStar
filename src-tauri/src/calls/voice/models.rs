@@ -38,8 +38,6 @@ const PARAKEET: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/
 const PHONON: &str = "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026";
 /// The voices Phonon speaks in, a file each. Apache-2.0.
 const PHONON_VOICES: &str = "https://huggingface.co/gradium/phonon-voices/resolve/6eb682034a8b7ddf8b0cc14664975b93f1bcb403/voices";
-/// Smart Turn, which tells a finished sentence from a pause. BSD-2-Clause.
-const SMART_TURN: &str = "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93";
 /// Silero, which tells a voice from other sounds. MIT.
 const SILERO: &str = "https://huggingface.co/onnx-community/silero-vad/resolve/e71cae966052b992a7eca6b17738916ce0eca4ec";
 
@@ -50,7 +48,6 @@ pub(super) const WORD_LIST: &str = "parakeet-tokens.txt";
 pub(super) const SPEECH: &str = "phonon.gguf";
 pub(super) const SPEECH_CONFIG: &str = "phonon-config.json";
 pub(super) const SPEECH_TOKENS: &str = "phonon-tokenizer.json";
-pub(super) const TURN_END: &str = "smart-turn.onnx";
 pub(super) const VOICES: &str = "silero-vad.onnx";
 
 /// The size of any one voice's file.
@@ -63,7 +60,6 @@ fn sources() -> Vec<Source> {
     let mut sources = vec![
         Source { holds: PARAKEET_FILES, ..file("parakeet.tar.bz2", PARAKEET, "sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2", 108_035_095, "f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b") },
         file(SPEECH, PHONON, "model.q8.gguf", 64_512_352, "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae"),
-        file(TURN_END, SMART_TURN, "smart-turn-v3.2-cpu.onnx", 8_679_182, "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"),
         file(VOICES, SILERO, "onnx/model.onnx", 2_243_022, "a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808"),
         file(SPEECH_TOKENS, PHONON, "tokenizer.json", 277_967, "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936"),
         file(SPEECH_CONFIG, PHONON, "config.json", 4_634, "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85"),
@@ -734,6 +730,6 @@ mod tests {
         let sources = sources();
         assert!(sources.iter().all(|s| s.sha256.len() == 64 && (s.url.contains("/resolve/") || s.url.starts_with(PARAKEET)) && s.size > 0));
         assert!(sources.iter().flat_map(|s| s.holds).all(|h| h.sha256.len() == 64 && h.size > 0));
-        assert_eq!(sources.iter().map(|s| s.size).sum::<u64>(), 187_850_428);
+        assert_eq!(sources.iter().map(|s| s.size).sum::<u64>(), 179_171_246);
     }
 }

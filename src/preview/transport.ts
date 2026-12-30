@@ -215,7 +215,7 @@ export function previewTransport(): Transport {
     : UNPAIRED;
   // `?calls=` turns calls on, with their voice at that state: `fetching`, `failed` or `ready`. `silent` is ready too, for
   // a phone that has not said where to ring it.
-  const VOICE_BYTES = 188_000_000;
+  const VOICE_BYTES = 179_000_000;
   const callsAt = params.get("calls");
   let voice: CallVoice = callsAt === "fetching" ? { state: "fetching", done: 60_000_000, total: VOICE_BYTES }
     : callsAt === "failed" ? { state: "failed", message: "The download stopped. Check your internet and try again." }

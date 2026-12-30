@@ -23,7 +23,7 @@ const TALK_FOR: Duration = Duration::from_secs(15 * 60);
 /// How often the phone hears from this computer at least. It ends a call that has gone 30 s without a word from here, as
 /// when the computer went to sleep.
 const HERE_EVERY: Duration = Duration::from_secs(10);
-/// An employee takes a second or two to answer, so a quick word is said for them this soon after you stop.
+/// An employee takes a second or two to answer, so a quick word is said for them this soon after your turn ends.
 const QUICK_WORD_AFTER: Duration = Duration::from_millis(200);
 pub(super) const AFTER_A_QUESTION: [&str; 3] = ["Let me see.", "Let me think.", "Hmm, let me see."];
 pub(super) const AFTER_ANYTHING_ELSE: [&str; 3] = ["Okay.", "Right.", "Got it."];
@@ -50,7 +50,7 @@ const AS_GOOD_AS_WHOLE: f64 = 0.9;
 /// How an employee is to speak, sent with the first thing you say.
 const HOW: &str = "You are on the phone with them now. Everything you write from here on is spoken aloud, and what they say next reaches you as their message. \
 Talk as you would to a friend on the phone, one thing at a time: a single short everyday sentence, two at the very most, a question included, then end your turn so they can speak. They ask when they want more. No lists, links, headings or markdown. \
-An “okay” or a “let me see” is said for you the moment they stop, so begin with the answer itself. \
+An “okay” or a “let me see” is said for you once they have finished, so begin with the answer itself. \
 Their words are written down by ear, so a small word may be missing and 3:15 may read “three hundred fifteen”: when some make no sense, ask. \
 Say a few words before you use a tool that takes a while, because a minute of silence ends the call. \
 When they decide something, say it back in one sentence and wait for their yes before you act on it. \
@@ -138,6 +138,8 @@ pub enum Event {
     Speaking,
     /// It was nothing after all.
     Nothing,
+    /// You paused after these words, and may go on.
+    Paused(String),
     Said(String),
     /// The voice made some of a sentence.
     Made(Made),
@@ -227,6 +229,8 @@ pub struct Talk {
     /// The last words you heard of what was cut.
     last_heard: Option<String>,
     you_speak: bool,
+    /// What you have said since you started, while you may only have paused.
+    paused: Option<String>,
     writing: Sentences,
     /// How much of what you said has not reached the employee. Until it has, what they write is about something older, and
     /// is not spoken.
@@ -271,6 +275,7 @@ impl Talk {
             waiting: vec![],
             last_heard: None,
             you_speak: false,
+            paused: None,
             writing: Sentences::default(),
             unread: 0,
             unanswered: None,
@@ -332,7 +337,10 @@ impl Talk {
                     self.hold(now);
                 }
             }
-            Event::Shut => self.over(Ending::Failed, Why::NoPhone, "The line dropped, because their phone is not linked to this computer any more."),
+            Event::Shut => {
+                self.last_words(now);
+                self.over(Ending::Failed, Why::NoPhone, "The line dropped, because their phone is not linked to this computer any more.");
+            }
             Event::NotRung(why) => {
                 // A phone that came by itself rings all the same.
                 if matches!(self.phase, Phase::Calling { .. }) {
@@ -348,12 +356,17 @@ impl Talk {
             }
             Event::Nothing => {
                 self.you_speak = false;
+                self.paused = None;
                 self.quiet_from = now;
                 self.release();
             }
+            Event::Paused(said) => self.paused = Some(said),
             Event::Said(said) => self.said(said, now),
             Event::Made(made) => self.player.add(made),
-            Event::Broken => self.over(Ending::Failed, Why::NotReady, "The call broke off, because the voice on this computer stopped working."),
+            Event::Broken => {
+                self.last_words(now);
+                self.over(Ending::Failed, Why::NotReady, "The call broke off, because the voice on this computer stopped working.");
+            }
             Event::Taken => self.unread = self.unread.saturating_sub(1),
             Event::Delta(piece) => {
                 if self.told {
@@ -420,6 +433,7 @@ impl Talk {
                 self.release();
             }
             FromPhone::Decline { call } | FromPhone::Hangup { call } if call == self.call => {
+                self.last_words(now);
                 self.hold(now);
                 self.over(Ending::Done, Why::Declined, "They hung up.");
             }
@@ -428,9 +442,17 @@ impl Talk {
         }
     }
 
+    /// The call ends before your turn does: hands over what you had said by your last pause, the latest there are words for.
+    fn last_words(&mut self, now: Instant) {
+        if let Some(said) = self.paused.take() {
+            self.said(said, now);
+        }
+    }
+
     /// Takes what you said to the employee, dropping what they had left to say.
     fn said(&mut self, said: String, now: Instant) {
         self.you_speak = false;
+        self.paused = None;
         self.quiet_from = now;
         self.out.push(Action::Send(Out::Message(ToPhone::Heard { text: said.clone() })));
         if matches!(self.closing, Some(Closing::MustGo(_))) || (self.closing.is_some() && farewell(&said)) {
@@ -635,7 +657,7 @@ fn heard_of(sentence: &str, cut: Cut) -> (f64, String) {
     (share, words.join(" "))
 }
 
-/// What is said for the employee the moment you stop, the `nth` time. Nothing after a greeting, which wants its own answer.
+/// What is said for the employee once your turn ends, the `nth` time. Nothing after a greeting, which wants its own answer.
 fn quick_word(said: &str, nth: usize) -> Option<&'static str> {
     const GREETINGS: [&str; 6] = ["hello", "hi", "hey", "how are you", "can you hear me", "are you there"];
     let said = said.trim().to_lowercase();
@@ -1034,6 +1056,33 @@ mod tests {
         s.phone(FromPhone::Hangup { call: "c1".into() });
         assert!(matches!(s.answer(), Answer::Said { said, locked: false, note } if said.is_empty() && note.contains("said nothing")), "{:?}", s.answer());
         assert_eq!(s.ended().1, None, "the tool's answer said it");
+    }
+
+    #[test]
+    fn a_call_that_ends_before_your_turn_does_still_hands_over_your_words() {
+        let ends = [Event::Phone(FromPhone::Hangup { call: "c1".into() }), Event::Shut, Event::Broken];
+        for end in ends {
+            let mut s = Stage::answered("Hi.", "Go on");
+            s.event(Event::Text("Shall I ship both?".into()));
+            s.event(Event::TurnOver);
+            s.wait(3_000);
+            s.event(Event::Speaking);
+            s.event(Event::Paused("Yes".into()));
+            s.wait(1_500);
+            assert!(s.steered().is_empty(), "you may go on");
+            s.event(Event::Paused("Yes, ship them.".into()));
+            s.wait(500);
+            s.event(end);
+            assert_eq!(s.steered(), [("Yes, ship them.", None)]);
+            assert!(matches!(s.log.last(), Some((_, Action::Over(Some(_))))), "and then that it is over: {:?}", s.log.last());
+        }
+
+        let mut s = Stage::answered("Hi.", "Go on");
+        for heard in [Event::Speaking, Event::Paused("Yes".into()), Event::Said("Yes".into()), Event::Speaking, Event::Paused("Hm, m".into()), Event::Nothing] {
+            s.event(heard);
+        }
+        s.phone(FromPhone::Hangup { call: "c1".into() });
+        assert_eq!(s.steered().len(), 1, "never twice, and no words that were none");
     }
 
     #[test]

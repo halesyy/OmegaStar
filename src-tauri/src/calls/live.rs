@@ -112,6 +112,7 @@ pub async fn run(ring: Ring, mut events: UnboundedReceiver<Event>, out: Unbounde
                 heard = listener.heard() => break match heard {
                     Some(Heard::Speaking) => Event::Speaking,
                     Some(Heard::Nothing) => Event::Nothing,
+                    Some(Heard::Paused(said)) => Event::Paused(said),
                     Some(Heard::Said(said)) => Event::Said(said),
                     None => Event::Broken,
                 },

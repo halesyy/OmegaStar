@@ -148,7 +148,12 @@ impl Handset {
 
     /// Speaks for 900 ms, then keeps still for as long.
     pub async fn say(&mut self) {
-        let frames = self.mouth.frames(&[hum(EAR_RATE, 900), vec![0.0; EAR_RATE as usize * 9 / 10]].concat());
+        self.say_and_pause(900).await;
+    }
+
+    /// Speaks for 900 ms, then keeps still for `ms`, which is a whole number of 60 ms.
+    async fn say_and_pause(&mut self, ms: usize) {
+        let frames = self.mouth.frames(&[hum(EAR_RATE, 900), vec![0.0; EAR_RATE as usize * ms / 1000]].concat());
         for frame in frames {
             self.seal(&frame.to_bytes()).await;
         }
@@ -204,7 +209,7 @@ fn a_call_rings_only_when_it_may() {
 async fn an_employee_rings_you_talk_interrupt_drop_come_back_and_hang_up() {
     let (f, _, remote, mut app) = linked("call-talk").await;
     app.rings_at("r1").await;
-    let voice = Hummer::hearing(&["Go ahead", "Which shop", "Yes, do it"]);
+    let voice = Hummer::hearing(&["Go ahead", "Which shop", "Yes, do it", "And tell Tom"]);
     let calls = Calls::new(remote, Arc::new(Loaded(voice)), f.dir.clone(), "1.0.0".into());
     let mut live = calls.ring(ada(), "reuben", "Two orders came in twice".into(), "run-1".into(), "Hi, it is Ada.".into()).await.ok().unwrap();
     assert_eq!(calls.ring(ada(), "reuben", "Again".into(), "run-2".into(), "Hi.".into()).await.err(), Some(Why::Busy));
@@ -248,8 +253,12 @@ async fn an_employee_rings_you_talk_interrupt_drop_come_back_and_hang_up() {
     phone.say().await;
     assert_eq!(action(&mut live).await, Action::Steer { said: "Yes, do it".into(), note: None });
 
+    phone.say_and_pause(300).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     phone.send(FromPhone::Hangup { call: call.clone() }).await;
     assert_eq!(phone.until_end().await, Ending::Done);
+    let Action::Steer { said, .. } = action(&mut live).await else { panic!("the run gets the last words") };
+    assert_eq!(said, "And tell Tom", "though you hung up before your turn was over");
     let Action::Over(Some(told)) = action(&mut live).await else { panic!("the run is told") };
     assert!(told.starts_with("They hung up."), "{told}");
     assert!(live.actions.recv().await.is_none(), "nothing after the end");

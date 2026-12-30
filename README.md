@@ -78,7 +78,7 @@ I'd start with one employee and one job.
 
 The OmegaStar phone app puts your whole team in your pocket. Wherever you are, you can talk to any employee and see what they're working on. If someone's waiting on a decision, you can answer right from your Inbox.
 
-When something can't wait, an employee can ring your phone and you can talk it through out loud. You can also ask one to call you. Calls are off until you turn them on in Settings on your computer, which downloads about 190 MB just once. Your computer does the listening and speaking so calls cost nothing extra on your plan, and you can give each employee their own voice, though I've only got English working for now.
+When something can't wait, an employee can ring your phone and you can talk it through out loud. You can also ask one to call you. Calls are off until you turn them on in Settings on your computer, which downloads about 180 MB just once. Your computer does the listening and speaking so calls cost nothing extra on your plan, and you can give each employee their own voice, though I've only got English working for now.
 
 I charge a small subscription for the phone app. It supports the project and pays to run the relay that connects your phone to your computer.
 

@@ -5,8 +5,6 @@ use super::{Heard, EAR_RATE};
 
 /// The samples in one window, the step at which a voice is looked for: 32 ms.
 pub(super) const WINDOW: usize = 512;
-/// The most of a turn that is needed to tell whether it is finished: 8 seconds.
-pub(super) const TAIL: usize = 8 * EAR_RATE as usize;
 
 /// `ms` milliseconds in windows.
 const fn windows(ms: usize) -> usize {
@@ -19,16 +17,13 @@ const STARTS: usize = windows(200);
 const BEFORE: usize = 300 * EAR_RATE as usize / 1000;
 /// Quiet this long may be the end, so the words are worth finding.
 const PAUSE: usize = windows(200);
-/// Quiet this long ends a turn that sounds finished. When it was only a breath, the call goes on listening and nothing
-/// said to the first half is spoken.
+/// Quiet this long after a sound that was no words lets the employee carry on.
 const SETTLES: usize = windows(256);
+/// Quiet this long after words ends the turn, however finished they sound: people stop to breathe and think between
+/// sentences, and an early end sends one request as several.
+const WAITS: usize = windows(2000);
 /// A voice this long after a pause means they carried on.
 const CARRIES_ON: usize = windows(100);
-/// How sure the turn's end must be to answer at `SETTLES`, unless its words are a question. On 538 recordings of people,
-/// half of them cut off mid-thought, the two ended 11% of the unfinished ones early and made 4% of the finished ones wait.
-const SURE: f32 = 0.7;
-/// Quiet this long ends a turn that sounds unfinished.
-const WAITS: usize = windows(1200);
 /// A stretch this long is not listened to again when they carry on: its words are kept at the pause.
 const LONG: usize = 5 * EAR_RATE as usize;
 /// The longest stretch without a pause before its words are found anyway.
@@ -38,16 +33,14 @@ const LONGEST: usize = 8 * EAR_RATE as usize;
 pub(super) struct Job {
     pub id: u64,
     pub clip: Vec<f32>,
-    /// The end of the turn so far, to judge whether it is finished; `None` for a stretch cut while they speak.
-    pub tail: Option<Vec<f32>>,
+    /// Whether it was asked for at a pause, so it is not needed once they carry on. A stretch cut while they speak is.
+    pub at_pause: bool,
 }
 
 /// What a job found.
 pub(super) struct Answer {
     pub id: u64,
     pub words: String,
-    /// How likely the turn is finished, from 0 to 1.
-    pub finished: f32,
 }
 
 /// One side of a conversation, followed window by window.
@@ -55,7 +48,6 @@ pub(super) struct Answer {
 pub(super) struct Turn {
     /// The sound whose words are not kept yet, or the last moment of it while no one speaks.
     clip: Vec<f32>,
-    tail: Vec<f32>,
     speaking: bool,
     /// Windows with a voice in a row, up to now.
     voiced: usize,
@@ -66,6 +58,8 @@ pub(super) struct Turn {
     /// The job for this pause, and how much of `clip` it covers.
     asked: Option<(u64, usize)>,
     answer: Option<Answer>,
+    /// The words so far were given at this pause.
+    told: bool,
     /// The last job's number.
     jobs: u64,
 }
@@ -78,17 +72,12 @@ impl Turn {
         if !self.speaking {
             if self.voiced == STARTS {
                 self.speaking = true;
-                self.tail = self.clip.clone();
                 return (Some(Heard::Speaking), None);
             }
             if !voice {
                 self.clip.drain(..self.clip.len().saturating_sub(BEFORE));
             }
             return (None, None);
-        }
-        self.tail.extend_from_slice(pcm);
-        if self.tail.len() > 2 * TAIL {
-            self.tail.drain(..self.tail.len() - TAIL);
         }
         self.quiet += 1;
         if self.voiced >= CARRIES_ON {
@@ -98,19 +87,19 @@ impl Turn {
             let clip = self.clip.clone();
             let id = self.next_job();
             self.asked = Some((id, clip.len()));
-            Some(Job { id, clip, tail: Some(self.tail[self.tail.len().saturating_sub(TAIL)..].to_vec()) })
+            Some(Job { id, clip, at_pause: true })
         } else if self.asked.is_none() && self.clip.len() >= LONGEST {
             let clip = self.clip.drain(..quietest(&self.clip)).collect();
             let id = self.next_job();
             self.parts.push((id, None));
-            Some(Job { id, clip, tail: None })
+            Some(Job { id, clip, at_pause: false })
         } else {
             None
         };
         (self.settle(), job)
     }
 
-    /// Takes what a job found, and gives the end of the turn if that settles it.
+    /// Takes what a job found, and gives what that settles.
     pub(super) fn answered(&mut self, answer: Answer) -> Option<Heard> {
         if let Some((_, words)) = self.parts.iter_mut().find(|(id, _)| *id == answer.id) {
             *words = Some(answer.words);
@@ -133,6 +122,7 @@ impl Turn {
     /// They spoke again: what this pause found is dropped, or kept when it was a long stretch.
     fn carry_on(&mut self) {
         self.quiet = 0;
+        self.told = false;
         if let (Some((id, length)), Some(answer)) = (self.asked.take(), self.answer.take()) {
             if length >= LONG {
                 self.parts.push((id, Some(answer.words)));
@@ -141,7 +131,7 @@ impl Turn {
         }
     }
 
-    /// Ends the turn once its words are found and it sounds finished, or the quiet has gone on.
+    /// Gives the words once they are found, and ends the turn once the quiet has gone on.
     fn settle(&mut self) -> Option<Heard> {
         let answer = self.answer.as_ref().filter(|_| self.voiced == 0 && self.quiet >= SETTLES)?;
         let mut words = Vec::with_capacity(self.parts.len() + 1);
@@ -153,10 +143,10 @@ impl Turn {
         let said = words.join(" ");
         let heard = if !is_words(&said) {
             Heard::Nothing
-        } else if answer.finished >= SURE || said.ends_with('?') || self.quiet >= WAITS {
+        } else if self.quiet >= WAITS {
             Heard::Said(said)
         } else {
-            return None;
+            return (!std::mem::replace(&mut self.told, true)).then_some(Heard::Paused(said));
         };
         let keep = self.clip.len() - self.clip.len().min(BEFORE.min(self.quiet * WINDOW));
         *self = Self { clip: self.clip.split_off(keep), jobs: self.jobs, ..Self::default() };
@@ -193,14 +183,14 @@ mod tests {
     /// A turn fed sound by the millisecond, whose jobs are answered at once with the next of `answers`.
     struct Told {
         turn: Turn,
-        answers: Vec<(&'static str, f32)>,
+        answers: Vec<&'static str>,
         jobs: Vec<usize>,
         heard: Vec<Heard>,
         now: usize,
     }
 
     impl Told {
-        fn new(answers: &[(&'static str, f32)]) -> Self {
+        fn new(answers: &[&'static str]) -> Self {
             Self { turn: Turn::default(), answers: answers.iter().rev().copied().collect(), jobs: vec![], heard: vec![], now: 0 }
         }
 
@@ -213,8 +203,8 @@ mod tests {
                 self.heard.extend(heard);
                 if let Some(job) = job {
                     self.jobs.push(job.clip.len());
-                    let (words, finished) = self.answers.pop().expect("an answer for each job");
-                    self.heard.extend(self.turn.answered(Answer { id: job.id, words: words.into(), finished }));
+                    let words = self.answers.pop().expect("an answer for each job").into();
+                    self.heard.extend(self.turn.answered(Answer { id: job.id, words }));
                 }
             }
             self
@@ -233,20 +223,20 @@ mod tests {
         Heard::Said(words.into())
     }
 
-    #[test]
-    fn a_finished_line_is_said_after_a_short_quiet() {
-        let told = Told::new(&[("Ship it.", 0.9)]).quiet(1000).voice(900).quiet(224);
-        assert_eq!(told.heard, [Heard::Speaking]);
-        let told = told.quiet(32);
-        assert_eq!(told.heard, [Heard::Speaking, said("Ship it.")]);
-        let sound = told.jobs[0] / 16;
-        assert!((1300..1500).contains(&sound), "the line, 300 ms before it and the pause after: {sound} ms");
+    fn paused(words: &str) -> Heard {
+        Heard::Paused(words.into())
     }
 
     #[test]
-    fn a_question_is_finished_even_when_it_does_not_sound_so() {
-        let told = Told::new(&[("Which shop was that?", 0.1)]).voice(900).quiet(256);
-        assert_eq!(told.heard, [Heard::Speaking, said("Which shop was that?")]);
+    fn a_line_is_said_after_two_seconds_of_quiet_however_finished_it_sounds() {
+        for line in ["Ship it.", "Which shop was that?", "Go ahead and"] {
+            let told = Told::new(&[line]).quiet(1000).voice(900).quiet(1950);
+            assert_eq!(told.heard, [Heard::Speaking, paused(line)], "{line}");
+            let told = told.quiet(64);
+            assert_eq!(told.heard, [Heard::Speaking, paused(line), said(line)]);
+            let sound = told.jobs[0] / 16;
+            assert!((1300..1500).contains(&sound), "the line, 300 ms before it and the pause after: {sound} ms");
+        }
     }
 
     #[test]
@@ -257,47 +247,33 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_in_the_middle_of_a_thought_is_one_turn() {
-        let told = Told::new(&[("I think we should", 0.1), ("I think we should ship it.", 0.95)]).voice(1000).quiet(800);
-        assert_eq!(told.heard, [Heard::Speaking]);
-        let told = told.voice(600).quiet(512);
-        assert_eq!(told.heard, [Heard::Speaking, said("I think we should ship it.")]);
-    }
-
-    #[test]
-    fn two_sentences_with_a_breath_between_are_one_turn() {
-        let told = Told::new(&[("Wait.", 0.95), ("Wait. Look first.", 0.95)]).voice(600).quiet(220).voice(900).quiet(512);
-        assert_eq!(told.heard, [Heard::Speaking, said("Wait. Look first.")]);
-    }
-
-    #[test]
-    fn a_line_that_sounds_unfinished_ends_after_a_longer_quiet() {
-        let told = Told::new(&[("Go ahead and", 0.1)]).voice(1000).quiet(1000);
-        assert_eq!(told.heard, [Heard::Speaking]);
-        assert_eq!(told.quiet(250).heard, [Heard::Speaking, said("Go ahead and")]);
+    fn sentences_with_long_pauses_between_are_one_turn() {
+        let so_far = ["Check the site.", "Check the site. Is it up?", "Check the site. Is it up? Then tell Sam."];
+        let told = Told::new(&so_far).voice(900).quiet(1000).voice(900).quiet(1800).voice(900).quiet(2100);
+        assert_eq!(told.heard, [Heard::Speaking, paused(so_far[0]), paused(so_far[1]), paused(so_far[2]), said(so_far[2])]);
     }
 
     #[test]
     fn a_click_in_the_quiet_does_not_hold_the_turn_open() {
-        let told = Told::new(&[("Go ahead and", 0.1)]).voice(1000).quiet(600).voice(32).quiet(650);
-        assert_eq!(told.heard, [Heard::Speaking, said("Go ahead and")]);
+        let told = Told::new(&["Go ahead and"]).voice(1000).quiet(1000).voice(32).quiet(1000);
+        assert_eq!(told.heard, [Heard::Speaking, paused("Go ahead and"), said("Go ahead and")]);
     }
 
     #[test]
     fn sounds_of_agreement_and_noise_are_nothing_and_short_answers_are_words() {
         for sound in ["", "Mm-hm.", "Mhm", "Uh-huh.", "Hmm...", "Um, uh", "Mmm", " . "] {
-            assert_eq!(Told::new(&[(sound, 0.1)]).voice(400).quiet(512).heard, [Heard::Speaking, Heard::Nothing], "{sound}");
+            assert_eq!(Told::new(&[sound]).voice(400).quiet(256).heard, [Heard::Speaking, Heard::Nothing], "{sound}");
         }
         for word in ["Yes.", "No", "Okay.", "Um, yes.", "Huh?", "49"] {
-            assert_eq!(Told::new(&[(word, 0.9)]).voice(400).quiet(512).heard, [Heard::Speaking, said(word)], "{word}");
+            assert_eq!(Told::new(&[word]).voice(400).quiet(2048).heard, [Heard::Speaking, paused(word), said(word)], "{word}");
         }
     }
 
     #[test]
     fn a_long_turn_is_heard_in_parts_and_joined() {
-        let told = Told::new(&[("One", 0.1), ("two", 0.1), ("three", 0.0), ("four.", 0.9)]);
-        let told = told.voice(6000).quiet(400).voice(6000).quiet(400).voice(9000).quiet(512);
-        assert_eq!(told.heard, [Heard::Speaking, said("One two three four.")]);
+        let told = Told::new(&["One", "two", "three", "four."]);
+        let told = told.voice(6000).quiet(400).voice(6000).quiet(400).voice(9000).quiet(2048);
+        assert_eq!(told.heard, [Heard::Speaking, paused("One"), paused("One two"), paused("One two three four."), said("One two three four.")]);
         assert!(told.jobs.iter().all(|length| *length <= LONGEST), "{:?}", told.jobs);
     }
 
@@ -315,10 +291,10 @@ mod tests {
     fn a_turn_waits_for_the_words_of_every_part() {
         let mut turn = Turn::default();
         let mut jobs = vec![];
-        for i in 0..windows(9000) + SETTLES {
+        for i in 0..windows(9000) + WAITS {
             jobs.extend(turn.window(&[0.3; WINDOW], i < windows(9000)).1);
         }
-        let answer = |id, words: &str| Answer { id, words: words.into(), finished: 0.9 };
+        let answer = |id, words: &str| Answer { id, words: words.into() };
         assert_eq!(jobs.len(), 2);
         assert_eq!(turn.answered(answer(jobs[1].id, "last.")), None);
         assert_eq!(turn.answered(answer(jobs[0].id, "First and")), Some(said("First and last.")));
@@ -334,6 +310,6 @@ mod tests {
             }
         }
         assert!(!turn.is_asking(jobs[0].id));
-        assert_eq!(turn.answered(Answer { id: jobs[0].id, words: "Half".into(), finished: 0.9 }), None);
+        assert_eq!(turn.answered(Answer { id: jobs[0].id, words: "Half".into() }), None);
     }
 }
