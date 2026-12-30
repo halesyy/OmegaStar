@@ -734,9 +734,10 @@ mod tests {
         assert!(!dir.join(SCRATCH).exists());
     }
 
-    #[tokio::test]
-    async fn the_rest_of_the_pages_wait_for_your_yes_and_then_come_a_day_apart() {
-        let (dir, office, e) = billing_office("rewrite-pace").await;
+    /// Works Ada's three long pages through, from the first to none left. With `approved`, changes she proposed in a
+    /// tidy are approved and made right after your yes, and again after her second page.
+    async fn pages_in_turn(name: &str, approved: bool) {
+        let (dir, office, e) = billing_office(name).await;
         write(&office, &e, "ada-shipping", "SKILL.md", &long_page().replace("ada-billing", "ada-shipping"));
         write(&office, &e, "ada", "SKILL.md", "---\nname: ada\ndescription: Everything Ada does.\n---\n\n- Use `ada-billing` to bill a customer and `ada-shipping` to ship.\n");
         // As in an office from the build before: Ada is due the rewrites, and nothing else.
@@ -761,6 +762,13 @@ mod tests {
             office.review_tidy(&mut r, Handed::default());
             office.db().save_run(&r).unwrap();
         };
+        let make_approved = || {
+            if approved {
+                let kind = RunKind::Tidy { reason: TidyReason::Approved, signature: vec![], plan: Some("Merge two skills.".into()) };
+                let r = Run { state: RunState::Succeeded, ended_at: Some(now()), ..Run::new(&e.id, kind, "Make the changes.".into(), now()) };
+                assert!(office.db().insert_run(&r, &r.id).unwrap());
+            }
+        };
         let due = || office.db().upgrades().unwrap().of(&e.id).len();
 
         let (stands, a) = work(&first, "ada-billing");
@@ -770,6 +778,7 @@ mod tests {
         assert_eq!((due(), ticked(t + chrono::Duration::days(2))), (1, 0), "she is still due the other page, and waits for you");
 
         office.answer_card(&first.id, 0, CardReply::Choice { index: 0 }).unwrap();
+        make_approved();
         assert_eq!(ticked(now()), 1, "your yes starts the rest without waiting out the week");
         let second = office.db().tidy_runs(&e.id).unwrap().remove(0);
         write(&office, &e, "ada-returns", "SKILL.md", &long_page().replace("ada-billing", "ada-returns"));
@@ -777,6 +786,7 @@ mod tests {
         assert_eq!(stands, claude::Rewrites::Trusted);
         office.rewrite_skill_tool(&model(), &second.id, &e, &a).await.unwrap();
         finish(&second);
+        make_approved();
         let at = office.run(&second.id).unwrap().created_at;
         assert_eq!((due(), ticked(at + chrono::Duration::hours(23))), (1, 0), "one page is left, and it waits a day");
         assert_eq!(ticked(at + chrono::Duration::hours(25)), 1);
@@ -785,6 +795,16 @@ mod tests {
         office.rewrite_skill_tool(&model(), &third.id, &e, &a).await.unwrap();
         finish(&third);
         assert_eq!(due(), 0, "and with none left it is done");
+    }
+
+    #[tokio::test]
+    async fn the_rest_of_the_pages_wait_for_your_yes_and_then_come_a_day_apart() {
+        pages_in_turn("rewrite-pace", false).await;
+    }
+
+    #[tokio::test]
+    async fn making_changes_you_approved_does_not_hold_the_rest_of_the_pages_back() {
+        pages_in_turn("rewrite-pace-approved", true).await;
     }
 
     /// Prints what the real test finds. `was` and `now` in the folder are the skill before and after, each whole.
