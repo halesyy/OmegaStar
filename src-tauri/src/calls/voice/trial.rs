@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 struct Line {
     name: &'static str,
     pcm: Vec<f32>,
-    /// Any of these is right, in one turn or two; none of them means nothing should be said. `...` stands for any words.
+    /// Any of these is right, in one turn; none of them means nothing should be said.
     words: &'static [&'static str],
 }
 
@@ -94,9 +94,8 @@ fn lines(voice: &Arc<dyn Voice>) -> Vec<Line> {
         Line { name, pcm: room, words }
     };
     let said = |text| for_the_ear(&say(voice, text).0);
-    // Two lines joined, since silence put inside one would cut a word. A pause this long makes two turns, and Parakeet
-    // may add a word or two to the first, so the trial asks only for the words on both sides.
-    let paused = [said("If the build is green,"), vec![0.0; EAR_RATE as usize * 8 / 10], said("ship it tonight.")].concat();
+    // Two lines joined, since silence put inside one would cut a word.
+    let paused = |first, ms: usize, then| [said(first), vec![0.0; ms * EAR_RATE as usize / 1000], said(then)].concat();
     let quiet = said("Leave it until the morning.").iter().map(|v| v * 0.08).collect();
     let mut noisy = said("Send the invoice to the new customer.");
     let hiss = noise(noisy.len(), 0.015);
@@ -109,7 +108,9 @@ fn lines(voice: &Arc<dyn Voice>) -> Vec<Line> {
         line("okay, go", said("Okay, go ahead."), &["okay go ahead", "ok go ahead"]),
         line("a number", said("It should be 49 dollars."), &["it should be 49", "it should be 49 dollars", "it should be forty nine dollars"]),
         line("a name", said("Ask Marcus to call me back."), &["ask marcus to call me back"]),
-        line("a pause", paused, &["if the build is green ... ship it tonight"]),
+        line("a pause", paused("If the build is green,", 800, "ship it tonight."), &["if the build is green ship it tonight", "if the build is green ship it to night"]),
+        line("a long pause", paused("Check the site first.", 1800, "Then tell me what you find."), &["check the site first then tell me what you find"]),
+        line("asked, then more", paused("Is the site up?", 1500, "If not, restart it."), &["is the site up if not restart it"]),
         line("a question", said("What time does the store close today?"), &["what time does the store close today"]),
         line("two sentences", said("Don't restart it yet. First, tell me what the logs say."), &["dont restart it yet first tell me what the logs say"]),
         line("a quiet voice", quiet, &["leave it until the morning"]),
@@ -119,11 +120,6 @@ fn lines(voice: &Arc<dyn Voice>) -> Vec<Line> {
         line("a faint echo", echo, &[]),
         line("a quiet room", vec![0.0; 16_000], &[]),
     ]
-}
-
-/// Whether `said` is `words`, where `...` stands for any words or none.
-fn is_right(said: &str, words: &str) -> bool {
-    words.split_once(" ... ").map_or(said == words, |(start, end)| said.starts_with(start) && said.ends_with(end))
 }
 
 /// `words` without capitals, punctuation or money signs.
@@ -189,10 +185,7 @@ async fn a_call_is_heard_and_answered_in_time() {
                 let said: Vec<_> = noticed.iter().filter_map(|(h, at)| if let Heard::Said(words) = h { Some((words, at)) } else { None }).collect();
                 let right = match line.words {
                     [] => said.is_empty(),
-                    words => {
-                        let said = plain(&said.iter().map(|(words, _)| words.as_str()).collect::<Vec<_>>().join(" "));
-                        words.iter().any(|words| is_right(&said, words))
-                    }
+                    words => matches!(said[..], [(said, _)] if words.contains(&plain(said).as_str())),
                 };
                 if let ([.., (_, at)], true) = (&said[..], !line.words.is_empty()) {
                     waits.push(**at);

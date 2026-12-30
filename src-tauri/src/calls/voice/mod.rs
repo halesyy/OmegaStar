@@ -4,7 +4,6 @@
 mod engine;
 mod models;
 mod process;
-mod spectrum;
 mod spoken;
 #[cfg(test)]
 mod trial;

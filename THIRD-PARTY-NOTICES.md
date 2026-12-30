@@ -9,7 +9,6 @@ OmegaStar does not ship these. When you turn Calls on, it fetches them from the 
 - **Hearing:** [Parakeet TDT-CTC 110M](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) by NVIDIA, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It was changed: the sherpa-onnx project converted it to ONNX, made it smaller with 8-bit numbers and [publishes it in that form](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models).
 - **Speaking:** [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) and [its voices](https://huggingface.co/gradium/phonon-voices) by Gradium, licensed under [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 - **Noticing a voice:** [Silero VAD](https://github.com/snakers4/silero-vad), copyright (c) 2020-present Silero Team, licensed under [MIT](https://github.com/snakers4/silero-vad/blob/master/LICENSE), in the [ONNX form](https://huggingface.co/onnx-community/silero-vad) of the ONNX Community.
-- **Knowing when you have finished:** [Smart Turn v3](https://huggingface.co/pipecat-ai/smart-turn-v3), copyright (c) 2024-2025 Daily, licensed under [BSD 2-Clause](https://github.com/pipecat-ai/smart-turn/blob/main/LICENSE).
 
 ## Libraries
 

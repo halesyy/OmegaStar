@@ -1,8 +1,7 @@
-//! The models at work. Parakeet finds the words, Silero and Smart Turn follow the turn, and Phonon speaks. All of them
-//! run on the processor, on ONNX Runtime but for Phonon.
+//! The models at work. Parakeet finds the words, Silero notices a voice, and Phonon speaks. All of them run on the
+//! processor, on ONNX Runtime but for Phonon.
 
-use super::models::{DECODER, ENCODER, JOINER, SPEECH, SPEECH_CONFIG, SPEECH_TOKENS, TURN_END, VOICES, WORD_LIST};
-use super::spectrum::{Spectrum, BANDS, FRAMES};
+use super::models::{DECODER, ENCODER, JOINER, SPEECH, SPEECH_CONFIG, SPEECH_TOKENS, VOICES, WORD_LIST};
 use super::spoken::{parts, spoken, Trim};
 use super::turn::{Answer, Job, Turn, WINDOW};
 use super::{Ear, Heard, Voice, EAR_RATE};
@@ -33,9 +32,7 @@ pub(super) struct Engine {
 /// The models that listen, shared by every ear.
 struct Listener {
     words: OfflineRecognizer,
-    turn_end: Mutex<Session>,
     voices: Mutex<Session>,
-    spectrum: Spectrum,
 }
 
 /// Any model's failure to start, as one error.
@@ -48,7 +45,6 @@ impl Engine {
     pub(super) fn load(dir: &Path, voice: &str) -> Result<Self> {
         let engine = Self { listener: Arc::new(priority::raise_started(|| Listener::load(dir))?), speaker: speaker(dir, voice)? };
         engine.listener.voice(&mut Hearing::default(), &[0.0; WINDOW])?;
-        engine.listener.finished(&[0.0; WINDOW])?;
         engine.listener.words(&vec![0.0; EAR_RATE as usize]);
         engine.speak("Hello, it's me.", &mut |_| true)?;
         Ok(engine)
@@ -147,9 +143,7 @@ impl Listener {
         config.model_config.num_threads = threads() as i32;
         Ok(Self {
             words: OfflineRecognizer::create(&config).ok_or_else(|| failed("Parakeet could not be read"))?,
-            turn_end: Mutex::new(session(runtime, &dir.join(TURN_END), threads().min(2))?),
-            voices: Mutex::new(session(runtime, &dir.join(VOICES), 1)?),
-            spectrum: Spectrum::new(),
+            voices: Mutex::new(session(runtime, &dir.join(VOICES))?),
         })
     }
 
@@ -172,17 +166,6 @@ impl Listener {
         Ok(voice)
     }
 
-    /// How likely a turn that ends like `tail` is finished, from 0 to 1.
-    fn finished(&self, tail: &[f32]) -> Result<f32> {
-        let picture = self.spectrum.of(tail);
-        let mut session = self.turn_end.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut run = || -> ort::Result<f32> {
-            let found = session.run(ort::inputs![TensorRef::from_array_view(([1, BANDS, FRAMES], &picture[..]))?])?;
-            Ok(found[0].try_extract_tensor::<f32>()?.1[0])
-        };
-        run().map_err(failed)
-    }
-
     fn words(&self, clip: &[f32]) -> String {
         let stream = self.words.create_stream();
         stream.accept_waveform(EAR_RATE as i32, clip);
@@ -196,9 +179,9 @@ fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4))
 }
 
-/// A model on ONNX Runtime, with `threads` of its own that sleep between runs.
-fn session(runtime: &Environment, path: &Path, threads: usize) -> Result<Session> {
-    let mut builder = Session::builder(runtime).map_err(failed)?.with_intra_threads(threads).map_err(failed)?.with_intra_op_spinning(false).map_err(failed)?;
+/// A model on ONNX Runtime, on one thread that sleeps between runs.
+fn session(runtime: &Environment, path: &Path) -> Result<Session> {
+    let mut builder = Session::builder(runtime).map_err(failed)?.with_intra_threads(1).map_err(failed)?.with_intra_op_spinning(false).map_err(failed)?;
     builder.commit_from_file(path).map_err(failed)
 }
 
@@ -233,20 +216,13 @@ impl CallEar {
         std::thread::spawn(move || {
             priority::raise();
             for job in asked {
-                if job.tail.is_some() && still.load(Ordering::Relaxed) != job.id {
+                if job.at_pause && still.load(Ordering::Relaxed) != job.id {
                     continue;
                 }
                 let started = Instant::now();
-                let (words, finished) = std::thread::scope(|s| {
-                    // A turn whose end cannot be judged waits for a longer quiet.
-                    let finished = s.spawn(|| {
-                        priority::raise();
-                        job.tail.as_deref().and_then(|tail| models.finished(tail).ok()).unwrap_or(0.0)
-                    });
-                    (models.words(&job.clip), finished.join().unwrap_or(0.0))
-                });
+                let words = models.words(&job.clip);
                 log!("call: {:.1} s of speech became words in {} ms", job.clip.len() as f32 / EAR_RATE as f32, started.elapsed().as_millis());
-                if found.send(Answer { id: job.id, words, finished }).is_err() {
+                if found.send(Answer { id: job.id, words }).is_err() {
                     return;
                 }
             }
@@ -261,7 +237,7 @@ impl CallEar {
         let (noticed, job) = self.turn.window(window, self.voice);
         heard.extend(noticed);
         if let Some(job) = job {
-            if job.tail.is_some() {
+            if job.at_pause {
                 self.wanted.store(job.id, Ordering::Relaxed);
             }
             let _ = self.jobs.send(job);
