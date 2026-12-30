@@ -5,17 +5,17 @@ import { openChat } from "../lib/router";
 import { threadFocus } from "../lib/threads";
 import { Avatar } from "../components/ui";
 import { Icon } from "../components/Icon";
-import type { recentChats } from "../components/conversation/useStatuses";
+import type { OpenChat } from "../lib/active";
 import "./Chats.css";
 
 export function Chats({ chats, employees, loading }: {
-  chats: ReturnType<typeof recentChats>; employees: EmployeeView[]; loading: boolean;
+  chats: OpenChat[]; employees: EmployeeView[]; loading: boolean;
 }) {
   const [filter, setFilter] = useState("");
   const query = filter.trim().toLowerCase();
   const matches = chats.filter((c) => [c.title, c.employee.name, c.question].some((v) => v?.toLowerCase().includes(query)));
-  const awaiting = matches.filter((c) => c.question);
-  const recent = matches.filter((c) => !c.question);
+  const yours = matches.filter((c) => c.status.yours);
+  const open = matches.filter((c) => !c.status.yours);
   const section = (heading: string, rows: typeof chats) => rows.length ? (
     <section>
       <h2>{heading}</h2>
@@ -47,8 +47,8 @@ export function Chats({ chats, employees, loading }: {
         </button>)}</div>
         {!employees.length && <a href="#/org">Add a teammate in the org chart</a>}
       </section>
-      {section("Your turn", awaiting)}
-      {section("Recent chats", recent)}
+      {section("Your turn", yours)}
+      {section("Open chats", open)}
       {!loading && !matches.length ? <p>{query ? "No matching chats." : "Choose a teammate to start a conversation."}</p> : null}
     </div></div>
   </div>;

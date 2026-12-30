@@ -5,27 +5,27 @@ import { askComposer } from "../../lib/composer";
 import { firstName, threadTitle, whenInline } from "../../lib/format";
 import { useOrg, useQuery } from "../../lib/hooks";
 import { setMark } from "../../lib/marks";
-import { openChat, openMember } from "../../lib/router";
+import { chatOnScreen, openChat, openMember } from "../../lib/router";
 import { openArchiveOf } from "../../lib/archiveWho";
 import { snoozePresets, threadStatus, type Status } from "../../lib/status";
 import { toast } from "../../lib/toasts";
-import { doneHeld, isLive, rowThreads, threadFocus } from "../../lib/threads";
+import { chatQuestion, doneHeld, isLive, rowThreads, threadFocus } from "../../lib/threads";
 import { kindNames } from "../../lib/workTitle";
 import { kindIcon } from "../RunRow";
 import { Icon, type IconName } from "../Icon";
 import { isCut, Popover, tipWhenCut } from "../ui";
 import { LaterPreset } from "./LaterMenu";
 import { newConversationDraft, TEACH_PREFIX } from "./NewConversation";
-import { markDone, reopen, WHERE_ARE_WE } from "./ThreadView";
+import { reopen, settleChat, WHERE_ARE_WE } from "./ThreadView";
 import { employeeItems, useStatuses, type Item } from "./useStatuses";
 
-/** Where a conversation stands, for its header and its actions: its runs, its state, and whether it can be archived. */
+/** Where a conversation stands, for its header and its actions: its runs, its state, and whether it can be settled. */
 type ThreadState = {
   root: Run | null; runs: Run[]; title: string; status: Status | null; archived: boolean;
-  /** It finished and nothing is running, so Archive can file it. */
-  ready: boolean;
-  /** A card waits on you: it is answered on the card, so neither Archive nor E closes it. */
-  carded: boolean;
+  /** Settle can close it: it finished, nothing is running, and no card waits on you (that is answered on the card). */
+  canSettle: boolean;
+  /** And nothing in it asks you anything either, so Settle is a button of its own rather than a line in the menu. */
+  allDone: boolean;
   /** The Inbox row it is in, when it leads one. */
   row: Item | null;
 };
@@ -42,43 +42,51 @@ export function useThreadState(rootId: string | null): ThreadState {
   const row = inRow?.thread.root.id === rootId ? inRow : null;
   const own = root ? { root, replies: runs.slice(1), related: [] } : null;
   const status = own ? threadStatus(own, !!(rootId && filed?.has(rootId)), ctx) : row?.status ?? null;
+  const canSettle = !!own?.root.endedAt && !own.root.archivedAt && !runs.some(isLive) && !doneHeld(own, inRow?.thread ?? own);
   return {
     root, runs, status, row,
     title: root ? threadTitle(root, kindNames(root, snap?.employees ?? [], snap?.people ?? [])) : row?.title ?? "",
     archived: !!root?.archivedAt,
-    ready: !!root?.endedAt && !root.archivedAt && !runs.some(isLive),
-    carded: own ? doneHeld(own, inRow?.thread ?? own) : false,
+    canSettle,
+    allDone: canSettle && !status?.yours && !chatQuestion(runs),
   };
 }
 
-/** Leaving the thread after you snooze it or archive it: call before acting, to fix the employee's next thread while this
+/** Leaving a thread after you snooze it or settle it: call before acting, to fix the employee's next thread while this
  *  one is still among the items, then call what it returns to open it (a new conversation when none is left). */
-export function useLeave(employeeId: string, rootId: string): () => () => void {
+export function useLeave(): (employeeId: string, rootId: string) => () => void {
   const { items } = useStatuses();
   const latest = useRef(items);
   latest.current = items;
-  return useCallback(() => {
+  return useCallback((employeeId, rootId) => {
     const mine = employeeItems(latest.current ?? [], employeeId);
     const i = mine.findIndex((x) => x.thread.root.id === rootId);
     const next = i < 0 ? null : mine[i + 1] ?? mine[i - 1] ?? null;
     return () => openChat(employeeId, next ? threadFocus(next.thread.root.id) : null, true);
-  }, [employeeId, rootId]);
+  }, []);
 }
 
-/** Archive the thread with `rootId` and move to the employee's next one. */
-export function useArchive(employeeId: string, rootId: string) {
-  const leave = useLeave(employeeId, rootId);
-  return useCallback(async () => {
-    const go = leave();
-    if (await markDone(rootId)) go();
-  }, [leave, rootId]);
+/** The longest gap macOS and Windows count as a double-click, unless you change it. */
+const DOUBLE_CLICK_MS = 500;
+let settledAt = -Infinity;
+
+/** Settles an employee's conversation (`settleChat`) and, when it is the one on screen, moves to their next one. The
+ *  second click of a double-click does nothing: by then the next chat has moved up under it. */
+export function useSettle() {
+  const leave = useLeave();
+  return useCallback(async (employeeId: string, rootId: string, title: string) => {
+    if (performance.now() - settledAt < DOUBLE_CLICK_MS) return;
+    settledAt = performance.now();
+    const go = leave(employeeId, rootId);
+    if (await settleChat(rootId, title) && chatOnScreen(employeeId, threadFocus(rootId))) go();
+  }, [leave]);
 }
 
-/** Where a conversation stands when its talk does not say it: put away until later, or archived. Nothing otherwise:
+/** Where a conversation stands when its talk does not say it: put away until later, or settled. Nothing otherwise:
  *  working, up next and needing you are said once, in the reply itself. */
 export function QuietState({ s }: { s: ThreadState }) {
   if (s.status?.state === "snoozed") return <span className="convo-state">Later, until {whenInline(s.status.snoozedUntil)}</span>;
-  if (s.archived) return <span className="convo-state">Archived</span>;
+  if (s.archived) return <span className="convo-state">Settled</span>;
   return null;
 }
 
@@ -148,13 +156,13 @@ type Entry = { label: string; icon: IconName; onSelect: () => void; hint?: strin
 
 /**
  * Everything else you can do with a conversation, in one menu: ask where things stand, teach a new task, attach files,
- * put it away until later (or wake it), archive it with E (or reopen it), and open the employee's own page. A new
+ * put it away until later (or wake it), settle it with E (or reopen it), and open the employee's own page. A new
  * conversation (`rootId` null) has only what fits before its first message.
  */
 export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: string | null; s: ThreadState | null }) {
   const name = firstName(e.name);
-  const leave = useLeave(e.id, rootId ?? "");
-  const archive = useArchive(e.id, rootId ?? "");
+  const leave = useLeave();
+  const settle = useSettle();
   const anchor = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -173,7 +181,7 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
   };
   const snooze = (until: Date) => {
     if (!rootId) return;
-    const go = leave();
+    const go = leave(e.id, rootId);
     setMark(rootId, { snoozedUntil: until.toISOString() });
     go();
   };
@@ -189,8 +197,8 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
       entries.push(snoozed
         ? { label: "Wake now", icon: "clock", onSelect: () => setMark(rootId, { snoozedUntil: undefined }) }
         : { label: "Later", icon: "clock", keep: true, onSelect: () => setLater(true) });
-      // One rule: Archive shows once nothing in the thread needs you (E still files it when nothing holds it).
-      if (s.ready && !s.carded && s.status?.state !== "needsYou") entries.push({ label: "Archive", icon: "archive", hint: "E", onSelect: () => void archive() });
+      // When all is done, Settle is the button beside this menu.
+      if (s.canSettle && !s.allDone) entries.push({ label: "Settle", icon: "check", hint: "E", onSelect: () => void settle(e.id, rootId, s.title) });
     }
   }
   entries.push("sep", { label: `Open ${name}'s page`, icon: "org", onSelect: () => openMember(e.id) });

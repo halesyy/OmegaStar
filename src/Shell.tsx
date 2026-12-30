@@ -2,6 +2,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { call } from "./api/client";
 import type { HireProposal } from "./api/types";
+import { ActiveList } from "./components/ActiveList";
 import { Icon, LogoMark, type IconName } from "./components/Icon";
 import { CommandPalette } from "./components/CommandPalette";
 import { HireSheet } from "./components/HireSheet";
@@ -10,11 +11,11 @@ import { AskCard } from "./components/AskCard";
 import { UpdateCard } from "./components/UpdateCard";
 import { UsageCard } from "./components/UsageCard";
 import { Avatar, Roll } from "./components/ui";
-import { conversationFor, recentChats, usePruneMarks, useStatuses } from "./components/conversation/useStatuses";
+import { conversationFor, openChats, usePruneMarks, useStatuses } from "./components/conversation/useStatuses";
+import { activeRows } from "./lib/active";
 import { inInbox, isUpdate } from "./lib/decisions";
 import { capitalize, firstName, initials, MOD } from "./lib/format";
 import { Chats } from "./screens/Chats";
-import { threadFocus } from "./lib/threads";
 import { openChat, openYou, useRoute } from "./lib/router";
 import { YOU_ID } from "./lib/org";
 import { useOrg, useProposals, useQuery } from "./lib/hooks";
@@ -75,7 +76,8 @@ export function Shell({ arriving = false }: { arriving?: boolean }) {
   // Below 1180 px the sidebar is the rail unless you expanded it there; above, your saved choice (src/lib/sidebar.ts).
   const { rail: collapsed, toggle: toggleCollapsed } = useRail();
   const { items, ctx } = useStatuses();
-  const chats = snap && items ? recentChats(items, snap, ctx) : [];
+  const chats = snap && items ? openChats(items, snap, ctx) : [];
+  const active = snap && items ? activeRows(chats, snap) : [];
   usePruneMarks();
   // The palette fades where it is when it closes; each opening starts it afresh.
   const paletteShown = usePresence(palette, PALETTE_LEAVE_MS);
@@ -174,19 +176,7 @@ export function Shell({ arriving = false }: { arriving?: boolean }) {
             <NavItem href="#/chats" icon="chat" label="Chats" active={route.page === "chats" || route.page === "chat"} badge={chats.filter((c) => c.question).length || null} collapsed={collapsed} />
             <NavItem href="#/inbox" icon="inbox" label="Inbox" active={route.page === "inbox"} badge={inboxCount || null} collapsed={collapsed} />
             <NavItem href="#/org" icon="org" label="Org chart" active={route.page === "org"} collapsed={collapsed} />
-            {!collapsed && chats.length ? <>
-              <div className="side-label">Recent chats</div>
-              {chats.slice(0, 5).map(({ thread, title, employee: e, question, paused, status }) => {
-                const focus = threadFocus(thread.root.id);
-                const selected = route.page === "chat" && route.focus === focus;
-                return <button key={thread.root.id} className={`side-item side-member side-chat ${selected ? "side-item-on" : ""}`}
-                  onClick={() => openChat(e.id, focus)} data-tip={question || title} aria-current={selected ? "page" : undefined}>
-                  <span className="side-member-av"><Avatar name={e.name} hue={e.hue} image={e.image} size={22} />
-                    {question || status.unread ? <span className="side-dot side-dot-live" /> : null}</span>
-                  <span className="side-text">{title}<small>{firstName(e.name)}{question ? " · Your turn" : paused ? " · Discussing" : ""}</small></span>
-                </button>;
-              })}
-            </> : null}
+            {collapsed ? null : <ActiveList rows={active} route={route} />}
             {team.length ? <div className="side-label">Team</div> : null}
             <div className="side-team">
               {team.map((m) => (

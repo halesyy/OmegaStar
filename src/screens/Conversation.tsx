@@ -11,7 +11,7 @@ import { useReaderPath } from "../lib/reader";
 import { Icon } from "../components/Icon";
 import { ErrorNote, Skeleton } from "../components/ui";
 import { NewConversation } from "../components/conversation/NewConversation";
-import { ConversationMenu, ConversationPicker, QuietState, useArchive, useLeave, useThreadState } from "../components/conversation/ConversationHeader";
+import { ConversationMenu, ConversationPicker, QuietState, useLeave, useSettle, useThreadState } from "../components/conversation/ConversationHeader";
 import { sendAndDone, ThreadSkeleton, ThreadView } from "../components/conversation/ThreadView";
 import "./Conversation.css";
 
@@ -48,36 +48,37 @@ export function ConversationScreen({ route }: { route: Extract<Route, { page: "c
   );
 }
 
-/** The thread or conversation with `rootId`: its header, its menu, and E to archive it. */
+/** The thread or conversation with `rootId`: its header, its menu, and E to settle it. */
 function ThreadConversation({ e, rootId }: { e: EmployeeView; rootId: string }) {
   const thread = useThread(rootId);
   const s = useThreadState(rootId);
   const runs = thread.turns?.map((t) => t.run) ?? s.runs;
   useMarkSeen(rootId, lastMoved(runs));
   const name = firstName(e.name);
-  const leave = useLeave(e.id, rootId);
-  const archive = useArchive(e.id, rootId);
+  const title = s.title || "Conversation";
+  const leave = useLeave();
+  const settle = useSettle();
+  const onSettle = () => void settle(e.id, rootId, title);
   const sendDone = async (text: string, attachments: NewAttachment[]) => {
-    const go = leave();
+    const go = leave(e.id, rootId);
     await sendAndDone(rootId, name, text, attachments);
     go();
   };
 
-  const archiveRef = useRef(archive);
-  archiveRef.current = archive;
-  const { ready, carded } = s;
+  const settleRef = useRef(onSettle);
+  settleRef.current = onSettle;
+  const { canSettle } = s;
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.ctrlKey || ev.metaKey || ev.altKey || typing(ev.target) || document.querySelector(".popover")) return;
-      if (ev.key.toLowerCase() !== "e" || !ready || carded) return;
+      if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey || typing(ev.target) || document.querySelector(".popover")) return;
+      if (ev.key.toLowerCase() !== "e" || !canSettle) return;
       ev.preventDefault();
-      void archiveRef.current();
+      settleRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [ready, carded]);
+  }, [canSettle]);
 
-  const title = s.title || "Conversation";
   const question = !s.archived && chatQuestion(runs);
   const discussing = runs.some((r) => r.cards.some((c) => isOpen(c) && c.discussing));
   const reading = useReaderPath(rootId);
@@ -87,6 +88,7 @@ function ThreadConversation({ e, rootId }: { e: EmployeeView; rootId: string }) 
   return (
     <ConversationFrame title={title} picker={<ConversationPicker e={e} rootId={rootId} title={title} />} state={<QuietState s={s} />} menu={<>
       {!reading && <button type="button" className="btn btn-sm btn-ghost" aria-expanded={planOpen} onClick={() => setShowPlan(!planOpen)}><Icon name="lines" size={14} /> Work plan</button>}
+      {s.allDone ? <button type="button" className="btn btn-sm btn-ghost" data-tip={`Close it until you reply or ${name} needs you (E)`} onClick={onSettle}><Icon name="check" size={14} /> Settle</button> : null}
       <ConversationMenu e={e} rootId={rootId} s={s} />
     </>}>
       <div className="chat-work">
