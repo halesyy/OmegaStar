@@ -415,7 +415,7 @@ pub mod fakes {
         }
     }
 
-    /// An ear that goes by how loud it is: 200 ms of sound is speaking, and 400 ms of quiet ends a turn.
+    /// An ear that goes by how loud it is: 200 ms of sound is speaking, 200 ms of quiet a pause, and 400 ms ends a turn.
     struct LevelEar {
         hears: VecDeque<Heard>,
         loud: usize,
@@ -437,6 +437,9 @@ pub mod fakes {
                 if !self.speaking && self.loud >= 10 {
                     self.speaking = true;
                     out.push(Heard::Speaking);
+                }
+                if let (true, 10, Some(Heard::Said(words))) = (self.speaking, self.quiet, self.hears.front()) {
+                    out.push(Heard::Paused(words.clone()));
                 }
                 if self.quiet >= 20 {
                     self.loud = 0;
@@ -603,6 +606,7 @@ mod tests {
         listener.take(Sound { seq: 10, packets: vec![vec![0xff; 3], vec![]] });
         listener.silence(30);
         assert_eq!(listener.heard().await, Some(Heard::Speaking));
+        assert_eq!(listener.heard().await, Some(Heard::Paused("Ship it.".into())));
         assert_eq!(listener.heard().await, Some(Heard::Said("Ship it.".into())));
     }
 }

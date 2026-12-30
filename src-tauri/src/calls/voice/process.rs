@@ -515,7 +515,7 @@ pub(crate) mod tests {
 
         let mut ear = voice.ear();
         let (hum, still) = (crate::calls::sound::fakes::hum(16_000, 600), vec![0.0; 16_000]);
-        assert_eq!((ear.hear(&hum), ear.hear(&still)), (vec![Heard::Speaking], vec![Heard::Said("Go ahead".into())]));
+        assert_eq!((ear.hear(&hum), ear.hear(&still)), (vec![Heard::Speaking], vec![Heard::Paused("Go ahead".into()), Heard::Said("Go ahead".into())]));
         assert_eq!(voice.ear().hear(&hum), [Heard::Speaking], "a second ear is fresh");
 
         drop(voice);

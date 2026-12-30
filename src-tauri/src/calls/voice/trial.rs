@@ -219,7 +219,8 @@ async fn long_turns_and_long_silences_are_kept_in_bounds() {
         for (times, name) in [(3, "a long turn"), (14, "a turn of over a minute")] {
             let pcm = [one.repeat(times), vec![0.0; 3 * EAR_RATE as usize]].concat();
             let seconds = pcm.len() / EAR_RATE as usize - 3;
-            let noticed = play(&voice, &Line { name, pcm, words: &[] });
+            let mut noticed = play(&voice, &Line { name, pcm, words: &[] });
+            noticed.retain(|(heard, _)| !matches!(heard, Heard::Paused(_)));
             let [(Heard::Speaking, _), (Heard::Said(words), at)] = &noticed[..] else { panic!("not one turn: {noticed:?}") };
             println!("{name}, {seconds} s: the words {at:.0} ms after the last, memory {:?} MB: {words:?}", memory());
             assert_eq!(plain(words).replace('9', "nine"), vec![plain(text); times].join(" "));

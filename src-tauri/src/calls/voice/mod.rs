@@ -30,6 +30,8 @@ pub enum Heard {
     Speaking,
     /// What started was no words after all, or only a sound of agreement such as "mm-hm".
     Nothing,
+    /// They paused and may go on: the words so far.
+    Paused(String),
     /// They finished what they were saying: the words.
     Said(String),
 }
