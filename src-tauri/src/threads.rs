@@ -119,6 +119,15 @@ pub fn keeps_question(r: &Run) -> bool {
     matches!(r.kind, RunKind::Answered { .. }) || r.check.is_some() || r.prompt.starts_with("Shared note (for discussion only)\n")
 }
 
+/// The finished turn `r` leaves you a question: one it pinned, or one it ends on. A handoff, a check or a note asks only
+/// by pinning one. Mirrors a turn of `chatQuestion` in `lib/threads.ts`.
+pub fn leaves_question(r: &Run) -> bool {
+    let pinned = r.chat_plan.as_ref().is_some_and(|plan| plan.question.is_some());
+    let last = r.summary.as_deref().and_then(|s| s.trim().lines().last()).unwrap_or_default();
+    let ends_on_one = || !keeps_question(r) && !r.cards.iter().any(|c| c.is_open() && !c.discussing) && last.trim().ends_with('?');
+    r.ended_at.is_some() && (pinned || ends_on_one())
+}
+
 /// Only an actionable request, a failure that reached the owner, or a material update belongs in the Inbox.
 /// A paused request still holds its thread open for revision. Ordinary answers are available in Chats.
 pub fn inbox_entry(row: &Thread, filed: bool) -> bool {
