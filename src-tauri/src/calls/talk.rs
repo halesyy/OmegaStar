@@ -442,7 +442,7 @@ impl Talk {
         }
     }
 
-    /// The call ends before your turn does: what you had said by your last pause is all of it.
+    /// The call ends before your turn does: hands over what you had said by your last pause, the latest there are words for.
     fn last_words(&mut self, now: Instant) {
         if let Some(said) = self.paused.take() {
             self.said(said, now);
@@ -657,7 +657,7 @@ fn heard_of(sentence: &str, cut: Cut) -> (f64, String) {
     (share, words.join(" "))
 }
 
-/// What is said for the employee the moment you stop, the `nth` time. Nothing after a greeting, which wants its own answer.
+/// What is said for the employee once your turn ends, the `nth` time. Nothing after a greeting, which wants its own answer.
 fn quick_word(said: &str, nth: usize) -> Option<&'static str> {
     const GREETINGS: [&str; 6] = ["hello", "hi", "hey", "how are you", "can you hear me", "are you there"];
     let said = said.trim().to_lowercase();
