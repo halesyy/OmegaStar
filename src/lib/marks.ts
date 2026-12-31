@@ -2,8 +2,8 @@
 // Per-device UI organisation, so it lives in localStorage.
 import { useEffect, useState } from "react";
 import type { Run } from "../api/types";
-import { createStore, useStore } from "./store";
-import { storageGet, storageSet } from "./storage";
+import { createStore, useStore } from "./store.ts";
+import { storageGet, storageSet } from "./storage.ts";
 
 export type Mark = { snoozedUntil?: string; seenAt?: string };
 export type Marks = Record<string, Mark>;
@@ -51,14 +51,18 @@ function markSeen(key: string) {
   setMark(key, { seenAt: now, snoozedUntil: until && until > now ? until : undefined });
 }
 
-/** Forgets the marks of conversations that are no longer open. */
-export function pruneMarks(keep: Set<string>) {
+/** The marks worth keeping: those of the conversations that lead a row (`leads`), and when you last looked at the others
+ *  in one (`related`). Later lists only leads, so another one is never put away: it would be in no list. */
+export function keptMarks(marks: Marks, leads: Set<string>, related: Set<string>): Marks {
+  return Object.fromEntries(Object.entries(marks).flatMap(([k, m]): [string, Mark][] =>
+    leads.has(k) ? [[k, m]] : related.has(k) && m.seenAt ? [[k, { seenAt: m.seenAt }]] : []));
+}
+
+/** Forgets the marks not worth keeping. */
+export function pruneMarks(leads: Set<string>, related: Set<string>) {
   const cur = store.get();
-  const stale = Object.keys(cur).filter((k) => !keep.has(k));
-  if (!stale.length) return;
-  const next = { ...cur };
-  for (const k of stale) delete next[k];
-  save(next);
+  const next = keptMarks(cur, leads, related);
+  if (JSON.stringify(next) !== JSON.stringify(cur)) save(next);
 }
 
 /** When activity started counting as new: set once, from the old Inbox's "seen" if there was one. */

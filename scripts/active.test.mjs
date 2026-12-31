@@ -1,8 +1,11 @@
-// The sidebar's Active list: what is on it, in what order, and what is left to the Chats page.
+// What is active: the sidebar's list, in what order and when a chat leaves it, and which conversations are still
+// going rather than earlier ones.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeRows, chatOf, shownActive } from "../src/lib/active.ts";
+import { activeRows, chatOf, goingOn, withFinished } from "../src/lib/active.ts";
+import { keptMarks } from "../src/lib/marks.ts";
 import { threadStatus } from "../src/lib/status.ts";
+import { threadFocus } from "../src/lib/threads.ts";
 
 const employees = [{ id: "ana", name: "Ana", live: [] }, { id: "ben", name: "Ben", live: [] }];
 const at = (minute) => `2026-03-02T10:${String(minute).padStart(2, "0")}:00Z`;
@@ -12,17 +15,18 @@ const run = (id, minute, over = {}) => ({
 });
 const live = (id, minute, over = {}) => run(id, minute, { state: "running", endedAt: null, summary: null, ...over });
 const card = (over = {}) => ({ message: "Go ahead?", key: "ask:go", ask: { type: "choices", choices: ["Yes"], recommended: 0, details: [] }, answer: null, ...over });
-/** An open chat, looked at a minute after everything here happened. */
-function chat(root, replies = [], mark = {}) {
+/** An open chat, looked at a minute after everything here happened. Anything after `since` is new to you. */
+function chat(root, replies = [], mark = {}, since = at(59)) {
   const thread = { root, replies, related: [] };
-  const status = threadStatus(thread, true, { marks: { [root.id]: mark }, since: at(59), now: Date.parse(at(59)) });
+  const status = threadStatus(thread, true, { marks: { [root.id]: mark }, since, now: Date.parse(at(59)) });
   return chatOf({ thread, employee: employees[0], title: root.id, status }, thread);
 }
-const rows = (chats, busy = {}) => activeRows(chats, { employees: employees.map((e) => ({ ...e, live: busy[e.id] ?? [] })), people: [] });
+const unread = (root) => chat(root, [], {}, at(0));
+const rows = (chats, busy = {}, focus = null) => activeRows(chats, { employees: employees.map((e) => ({ ...e, live: busy[e.id] ?? [] })), people: [] }, focus);
 
-test("what waits on you comes first, then work in the order it started, then the other open chats, newest first", () => {
+test("what waits on you comes first, then work in the order it started, and finished chats are left out", () => {
   const list = rows([
-    chat(run("old", 1)), chat(run("new", 9)),
+    chat(run("old", 1)), chat(run("new", 9)), unread(run("reply", 8)),
     chat(run("asks", 2, { summary: "Two ways to do it.\nWhich one?" })),
     chat(run("card", 3, { cards: [card()] })), chat(run("talk", 4, { cards: [card({ discussing: true })] })),
     chat(run("told", 0, { cards: [card({ discussing: true, answer: { at: at(0), how: "tapped", text: "Yes", held: false } })] })),
@@ -32,15 +36,15 @@ test("what waits on you comes first, then work in the order it started, then the
     ben: [live("check", 10, { employeeId: "ben", kind: { type: "scheduled", label: "morning check" } }), live("next", 5, { employeeId: "ben", state: "queued", kind: { type: "scheduled", label: "Stock count" } })],
   });
   assert.deepEqual(list.map((r) => [r.id, r.state]), [
-    ["talk", "discussing"], ["card", "yours"], ["asks", "yours"], ["check", "working"], ["busy", "working"], ["next", "queued"], ["new", "open"], ["old", "open"], ["told", "open"],
+    ["reply", "unread"], ["talk", "discussing"], ["card", "yours"], ["asks", "yours"], ["check", "working"], ["busy", "working"], ["next", "queued"],
   ]);
-  assert.equal(list[3].title, "Morning check");
+  assert.equal(list[4].title, "Morning check");
 });
 
-test("only a finished chat that asks nothing can be settled", () => {
+test("only a chat that asks nothing can be settled", () => {
   const settles = Object.fromEntries(rows([
-    chat(run("done", 1)), chat(live("busy", 2)), chat(run("asks", 3, { summary: "Which one?" })), chat(run("card", 4, { cards: [card()] })),
-    chat(run("talk", 5, { cards: [card({ discussing: true })] })), chat(run("broke", 6, { state: "failed" })), chat(run("told", 7, { cards: [card({ ask: { type: "news" } })] })),
+    unread(run("done", 1)), chat(live("busy", 2)), chat(run("asks", 3, { summary: "Which one?" })), chat(run("card", 4, { cards: [card()] })),
+    chat(run("talk", 5, { cards: [card({ discussing: true })] })), chat(run("broke", 6, { state: "failed" })), unread(run("told", 7, { cards: [card({ ask: { type: "news" } })] })),
   ]).map((r) => [r.id, r.settles]));
   assert.deepEqual(settles, { talk: false, card: false, asks: false, broke: false, busy: false, told: true, done: true });
 });
@@ -52,14 +56,78 @@ test("a chat put away until later leaves the list, but work going on in it stays
   assert.deepEqual(rows([chat(run("away", 1), [turn], away)], { ana: [turn] }).map((r) => [r.id, r.title, r.state]), [["away", "Summer menu", "working"]]);
 });
 
-test("open chats past the eighth line are left to the Chats page, never work or what waits on you", () => {
-  const open = Array.from({ length: 6 }, (_, i) => chat(run(`open-${i}`, i)));
-  const busy = Array.from({ length: 5 }, (_, i) => live(`run-${i}`, i, { kind: { type: "scheduled", label: `Job ${i}` } }));
-  const some = shownActive(rows(open, { ana: busy }));
-  assert.equal(some.shown.length, 8);
-  assert.equal(some.more, 3);
-  const asking = Array.from({ length: 10 }, (_, i) => chat(run(`asks-${i}`, i, { summary: "Which one?" })));
-  const all = shownActive(rows([...asking, ...open]));
-  assert.equal(all.shown.length, 10);
-  assert.equal(all.more, 6);
+test("a finished chat leaves the list once you have read it and moved on, and comes back when it moves", () => {
+  const states = (c, focus) => rows([c], {}, focus).map((r) => r.state);
+  assert.deepEqual(states(unread(run("root", 1)), null), ["unread"]);
+  assert.deepEqual(states(chat(run("root", 1)), threadFocus("root")), ["read"], "the one on screen stays");
+  assert.deepEqual(states(chat(run("root", 1)), threadFocus("other")), []);
+  assert.deepEqual(states(chat(run("root", 1), [live("reply", 20, { kind: { type: "reply", toRunId: "root", label: "root" } })]), null), ["working"]);
+  const order = (first) => rows([first, chat(run("asks", 3, { summary: "Which one?" }))], {}, threadFocus("root")).map((r) => r.id);
+  assert.deepEqual(order(chat(run("root", 5))), order(unread(run("root", 5))), "it keeps its place as you read it");
+});
+
+test("a conversation is still going while someone is on it or it waits on you, and is an earlier one after that", () => {
+  const away = { snoozedUntil: "2026-03-03T09:00:00Z" };
+  const reply = (over) => live("reply", 20, { kind: { type: "reply", toRunId: "root", label: "root" }, ...over });
+  const cases = [
+    [chat(run("root", 1)), null],
+    [chat(run("root", 1, { cards: [card({ ask: { type: "news" } })] })), null],
+    [chat(run("root", 1), [], away), null],
+    [chat(run("root", 1, { cards: [card({ discussing: true })] }), [], away), null],
+    [chat(run("root", 1), [reply()]), "working"],
+    [chat(run("root", 1), [reply()], away), "working"],
+    [chat(run("root", 1), [reply({ state: "queued" })]), "queued"],
+    [chat(run("root", 1, { summary: "Which one?" })), "needsYou"],
+    [chat(run("root", 1, { cards: [card()] })), "needsYou"],
+    [chat(run("root", 1, { state: "failed" })), "needsYou"],
+    [chat(run("root", 1, { cards: [card({ discussing: true })] })), "discussing"],
+  ];
+  assert.deepEqual(cases.map(([c]) => goingOn(c)), cases.map(([, want]) => want));
+  const thread = { root: run("root", 1), replies: [], related: [] };
+  const unread = threadStatus(thread, false, { marks: {}, since: at(0), now: Date.parse(at(59)) });
+  assert.equal(goingOn({ thread, status: unread }), "needsYou", "a reply you have not read waits on you");
+});
+
+test("the Archive holds each finished conversation once, settled or not, and none that is going or put away until later", () => {
+  const settled = { root: run("settled", 1, { archivedAt: at(30) }), replies: [], related: [{ root: run("filed", 2), replies: [], related: [] }] };
+  const open = [
+    chat(run("finished", 40)), chat(run("older", 3)), chat(run("filed", 2)), chat(run("asks", 5, { summary: "Which one?" })), chat(live("busy", 6)),
+    chat(run("away", 7), [], { snoozedUntil: "2026-03-03T09:00:00Z" }),
+  ];
+  assert.deepEqual(withFinished([settled], open).map((t) => t.root.id), ["finished", "settled", "older"]);
+});
+
+test("a row waits on you, or is being worked on, for as long as any conversation filed with it does", () => {
+  const row = (others, mark = {}, otherSeen = at(59)) => {
+    const root = run("review", 9);
+    const thread = { root, replies: [], related: [others].flat().map((o) => (o.root ? o : { root: o, replies: [], related: [] })) };
+    return { thread, status: threadStatus(thread, true, { marks: { review: { seenAt: at(59), ...mark }, other: { seenAt: otherSeen } }, since: at(0), now: Date.parse(at(59)) }) };
+  };
+  const report = (id, over = {}) => run(id, 1, { kind: { type: "scheduled", scheduleId: "s", label: "Weekly review" }, ...over });
+  const answered = { root: report("other"), replies: [run("answer", 20, { kind: { type: "reply", toRunId: "other", label: "other" } })], related: [] };
+  const broke = (id) => report(id, { state: "failed" });
+  const cases = [
+    [row(report("other")), null],
+    [row(answered, {}, at(10)), "needsYou"],
+    [row(answered), null],
+    [row(broke("one")), null],
+    [row([broke("one"), broke("two"), broke("three")]), "needsYou"],
+    [row(report("other", { cards: [card({ ask: { type: "news" } })] })), null],
+    [row(run("other", 1, { cards: [card()], archivedAt: at(2) })), null],
+    [row(run("other", 1, { cards: [card()] })), "needsYou"],
+    [row(run("other", 1, { summary: "Which one?" })), "needsYou"],
+    [row(run("other", 1, { state: "failed" })), "needsYou"],
+    [row(run("other", 1, { cards: [card({ discussing: true })] })), "discussing"],
+    [row(live("other", 1)), "working"],
+    [row(run("other", 1, { cards: [card()] }), { snoozedUntil: "2026-03-03T09:00:00Z" }), null],
+  ];
+  assert.deepEqual(cases.map(([c]) => goingOn(c)), cases.map(([, want]) => want));
+  const filed = cases.map(([c]) => withFinished([], [c]).length === 1);
+  assert.deepEqual(filed, cases.map(([c, want]) => !want && c.status.state === "idle"), "only a row with nothing left in it is an earlier one");
+});
+
+test("a conversation filed in another's row keeps when you read it, and is never put away where no list has it", () => {
+  const mark = { seenAt: at(5), snoozedUntil: "2026-03-03T09:00:00Z" };
+  const kept = keptMarks({ lead: mark, other: mark, away: { snoozedUntil: mark.snoozedUntil }, gone: mark }, new Set(["lead"]), new Set(["other", "away"]));
+  assert.deepEqual(kept, { lead: mark, other: { seenAt: at(5) } });
 });

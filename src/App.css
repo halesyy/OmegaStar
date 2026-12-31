@@ -170,7 +170,7 @@
 .side-chat { height: 46px; }
 .side-chat small { display: block; font-size: var(--t-xs); margin-top: 2px; color: var(--side-muted); }
 .side-row { position: relative; }
-/* Settle, over the end of a finished chat's row: it shows when you point at the row or reach it by keyboard. */
+/* Settle, over the end of the row of a chat that asks nothing: it shows when you point at the row or reach it by keyboard. */
 .side-settle {
   position: absolute; top: 11px; right: 8px; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%;
   color: var(--side-ink); box-shadow: inset 0 0 0 1.5px var(--side-muted); opacity: 0;
@@ -179,5 +179,3 @@
 .side-row:hover .side-settle, .side-settle:focus-visible { opacity: 1; }
 .side-row:hover .side-chat:has(+ .side-settle), .side-chat:has(+ .side-settle:focus-visible) { padding-right: 40px; }
 .side-settle:hover { background: var(--side-ink); color: var(--side); }
-.side-more { display: block; padding: 6px 10px; font-size: var(--t-sm); color: var(--side-muted); }
-.side-more:hover { color: var(--side-ink); text-decoration: none; }

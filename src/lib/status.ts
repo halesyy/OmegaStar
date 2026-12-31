@@ -3,7 +3,7 @@
 import type { Thread } from "../api/types";
 import type { Mark, Marks } from "./marks";
 import { toolName } from "./rules.ts";
-import { activityAt, blockedNow, broken, chatQuestion, flags, isChat, isLive, isTask, lastReply, latestFinished, openCards, proposalWaits, rowThreads, threadBusy } from "./threads.ts";
+import { activityAt, blockedNow, broken, chatQuestion, flags, isChat, isLive, isTask, lastReply, latestFinished, openCards, proposalWaits, rowThreads, scheduled, STREAK, threadBusy } from "./threads.ts";
 
 /** What a conversation is waiting on: you, the employee (working, or queued for a free slot), a time (snoozed),
  *  nothing ever again (done), or nothing right now (idle). */
@@ -18,6 +18,9 @@ export type Status = {
   unread: boolean;
   /** It asks you something now, read or not: a question, a card, a flag, a blocked tool, or a run that broke. */
   yours: boolean;
+  /** Another conversation filed in its row waits on you, whatever this one does: it asks you something, broke, or is a
+   *  chat with a reply you have not read. */
+  relatedWaits: boolean;
   /** Why it needs you, as one line; null unless `state` is needsYou. */
   reason: string | null;
   /** When its snooze ends, while it is snoozed. */
@@ -62,12 +65,24 @@ function lastSpeaker(t: Thread): "you" | "them" {
   return (lastReply(t) ?? t.root).endedAt ? "them" : "you";
 }
 
-/** The thread asks you something: a card anywhere in it, a tidy's proposed changes you have not approved, or its
- *  newest finished run flagged something, was blocked (with no retry on its way) or broke (not on the usage limit).
- *  Mirrors Rust `threads::asks_you` and `threads::broken`. */
-function flagged(t: Thread): boolean {
-  const r = latestFinished(t);
-  return openCards(t).some((c) => c.card.ask.type !== "news" && !c.card.discussing) || proposalWaits(t) || flags(r).length > 0 || blockedNow(t) || broken(r);
+/** The question a chat ends on, or null. */
+const questionIn = (t: Thread): string | null => (isChat(t) ? chatQuestion([t.root, ...t.replies]) : null);
+
+/** The thread asks you something: a question it ends on, a card anywhere in it, a tidy's proposed changes you have not
+ *  approved, or its newest finished run flagged something or was blocked (with no retry on its way). Mirrors Rust
+ *  `threads::asks_you`. */
+const asksYou = (t: Thread): boolean =>
+  !!questionIn(t) || openCards(t).some((c) => c.card.ask.type !== "news" && !c.card.discussing) || proposalWaits(t) || flags(latestFinished(t)).length > 0 || blockedNow(t);
+
+/** Another conversation in the row `t` leads waits on you. A schedule's failures do once `STREAK` of them are in a row, as
+ *  in the Inbox (`decisions`). */
+function relatedWaits(t: Thread, { marks, since, now }: StatusContext): boolean {
+  const failures = rowThreads(t).filter((x) => scheduled(x) && broken(x.root)).length;
+  return t.related.some((x) => {
+    if (x.root.archivedAt || threadBusy(x)) return false;
+    return asksYou(x) || (broken(latestFinished(x)) && (!scheduled(x) || failures >= STREAK)) ||
+      (isChat(x) && lastSpeaker(x) === "them" && unseen(x, marks[x.root.id] ?? {}, since, now));
+  });
 }
 
 /** A snooze that has ended and you have not looked at since: snoozing means "remind me". */
@@ -77,6 +92,9 @@ function woke(mark: Mark, now: number): boolean {
 
 /** Activity after this is new to you. */
 const seenFloor = (mark: Mark, since: string): number => Math.max(ms(mark.seenAt), ms(since));
+
+/** It moved since you last looked, or its snooze ended. */
+const unseen = (t: Thread, mark: Mark, since: string, now: number): boolean => ms(activityAt(t)) > seenFloor(mark, since) || woke(mark, now);
 
 /** Why a thread needs you, as one line. */
 function threadReason(t: Thread, mark: Mark, now: number): string {
@@ -100,24 +118,24 @@ export function threadStatus(t: Thread, filed: boolean, { marks, since, now }: S
   const answered = !busy && lastSpeaker(t) === "them";
   const done = !!t.root.archivedAt;
   const waiting = !done && (filed || answered || openCards(t).some((c) => !isLive(c.run)));
-  const question = isChat(t) && chatQuestion([t.root, ...t.replies]);
   const inbox = !done && rowThreads(t).some((x) => {
     if (x.root.archivedAt) return false;
     const r = latestFinished(x);
     return openCards(x).some((c) => !c.card.discussing && !isLive(c.run)) ||
       proposalWaits(x) || flags(r).length > 0 || blockedNow(x) || (broken(r) && (filed || x.root.kind.type !== "scheduled"));
   });
-  const unread = waiting && answered && (ms(activityAt(t)) > seenFloor(mark, since) || woke(mark, now));
+  const unread = waiting && answered && unseen(t, mark, since, now);
   const snoozed = !done && ms(mark.snoozedUntil) > now;
   const live = [t.root, ...t.replies].filter(isLive);
-  const asking = !!question || flagged(t);
+  const asking = asksYou(t) || broken(latestFinished(t));
   const state = stateOf({ done, snoozed, busy, queued: live.every((r) => r.state === "queued"), waiting, unread, flagged: asking });
   return {
     state,
     inbox: inbox && !snoozed,
     unread,
     yours: asking && !busy && !done,
-    reason: state === "needsYou" ? question || threadReason(t, mark, now) : null,
+    relatedWaits: relatedWaits(t, { marks, since, now }),
+    reason: state === "needsYou" ? questionIn(t) || threadReason(t, mark, now) : null,
     snoozedUntil: snoozed ? mark.snoozedUntil! : null,
   };
 }
