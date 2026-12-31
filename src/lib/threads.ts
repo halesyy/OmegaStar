@@ -174,6 +174,9 @@ export function blockedNow(t: Thread): boolean {
 /** Broke for a reason you can act on: not the usage limit, which OmegaStar waits out and retries itself. */
 export const broken = (r: Run): boolean => (r.state === "failed" || r.state === "lost") && !r.limited;
 
+/** A routine's run started it. */
+export const scheduled = (t: Thread): boolean => t.root.kind.type === "scheduled";
+
 /** A schedule's failures in a row before they need you. Mirrors Rust `threads::STREAK`. */
 export const STREAK = 3;
 

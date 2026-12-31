@@ -1,8 +1,9 @@
-// What the sidebar lists under Active: every chat you have not settled, and whatever else anyone is working on. Pure.
+// What is active: the sidebar's list of the chats that wait on you and whatever anyone is working on, and which of an
+// employee's conversations are still going rather than earlier ones. Pure.
 import type { EmployeeView, OrgSnapshot, Run, Thread } from "../api/types";
 import { capitalize } from "./format.ts";
 import type { Status } from "./status";
-import { activityAt, archivable, chatQuestion, conversationOf, isLive } from "./threads.ts";
+import { activityAt, archivable, archiveAt, chatQuestion, conversationOf, isLive, rowThreads, threadFocus } from "./threads.ts";
 import { workTitle } from "./workTitle.ts";
 
 /** An open chat, as Active and the Chats page read it. */
@@ -18,30 +19,54 @@ export type OpenChat = Chat & {
 
 type Chat = { thread: Thread; employee: EmployeeView; title: string; status: Status };
 
+/** A decision in one of `runs` is paused while you discuss it. */
+const discussed = (runs: Run[]): boolean => runs.some((r) => r.cards.some((c) => c.discussing && !c.answer));
+
 /** The open chat `chat`, a thread of the Inbox row `row`. */
 export function chatOf(chat: Chat, row: Thread): OpenChat {
   const { thread, status } = chat;
   const runs = [thread.root, ...thread.replies];
   return {
-    ...chat, question: chatQuestion(runs), paused: runs.some((r) => r.cards.some((c) => c.discussing && !c.answer)),
+    ...chat, question: chatQuestion(runs), paused: discussed(runs),
     settles: archivable(thread, row) && !status.yours, at: activityAt(thread),
   };
 }
 
-type ActiveState = "yours" | "discussing" | "working" | "queued" | "open";
+/** Why a conversation is still going: someone is on it, or it waits on you, a decision you are discussing included. */
+export type Going = "needsYou" | "discussing" | "working" | "queued";
+
+/** Where a conversation still going stands, or null once it is finished as far as anyone knows. It stands for its whole
+ *  Inbox row, so one filed with it that waits on you or is being worked on counts too. Work in one you put away until
+ *  later counts, as it does in the sidebar. */
+export function goingOn({ thread, status }: Pick<Chat, "thread" | "status">): Going | null {
+  const away = status.state === "snoozed";
+  if (status.state === "needsYou" || (!away && status.relatedWaits)) return "needsYou";
+  const runs = rowThreads(thread).filter((t) => !t.root.archivedAt).flatMap((t) => [t.root, ...t.replies]);
+  const live = runs.filter(isLive);
+  if (live.length) return live.some((r) => r.state === "running") ? "working" : "queued";
+  return !away && discussed(runs) ? "discussing" : null;
+}
+
+/** The Archive with the conversations that finished without being settled, so one that leaves an employee's list is
+ *  here. News you have not archived is in the Inbox's updates as well; one put away until later is in Later instead. */
+export function withFinished(archived: Thread[], open: Pick<Chat, "thread" | "status">[]): Thread[] {
+  const listed = new Set(archived.flatMap(rowThreads).map((t) => t.root.id));
+  const finished = open.filter((c) => c.status.state === "idle" && !goingOn(c) && !listed.has(c.thread.root.id)).map((c) => c.thread);
+  return [...archived, ...finished].sort((a, b) => archiveAt(b).localeCompare(archiveAt(a)));
+}
+
+/** Where a line of Active stands. `read`: a finished chat, there only while it is on screen. */
+type ActiveState = "yours" | "discussing" | "unread" | "read" | "working" | "queued";
 
 /** One line of Active. `id` is the conversation's first run, or the run itself when it is in no conversation. */
-export type ActiveRow = { id: string; employee: EmployeeView; title: string; tip: string; state: ActiveState; unread: boolean; settles: boolean };
+export type ActiveRow = { id: string; employee: EmployeeView; title: string; tip: string; state: ActiveState; settles: boolean };
 
-/** Lines in Active before the open chats left over become "n more". */
-const SHOWN = 8;
-
-/** Where each state sits in the list: what waits on you, then what they are doing, then the rest. */
-const RANK: Record<ActiveState, number> = { yours: 0, discussing: 0, working: 1, queued: 2, open: 3 };
+/** Where each state sits in the list: what waits on you, then what they are doing. A reply keeps its place as you read it. */
+const RANK: Record<ActiveState, number> = { yours: 0, discussing: 0, unread: 0, read: 0, working: 1, queued: 2 };
 
 function stateOf({ status, paused }: OpenChat): ActiveState {
   if (status.state === "working" || status.state === "queued") return status.state;
-  return status.yours ? "yours" : paused ? "discussing" : "open";
+  return status.yours ? "yours" : paused ? "discussing" : status.unread ? "unread" : "read";
 }
 
 /** Someone is on it, or will be when a slot frees up. */
@@ -50,17 +75,19 @@ const going = (state: ActiveState): boolean => state === "working" || state === 
 /** When the oldest of `runs` still going was handed over. */
 const since = (runs: Run[]): string => runs.filter(isLive).map((r) => r.createdAt).sort()[0] ?? "";
 
-/** Active, in order. A chat you put away until later is left out until it comes back, but work going on in it is listed,
- *  as is work with no chat at all. Work keeps the order it started in, so lines hold still while it runs; the rest is
- *  newest first. Mirrors Rust `Office::active`, which is what a paired phone lists. */
-export function activeRows(chats: OpenChat[], { employees, people }: OrgSnapshot): ActiveRow[] {
-  const listed = chats.filter((c) => c.status.state !== "snoozed");
-  const rows = listed.map((c) => {
+/** Active, in order. A finished chat leaves it by itself once you have read it, except the one on screen (`focus`), which
+ *  leaves when you do. One you put away until later is left out until it comes back, but work going on in it is listed, as
+ *  is work with no chat at all. Work keeps the order it started in, so lines hold still while it runs; the rest is newest
+ *  first. A paired phone lists finished chats too: Rust `Office::active` cannot tell which you have read. */
+export function activeRows(chats: OpenChat[], { employees, people }: OrgSnapshot, focus: string | null): ActiveRow[] {
+  const rows = chats.filter((c) => c.status.state !== "snoozed").flatMap((c) => {
+    const { id } = c.thread.root;
     const state = stateOf(c);
-    return {
+    if (state === "read" && threadFocus(id) !== focus) return [];
+    return [{
       at: going(state) ? since([c.thread.root, ...c.thread.replies]) : c.at,
-      row: { id: c.thread.root.id, employee: c.employee, title: c.title, tip: c.question ?? c.title, state, unread: c.status.unread, settles: c.settles },
-    };
+      row: { id, employee: c.employee, title: c.title, tip: c.question ?? c.title, state, settles: c.settles },
+    }];
   });
   const seen = new Set(rows.map((r) => r.row.id));
   for (const employee of employees) {
@@ -69,17 +96,10 @@ export function activeRows(chats: OpenChat[], { employees, people }: OrgSnapshot
       if (seen.has(id)) continue;
       seen.add(id);
       const title = capitalize(workTitle(run, employees, people));
-      rows.push({ at: run.createdAt, row: { id, employee, title, tip: title, state: run.state === "running" ? "working" : "queued", unread: false, settles: false } });
+      rows.push({ at: run.createdAt, row: { id, employee, title, tip: title, state: run.state === "running" ? "working" : "queued", settles: false } });
     }
   }
   return rows
     .sort((a, b) => RANK[a.row.state] - RANK[b.row.state] || (going(a.row.state) ? a.at.localeCompare(b.at) : b.at.localeCompare(a.at)))
     .map((r) => r.row);
-}
-
-/** The lines Active shows, and how many open chats it leaves to the Chats page. What waits on you or is being worked on
- *  always shows. */
-export function shownActive(rows: ActiveRow[]): { shown: ActiveRow[]; more: number } {
-  const shown = rows.filter((r, i) => i < SHOWN || r.state !== "open");
-  return { shown, more: rows.length - shown.length };
 }

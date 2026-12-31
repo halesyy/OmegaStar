@@ -3,7 +3,7 @@
 // and answering it answers them all; where one of them offers other choices, their card shows in it too. Runs that
 // didn't finish on the same error close together are one entry. Pure.
 import type { Card, Run, Thread } from "../api/types";
-import { blockedNow, broken, flags, isLive, latestFinished, rowThreads, STREAK, tidyAsks, topic, type OpenCard } from "./threads.ts";
+import { blockedNow, broken, flags, isLive, latestFinished, rowThreads, scheduled, STREAK, tidyAsks, topic, type OpenCard } from "./threads.ts";
 
 /** Something waiting on you in a row (`item`). `thread`: the row's thread it is in; `run`: the run it is about. */
 export type Decision<T> = { id: string; item: T; thread: Thread; run: Run } & (
@@ -24,8 +24,6 @@ export type Group<T> = { type: "group"; about: string; decisions: CardDecision<T
 
 /** How far apart runs may break on the same error and still be one entry. */
 const FAILURES_WITHIN_MS = 2 * 3_600_000;
-
-const scheduled = (x: Thread): boolean => x.root.kind.type === "scheduled";
 
 /** A run's cards its employee has yet to hear about: open, or answered and held back until the rest are. */
 export const unsent = (run: Run): OpenCard[] =>

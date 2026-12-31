@@ -12,6 +12,7 @@ import { storageGet, storageSet } from "../lib/storage";
 import { ms, reducedMotion, useFlip } from "../lib/motion";
 import { clearPending, markPending, usePending } from "../lib/pending";
 import { openChat, openInbox, openRun, useRoute, type InboxView } from "../lib/router";
+import { withFinished } from "../lib/active";
 import { setArchiveWho, useArchiveWho } from "../lib/archiveWho";
 import { useScrollFade } from "../lib/scrollFade";
 import { dismissToast, toast } from "../lib/toasts";
@@ -134,6 +135,7 @@ export function InboxScreen() {
   // The Archive brings the routines of the cards you answered, so a filed week can name the routine you stopped.
   const shownRoutines = view === "archive" ? archive.data?.routines : routines;
   const rowCtx: RowContext = useMemo(() => ({ employees, people, routines: shownRoutines }), [employees, people, shownRoutines]);
+  const archiveThreads = useMemo(() => archive.data && items && withFinished(archive.data.threads, items), [archive.data, items]);
   // The Archive can show one employee's conversations only (their earlier conversations open it that way).
   const archiveWho = useArchiveWho();
   const whoEmployee = view === "archive" ? employees.find((e) => e.id === archiveWho) ?? null : null;
@@ -195,14 +197,14 @@ export function InboxScreen() {
   const viewRows: Row[] | null =
     view === "inbox" ? (group && inboxRows ? grouped(inboxRows, group.of, group.last).rows : inboxRows)
     : view === "snoozed" ? laterRows
-    : snap && archive.data ? archive.data.threads.flatMap((t: Thread): Row[] => {
+    : snap && archiveThreads ? archiveThreads.flatMap((t: Thread): Row[] => {
       if (whoEmployee && t.root.employeeId !== whoEmployee.id) return [];
       const item = toItem(t, snap, false, ctx);
       return item ? [{ kind: "archived", id: t.root.id, item, day: dayHeading(archiveAt(item.thread)) }] : [];
     }) : null;
   const laterError = view === "snoozed" ? parked.error : null;
-  const loadError = view === "archive" ? archive.error : laterError ?? error;
-  const reload = view === "archive" ? archive.reload : laterError ? parked.reload : refreshConversations;
+  const loadError = view === "archive" ? archive.error ?? (items ? null : error) : laterError ?? error;
+  const reload = view === "archive" && archive.error ? archive.reload : laterError ? parked.reload : refreshConversations;
 
   // Rows that left by themselves while the pointer was over the list keep their place; your own settles never wait.
   if (viewRows) {
@@ -557,7 +559,7 @@ export function InboxScreen() {
       ) : (
         <h1 className="ilist-name">{viewTitle}{viewCount ? <span className="ilist-n num"><Roll value={viewCount} /></span> : null}</h1>
       )}
-      <ViewSwitch view={view} counts={{ snoozed: laterRows?.length ?? null, archive: archive.data?.threads.length ?? null }} onPick={pickView}
+      <ViewSwitch view={view} counts={{ snoozed: laterRows?.length ?? null, archive: archiveThreads?.length ?? null }} onPick={pickView}
         lead={view === "inbox" ? <GroupMenu value={grouping} onPick={(g) => { setGrouping(g); storageSet(GROUPING_KEY, g); }} />
           : view === "archive" && employees.length > 1 ? <WhoMenu value={whoEmployee?.id ?? null} employees={employees} onPick={pickWho} /> : null} />
     </header>

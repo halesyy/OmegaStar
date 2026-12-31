@@ -77,7 +77,7 @@ export function Shell({ arriving = false }: { arriving?: boolean }) {
   const { rail: collapsed, toggle: toggleCollapsed } = useRail();
   const { items, ctx } = useStatuses();
   const chats = snap && items ? openChats(items, snap, ctx) : [];
-  const active = snap && items ? activeRows(chats, snap) : [];
+  const active = snap && items ? activeRows(chats, snap, route.page === "chat" ? route.focus : null) : [];
   usePruneMarks();
   // The palette fades where it is when it closes; each opening starts it afresh.
   const paletteShown = usePresence(palette, PALETTE_LEAVE_MS);
@@ -172,7 +172,9 @@ export function Shell({ arriving = false }: { arriving?: boolean }) {
             <span className="side-text">Search</span>
             <span className="kbd side-kbd">{MOD} K</span>
           </button>
-          <nav ref={navRef} className="side-nav scroll-fade">
+          {/* The second click of a double-click does nothing: the first can add or remove a line of Active, which moves
+              another row under the pointer. */}
+          <nav ref={navRef} className="side-nav scroll-fade" onClickCapture={(ev) => { if (ev.detail > 1) { ev.preventDefault(); ev.stopPropagation(); } }}>
             <NavItem href="#/chats" icon="chat" label="Chats" active={route.page === "chats" || route.page === "chat"} badge={chats.filter((c) => c.question).length || null} collapsed={collapsed} />
             <NavItem href="#/inbox" icon="inbox" label="Inbox" active={route.page === "inbox"} badge={inboxCount || null} collapsed={collapsed} />
             <NavItem href="#/org" icon="org" label="Org chart" active={route.page === "org"} collapsed={collapsed} />

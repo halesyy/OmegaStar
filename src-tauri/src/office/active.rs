@@ -1,5 +1,6 @@
 //! What a paired phone lists above the team: every chat you have not settled, and whatever else anyone is working on.
-//! The sidebar's Active works the same list out for itself (`activeRows` in `lib/active.ts`).
+//! The sidebar works its own out (`activeRows` in `lib/active.ts`) and leaves out finished chats you have read, which only
+//! the device you read them on knows.
 
 use super::*;
 use serde::Serialize;
@@ -76,7 +77,7 @@ fn held(t: &Thread, row: &Thread) -> bool {
 impl Office {
     /// Active, in order, from the open threads `open`: what waits on you, then work in the order it started, then your
     /// other open chats, newest first. One you put away until later is listed too, since only the device you did that on
-    /// knows. Mirrored by `activeRows` in `lib/active.ts`.
+    /// knows.
     pub(super) fn active(db: &Store, open: &[Thread]) -> Result<Vec<ActiveRow>> {
         let employees = db.employees()?;
         let mut rows: Vec<(Ts, ActiveRow)> = vec![];

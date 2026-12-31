@@ -98,6 +98,7 @@ export function usePruneMarks() {
   const { data } = useConversations();
   useEffect(() => {
     if (!data) return;
-    pruneMarks(new Set(data.threads.map((t) => t.root.id)));
+    const ids = (threads: Thread[]) => new Set(threads.map((t) => t.root.id));
+    pruneMarks(ids(data.threads), ids(data.threads.flatMap((t) => t.related)));
   }, [data]);
 }
