@@ -83,7 +83,7 @@ const lastOpen = new Map<InboxView, string>();
 /** Your answer in a few words, for the toast that carries its Undo. */
 function said(card: Card | undefined, reply: CardReply, who: string): string {
   const a = card?.ask;
-  if (card && aboutWork(card) && (reply.type === "choice" || reply.type === "reject")) return onWork(reply, who);
+  if (card && aboutWork(card) && (reply.type === "choice" || reply.type === "reject")) return onWork(card, reply, who);
   switch (reply.type) {
     case "choice": return `To ${who}: ${a?.type === "choices" ? a.choices[reply.index] : "your choice"}`;
     case "items": return `To ${who}: ${a?.type === "items" ? `${a.verb} ${reply.picks.filter((p) => p.tick).length}` : "your picks"}`;

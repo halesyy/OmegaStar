@@ -1752,3 +1752,56 @@ fn a_deleted_routine_is_named_as_its_newest_run_had_it() {
     let named: Vec<(String, String, String)> = db.former_routines().unwrap().into_iter().map(|s| (s.id, s.employee_id, s.label)).collect();
     assert_eq!(named, [("gone".to_string(), ada.id.clone(), "Café orders".to_string())], "only the deleted routine, by its newest name; a live one, either review and a check are not");
 }
+
+#[test]
+fn an_office_from_before_links_its_routines_and_does_not_ask_again_what_it_was_told() {
+    let dir = temp_dir("store");
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let (ada, bo) = (employee("Ada", None), employee("Bo", None));
+    let at = Utc::now() - chrono::Duration::days(10);
+    let at_work = |e: &Employee, work: Option<&str>| {
+        let mut r = run(e, fixtures::task("The listing"), RunState::Succeeded);
+        (r.created_at, r.started_at, r.ended_at, r.work) = (at - chrono::Duration::minutes(5), Some(at - chrono::Duration::minutes(5)), Some(at + chrono::Duration::minutes(5)), work.map(String::from));
+        assert!(db.insert_run(&r, &r.id).unwrap());
+        r
+    };
+    let piece = |e: &Employee, r: &Run| {
+        let w = Work::new("Android store listing".into(), &e.id, &r.id, at);
+        db.save_work(&w).unwrap();
+        w.id
+    };
+    let routine = |id: &str, e: &Employee, created: Ts| {
+        let s = Schedule { id: id.into(), employee_id: e.id.clone(), label: "Listing watch".into(), cron: "0 9 * * 1".into(), instruction: "Look.".into(), created_at: Some(created), ..Schedule::former(id.into(), e.id.clone(), String::new()) };
+        db.save_schedule(&Schedule { enabled: true, ..s }, created).unwrap();
+    };
+    // Ada set one routine in the run that was in her piece, and another a day later, when nothing of hers was at work.
+    let first = at_work(&ada, None);
+    let ada_piece = piece(&ada, &first);
+    routine("s1", &ada, at);
+    routine("s2", &ada, at + chrono::Duration::days(1));
+    // Bo had two runs at work, one of them in no piece: which one set his routine is not known.
+    let bos = at_work(&bo, None);
+    piece(&bo, &bos);
+    at_work(&bo, None);
+    routine("s3", &bo, at);
+    // A piece an older build told you had stood still.
+    let told = Work::new("Help centre videos".into(), &ada.id, "r-gone", at);
+    db.save_work(&told).unwrap();
+    let told_at = "2026-12-20T09:00:00Z";
+    db.conn.execute("UPDATE work SET data = json_set(data, '$.stillTold', ?1) WHERE id = ?2", params![told_at, told.id]).unwrap();
+    db.conn.execute("DELETE FROM meta WHERE key IN ('routines_linked', 'still_told_carried')", []).unwrap();
+
+    db.carry_still_told().unwrap();
+    db.link_routines().unwrap();
+    let work_of = |id: &str| db.schedule(id).unwrap().unwrap().0.work;
+    assert_eq!((work_of("s1"), work_of("s2"), work_of("s3")), (Some(ada_piece), None, None));
+    let carried = db.work(&told.id).unwrap().unwrap();
+    assert_eq!(carried.asked_at, Some(told_at.parse().unwrap()));
+    let raw: String = db.conn.query_row("SELECT data FROM work WHERE id = ?", [&told.id], |r| r.get(0)).unwrap();
+    assert!(!raw.contains("stillTold"), "{raw}");
+    // Once: a routine unlinked since stays so.
+    let (s1, last) = db.schedule("s1").unwrap().unwrap();
+    db.save_schedule(&Schedule { work: None, ..s1 }, last).unwrap();
+    db.link_routines().unwrap();
+    assert_eq!(work_of("s1"), None);
+}

@@ -31,8 +31,8 @@ function answered(c: Card, a: CardAnswer): string {
   // Put off to a day still ahead when you answered: Later, not an answer given once it came back.
   if (c.backAt && Date.parse(c.backAt) > Date.parse(a.at)) return `Later: back on ${backDay(c.backAt)}${tail}`;
   if (c.ask.type === "news" && a.how !== "typed" && a.how !== "replaced") return "Archived";
-  // A piece of work carried on, parked or dropped: OmegaStar did it, and the employee heard it in other words.
-  if (aboutWork(c) && a.how === "tapped") return /^(Parked|Dropped)/.test(a.text) ? a.text : `Carrying on${tail || "."}`;
+  // A piece of work picked up, left, closed or stopped: OmegaStar did it, and the employee heard it in other words.
+  if (aboutWork(c) && a.how === "tapped") return /^(Parked|Dropped|Left|Marked done|Stopped)/.test(a.text) ? a.text : `Picking it up${tail || "."}`;
   switch (a.how) {
     // OmegaStar puts a rewritten page in itself, so nothing was sent.
     case "tapped": return a.held ? `${a.text} Sends when the rest are answered.` : a.text ? `Sent: ${a.text}` : "Used";
@@ -41,7 +41,7 @@ function answered(c: Card, a: CardAnswer): string {
     case "rejected": return `${c.ask.type === "task" ? "Can't do this" : c.proposal?.type === "resume" ? "Dismissed" : "No"}${tail}`;
     case "replaced": return "A newer card replaced this one";
     case "typed": return a.held ? `"${a.text}" Sends when the rest are answered.` : `Sent: "${a.text}"`;
-    case "withdrawn": return a.text ? `Withdrawn: ${a.text}` : "They withdrew it";
+    case "withdrawn": return a.text ? `Withdrawn: ${a.text}` : aboutWork(c) ? "OmegaStar withdrew it" : "They withdrew it";
     case "settled": return "Settled without an answer";
   }
 }
@@ -68,8 +68,10 @@ export function RunCards({ run, e }: { run: Run; e: EmployeeView }) {
           {gone ? null : <button type="button" className="btn btn-ghost btn-sm" onClick={() => void answer(index, { type: "seen" })}>Archive update</button>}
         </div>;
       }
-      return <section key={index} className="chat-card" aria-label={ASKS[card.ask.type]}>
-        <p className="chat-card-head"><Icon name="inbox" size={14} />{ASKS[card.ask.type]}{card.parked ? " · parked in Later" : card.discussing ? " · talking it over" : ""}</p>
+      // OmegaStar, not the employee, asks what to do with a piece of work that stopped or stands still.
+      const head = aboutWork(card) ? "OmegaStar asks" : ASKS[card.ask.type];
+      return <section key={index} className="chat-card" aria-label={head}>
+        <p className="chat-card-head"><Icon name="inbox" size={14} />{head}{card.parked ? " · parked in Later" : card.discussing ? " · talking it over" : ""}</p>
         <CardList runId={run.id} cards={[{ card, index }]} e={e} working={isLive(run)} onAnswer={answer} />
       </section>;
     })}

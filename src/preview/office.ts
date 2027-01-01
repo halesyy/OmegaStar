@@ -743,14 +743,20 @@ export function fullOffice(): World {
     summary: "The draft is written and with Riverbend for their OK. I'll publish it once they say yes.",
     cards: [card("Done: Riverbend case study on the blog", { type: "news" }, { key: "work:w-story", why: "Riverbend approved it this morning and it's live, with their two photos.", saidAt: ago(95) })],
   }));
-  // ---- Theo: a plan agreed in a chat that stopped partway, so OmegaStar asks whether to carry on
+  // ---- Theo: a plan agreed in a chat that stopped partway, so OmegaStar asks what to do with it
+  const stopped = new Date(onDay(-2, 15, 5)).toLocaleDateString("en-AU", { day: "numeric", month: "short" });
   const videos = add(mk("videos-1", "theo", { type: "task", label: "Help centre videos", from: null, context: "" },
     "Could the help centre use short videos? Plan three and make them.", { end: onDay(-2, 15, 5), mins: 6, title: "Help centre videos",
     summary: "The first script is done: booking a class, in 40 seconds. Refunds and waitlists come next.",
-    cards: [card("Not moving: Help centre videos. Carry on?", {
-      type: "choices", choices: ["Carry on", "Park it", "Drop it"], recommended: 0,
-      details: ["Theo picks it up again now.", "Leave it as it is. OmegaStar asks you again in a week.", "Close it. Nothing more is done on it."],
-    }, { key: "work:w-videos", why: "Theo last said: The first script is done: booking a class, in 40 seconds.", saidAt: ago(70) })],
+    cards: [card(`Help centre videos: nothing done since ${stopped}. What next?`, {
+      type: "choices", choices: ["Pick it up now", "Leave it", "It's done", "Stop it"], recommended: 1,
+      details: [
+        "Theo takes a turn on it now and reports back in this chat.",
+        "Nothing changes. You are asked again only if it fails, or moves and then stops again.",
+        "Closes it as done and tells Theo.",
+        "Closes it and tells Theo to do no more on it.",
+      ],
+    }, { key: "work:w-videos", why: `Nothing is scheduled in it, so OmegaStar is checking with you. Theo last said on ${stopped}: The first script is done: booking a class, in 40 seconds.`, saidAt: ago(70) })],
   }));
   videos.chatPlan = { steps: ["Write the three scripts", "Record them", "Put them on the help centre"], completed: 0, evidence: [], question: null };
   add(mk("stats-1", "theo", { type: "manual" }, "Pull October's signup numbers for the board update.", {
@@ -1053,7 +1059,7 @@ export function fullOffice(): World {
   ];
 
   const piece = (id: string, title: string, owner: string, runs: string[], o: Partial<ChatWork["pieces"][number]> = {}) =>
-    ({ id, title, owner, state: "open" as const, result: null, closedAt: null, parkedUntil: null, runs, ...o });
+    ({ id, title, owner, state: "open" as const, result: null, closedAt: null, parkedUntil: null, routines: [], runs, ...o });
   w.pieces = [
     piece("w-price", "March price change", "juniper", ["plan-1", "plan-2", "billing-1", "pp-1"]),
     piece("w-booking", "Booking page speed", "otto", ["slow-1"]),

@@ -542,6 +542,19 @@ pub(super) fn colleague_in(others: &[Employee], to: &str) -> Result<Employee> {
 }
 
 /// An employee's name, for a hand-off they may have left since.
+/// Who news OmegaStar sends itself is from (`News::from`), as employees read it: "OmegaStar".
+pub(super) const FROM_OMEGASTAR: &str = "omegastar";
+
+/// The name news from `from` is signed with: the employee's, OmegaStar for news it sends itself, else "A former
+/// colleague". Pure.
+fn sender(employees: &[Employee], from: &str) -> String {
+    match employees.iter().find(|e| e.id == from) {
+        Some(e) => e.name.clone(),
+        None if from == FROM_OMEGASTAR => "OmegaStar".into(),
+        None => "A former colleague".into(),
+    }
+}
+
 pub(super) fn colleague_name(db: &Store, id: &str) -> Result<String> {
     Ok(db.employee(id)?.map(|e| e.name).unwrap_or_else(|| "A former colleague".into()))
 }
@@ -566,7 +579,7 @@ pub(super) fn catch_up(db: &Store, employees: &[Employee], run: &Run, o: &mut cl
     if !catches_up(&run.kind) {
         return Ok(());
     }
-    let name = |id: &str| employees.iter().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_else(|| "A former colleague".into());
+    let name = |id: &str| sender(employees, id);
     db.tx(|| {
         for mut n in db.unread_news(&run.employee_id)? {
             match &n.task {

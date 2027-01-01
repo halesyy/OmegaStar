@@ -626,6 +626,7 @@ mod tests {
             condition: None,
             set_by_manager: false,
             unattended: false,
+            work: None,
             condition_log: None,
             next_fire: None,
         }

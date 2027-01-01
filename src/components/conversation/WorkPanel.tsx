@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
 import type { ChatWork, EmployeeView, Run, RunState } from "../../api/types";
 import { answerCard } from "../../lib/cardAnswers";
-import { firstName, threadTitle, whenInline } from "../../lib/format";
+import { firstName, listNames, plural, threadTitle, whenInline } from "../../lib/format";
 import { useOrg, useQuery } from "../../lib/hooks";
 import { openChat, openRun } from "../../lib/router";
 import { isLive, isOpen, rowThreads, startedByYou, threadFocus } from "../../lib/threads";
@@ -47,8 +47,15 @@ export function WorkPanel({ rootId, runs, work, name, onClose }: {
   const close = async (id: string, title: string, state: "done" | "dropped") => {
     try {
       await call("set_work_state", { id, state });
-      toast(`${state === "done" ? "Done" : "Dropped"}: ${title}`, "ok", { label: "Undo", run: () => void call("set_work_state", { id, state: "open" }).catch(failed) });
+      toast(`${state === "done" ? "Done" : "Stopped"}: ${title}`, "ok", { label: "Undo", run: () => void call("set_work_state", { id, state: "open" }).catch(failed) });
     } catch (err) { failed(err); }
+  };
+  /** What Stop does to a piece, as `work_lines::stop_piece` does it: the routines it turns off and the checks it drops. */
+  const stops = (p: ChatWork["pieces"][number]) => {
+    const on = p.routines.filter((r) => r.enabled).map((r) => `“${r.label}”`);
+    const due = checks.filter((c) => c.work === p.id).length;
+    const also = [on.length ? `turns off ${on.length === 1 ? "its routine" : "its routines"} ${listNames(on)}` : "", due ? `drops ${plural(due, "check")} still to come` : ""].filter(Boolean);
+    return `Closes it and tells ${who(p.owner)} to do no more on it${also.length ? `. It also ${also.join(" and ")}` : ""}.`;
   };
   const handed = (list: ChatWork["handoffs"]) => <ul className="work-rows">{list.map((h) => (
     <li key={h.runId}><button type="button" className="work-row" onClick={() => openRun(h.runId)}>
@@ -62,11 +69,14 @@ export function WorkPanel({ rootId, runs, work, name, onClose }: {
     </div>
     {pieces.map((p) => <section key={p.id} className="work-piece" aria-label={p.title}>
       <h3>{p.title}</h3>
-      <p className="work-note">{p.state === "done" ? "Done" : p.state === "dropped" ? "Dropped" : p.parkedUntil ? `Parked until ${whenInline(p.parkedUntil)}` : "Open"} · {who(p.owner)} owns it</p>
+      <p className="work-note">{p.state === "done" ? "Done" : p.state === "dropped" ? "Stopped" : p.parkedUntil ? `Parked until ${whenInline(p.parkedUntil)}` : "Open"} · {who(p.owner)} owns it</p>
       {p.result ? <Markdown text={p.result} /> : null}
+      {p.routines.length ? <ul className="work-rows">{p.routines.map((r) => <li key={r.id} className="work-row">
+        <span className="work-row-t">{r.label}<small>Routine · {r.enabled ? r.when : "Off"}</small></span>
+      </li>)}</ul> : null}
       {p.state === "open" ? <div className="work-acts">
-        <button type="button" className="btn btn-sm" onClick={() => void close(p.id, p.title, "done")}><Icon name="check" size={13} /> Mark done</button>
-        <button type="button" className="btn btn-sm btn-ghost" title="Nothing more is done on it" onClick={() => void close(p.id, p.title, "dropped")}>Drop</button>
+        <button type="button" className="btn btn-sm" title="Closes it as done. What is set to run in it keeps running." onClick={() => void close(p.id, p.title, "done")}><Icon name="check" size={13} /> Mark done</button>
+        <button type="button" className="btn btn-sm btn-ghost" title={stops(p)} onClick={() => void close(p.id, p.title, "dropped")}>Stop</button>
       </div> : null}
     </section>)}
     {asking.length > 0 && <section><h3>Waiting on you elsewhere</h3>

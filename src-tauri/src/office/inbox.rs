@@ -527,7 +527,7 @@ impl Office {
             return Ok(vec![self.ask_about_card(run_id, index, text)?]);
         }
         let at = now();
-        let (card, ceo, targets, page_before, stale, told, topic, settle, carries_on) = {
+        let (card, ceo, targets, page_before, stale, told, topic, settle, carries_on, stops) = {
             let _files = if matches!(reply, CardReply::Choice { .. }) { self.hold_rewrite(run_id, index)? } else { vec![] };
             let db = self.db();
             let mut run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
@@ -566,7 +566,11 @@ impl Office {
                 targets.extend(db.open_topic_runs(topic)?.into_iter().filter(|r| r.id != run_id));
             }
             let decided = work_lines::decided(&card, &reply);
-            let told = told.or_else(|| decided.as_ref().map(|d| d.told(&ceo)));
+            let told = match told {
+                Some(t) => Some(t),
+                None => decided.as_ref().map(|d| d.told(&db, &ceo)).transpose()?,
+            };
+            let stops = decided.as_ref().is_some_and(|d| d.stops());
             let quiet = work_lines::needs_no_run(&card, &reply);
             let given = Given { reply: &reply, ceo: &ceo, at, told: told.as_deref(), topic: topic.clone(), quiet };
             let carries_on = decided.as_ref().and_then(|d| d.carries_on()).map(String::from);
@@ -574,9 +578,10 @@ impl Office {
                 let said = answer_cards(&db, &mut targets, Some(index), &card, &given)?;
                 Ok((said, decided.map(|d| d.carry_out(&db, &ceo, at)).transpose()?.flatten()))
             })?;
-            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before, stale, told, topic, settle, carries_on)
+            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before, stale, told, topic, settle, carries_on, stops)
         };
-        if matches!(card.proposal, Some(Proposal::Profile(_) | Proposal::Responsibility { .. })) && matches!(reply, CardReply::Choice { .. }) {
+        // Stopping a piece of work turns its routines off.
+        if stops || matches!(card.proposal, Some(Proposal::Profile(_) | Proposal::Responsibility { .. })) && matches!(reply, CardReply::Choice { .. }) {
             self.sink().org_changed();
         }
         let mut replies = self.send_card_answers(&targets);
@@ -1092,7 +1097,9 @@ pub(super) fn take_held(run: &mut Run, ceo: &str) -> Option<String> {
 
 /// What your answer on `card` says to the run that raised it: a chore's Done as it is, anything else under the
 /// question it answers. Your own words are quoted, and since they close the card even when they decide nothing ("I'll
-/// look later"), the employee hears that it has left your Inbox, or after a question, that the thread waits there.
+/// look later"), the employee hears that it has left your Inbox, or after a question, that the thread waits there. A
+/// card OmegaStar put in the chat about the employee's work is said to be OmegaStar's question (`cards::OFFICE_ASKED`),
+/// never theirs.
 fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
     let typed = answer.how == AnswerHow::Typed;
     let note = if asks_back(answer) { TYPED_ASKS } else { TYPED_CLOSES };
@@ -1102,6 +1109,7 @@ fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
     }
     match card.ask {
         CardAsk::Chore { .. } if !typed => said,
+        _ if work_lines::asks_about(card).is_some() => format!("{}{ceo} on a card in this chat: \"{}\"\n{said}", cards::OFFICE_ASKED, claude::clip(&card.message, 300)),
         _ => format!("{YOUR_CARD}{}\"\n{said}", claude::clip(&card.message, 300)),
     }
 }

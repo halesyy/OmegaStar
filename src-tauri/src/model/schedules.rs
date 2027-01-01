@@ -74,6 +74,10 @@ pub struct Schedule {
     /// Never in a draft, like `review`, so a save keeps it as it was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub office: bool,
+    /// The piece of work it keeps going (`Work::id`): its runs join it, and while it is on the piece is not standing still.
+    /// Set by the `schedule` tool from the run that set it, never in a draft, so a save keeps it as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
     /// Computed on read, never stored.
     #[serde(default)]
     pub next_fire: Option<Ts>,
@@ -152,6 +156,7 @@ impl Schedule {
             condition: None,
             set_by_manager: false,
             unattended: false,
+            work: None,
             condition_log: None,
             next_fire: None,
         }

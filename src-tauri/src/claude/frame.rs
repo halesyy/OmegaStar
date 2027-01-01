@@ -257,19 +257,19 @@ what you did. If nothing changed, say so in one line."
         RunKind::Reply { label, task: false, card, .. } => format!(
             "{ceo} replied in the thread on your report '{label}'; their message is below. {} {}{}",
             remembered(s, false),
-            talk(s, "thread", *card),
+            talk(s, "thread", card_from(run, *card)),
             waiting_plan(s)
         ),
         RunKind::Reply { label, task: true, card, .. } => format!(
             "{ceo} replied in your conversation '{label}'; their message is below. {} {}{}",
             remembered(s, true),
-            talk(s, "conversation", *card),
+            talk(s, "conversation", card_from(run, *card)),
             waiting_plan(s)
         ),
         RunKind::Task { label, .. } => format!(
             "{ceo} started a conversation with you, '{label}'; their message is below. It runs at the same time as your \
 other work, so do only this: anything else you are doing carries on elsewhere. {}",
-            talk(s, "conversation", false)
+            talk(s, "conversation", Answering::Message)
         ),
         RunKind::HireDecided { .. } => {
             format!("{ceo} decided on a hire you proposed; the decision is below. Act on it now, then finish with a short report. {autonomous}")
@@ -464,9 +464,29 @@ fn remembered(s: &Snapshot, task: bool) -> &'static str {
 
 const CHAT_ANSWER: &str = "Lead with the answer. Give enough detail to understand the reasoning, risks and next step. Include evidence and requested material in full when useful.";
 
+/// What a turn of a conversation with the CEO answers.
+#[derive(Clone, Copy, PartialEq)]
+enum Answering {
+    /// A message they wrote.
+    Message,
+    /// Their tap on a card the employee raised.
+    OwnCard,
+    /// Their tap on a card OmegaStar put in the conversation about the employee's work (`cards::office_asked`).
+    OfficeCard,
+}
+
+/// What `run`, a reply whose kind says whether it came from a card (`card`), answers.
+fn card_from(run: &Run, card: bool) -> Answering {
+    match card {
+        false => Answering::Message,
+        true if crate::cards::office_asked(&run.prompt) => Answering::OfficeCard,
+        true => Answering::OwnCard,
+    }
+}
+
 /// How to answer in a conversation with the CEO: a thread on a report, or a conversation they started
-/// (`place` names which). `card`: the message is their tap on a card the run raised.
-fn talk(s: &Snapshot, place: &str, card: bool) -> String {
+/// (`place` names which), and what the message answers (`card`).
+fn talk(s: &Snapshot, place: &str, card: Answering) -> String {
     let ceo = &s.company.ceo_name;
     let mut t = format!(
         "Answer directly, as you would face to face: do what they ask or answer what they ask, and say plainly what you could not \
@@ -476,8 +496,10 @@ procedure, refine the existing skill or create and link one with `edit_skill`. A
 Do the work now: only what must wait for time to pass is a `check_later` with a date. When recurring work needs a timer, \
 check `schedules`, set up or adjust the routine and verify its next run. A reusable skill alone needs no schedule."
     );
-    if card {
-        t += &format!(" This is {ceo}'s answer to your card. Carry on only within the scope they explicitly approved. Respect a refusal or deferral. When a material action completes, report the verified outcome once in Updates (`notify` with news).");
+    match card {
+        Answering::Message => {}
+        Answering::OwnCard => t += &format!(" This is {ceo}'s answer to your card. Carry on only within the scope they explicitly approved. Respect a refusal or deferral. When a material action completes, report the verified outcome once in Updates (`notify` with news)."),
+        Answering::OfficeCard => t += &format!(" OmegaStar, not you, asked {ceo} on a card what to do with your work here, and this is their answer. Do what it says and no more. When a material action completes, report the verified outcome once in Updates (`notify` with news)."),
     }
     t
 }
@@ -891,11 +913,15 @@ mod tests {
         assert!(!check.contains("Scheduled routine"), "{check}");
         let task = frame(&s, &run(RunKind::Task { label: "Draft it".into(), from: None, context: String::new() }));
         let reply = frame(&s, &run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: false, card: true }));
-        for text in [&task, &reply, &talk(&s, "conversation", false)] {
+        for text in [&task, &reply, &talk(&s, "conversation", Answering::Message)] {
             assert!(text.contains("refine the existing skill") && text.contains("A correction improves the principle or step it is about"), "{text}");
             assert!(text.contains("check `schedules`") && text.contains("A reusable skill alone needs no schedule"), "{text}");
         }
         assert!(reply.contains("This is Pat's answer to your card. Carry on only within the scope"), "{reply}");
+        let mut asked = run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: true, card: true });
+        asked.prompt = format!("Pat started this conversation (Sweep).\n\n{}Pat on a card in this chat: \"Sweep: nothing done since 2 Mar. What next?\"\nPat says to pick it up now.", crate::cards::OFFICE_ASKED);
+        let asked = frame(&s, &asked);
+        assert!(asked.contains("OmegaStar, not you, asked Pat on a card what to do with your work here") && !asked.contains("your card"), "{asked}");
     }
 
     #[test]

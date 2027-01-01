@@ -34,6 +34,19 @@ pub(super) fn named_work(db: &Store, me: &str, id: &str) -> Result<Option<String
     }
 }
 
+/// What the answer of a tool that put something in piece of work `id` says of it, after `what` ("Its runs join", "It
+/// belongs to"), so a wrong piece shows straight away. None for no piece.
+pub(super) fn belongs_to(db: &Store, id: Option<&str>, what: &str) -> Result<Option<String>> {
+    let Some(w) = id.map(|id| db.work(id)).transpose()?.flatten() else { return Ok(None) };
+    Ok(Some(format!("{what} the piece of work \"{}\" (work id `{}`). If it is for something else, pass work with that piece's id.", w.title, w.id)))
+}
+
+/// What `belongs_to` says of a routine: its runs join the piece, and while it is on, the piece is not standing still.
+pub(super) const ROUTINE_BELONGS: &str = "While it is on, nobody is asked whether its piece of work has stopped moving, and its runs join";
+
+/// What `belongs_to` says of a check or a wait.
+pub(super) const CHECK_BELONGS: &str = "It belongs to";
+
 /// Puts run `run_id` and the first run of its thread in piece of work `work_id`, so what comes from either joins it.
 /// A run already in a piece of work, open or closed, stays in it, so a closed piece keeps every run it had.
 pub(super) fn attach(db: &Store, run_id: &str, work_id: &str) -> Result<()> {
@@ -67,6 +80,7 @@ pub(super) fn views(db: &Store, employees: &[Employee], me: &str, reader: &str, 
     let ids: Vec<String> = works.iter().map(|w| w.id.clone()).collect();
     let runs: Vec<Run> = db.runs_in_work(&ids)?.into_iter().filter(|r| r.id != reader).collect();
     let checks = db.open_checks_in_work(&ids)?;
+    let routines = db.routines_in_work(&ids)?;
     let waiters = db.waiters(&ids)?;
     let name = |id: &str| employees.iter().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_else(|| "A former colleague".into());
     Ok(works
@@ -97,7 +111,8 @@ pub(super) fn views(db: &Store, employees: &[Employee], me: &str, reader: &str, 
                 checks.iter().filter(|c| c.work.as_deref() == Some(work.id.as_str())).map(|c| (name(&c.employee_id), c.clone())).collect();
             let touched = last_moved(&work, mine.iter().copied(), checks.iter().map(|(_, c)| c));
             let waiters = waiters.iter().filter(|w| w.work_id == work.id).map(|w| (name(&w.employee_id), w.clone())).collect();
-            WorkView { owner: name(&work.owner), mine: work.owner == me, steps, checks, cards, reports, waiters, touched, work }
+            let routines = routines.iter().filter(|r| r.work.as_deref() == Some(work.id.as_str())).cloned().collect();
+            WorkView { owner: name(&work.owner), mine: work.owner == me, steps, checks, routines, cards, reports, waiters, touched, work }
         })
         .collect())
 }

@@ -380,7 +380,8 @@ export type Check = {
 /** What a chat is about: the pieces of work it is in (open first), what was handed on for them, what is still to come,
  *  the runs elsewhere whose cards about them wait on you, and your other chats about them. */
 export type ChatWork = {
-  pieces: { id: string; title: string; owner: string; state: WorkState; result: string | null; closedAt: string | null; parkedUntil: string | null }[];
+  /** `routines`: those that keep the piece going, on or off, each with when it runs in words. */
+  pieces: { id: string; title: string; owner: string; state: WorkState; result: string | null; closedAt: string | null; parkedUntil: string | null; routines: { id: string; label: string; when: string; enabled: boolean }[] }[];
   handoffs: { runId: string; employeeId: string; what: string; state: RunState; createdAt: string }[];
   checks: Check[];
   asking: Run[];
