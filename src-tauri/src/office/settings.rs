@@ -528,24 +528,26 @@ impl Office {
         }
     }
 
-    /// Makes the proxy use the accounts it benches although they have room, and ends the holds those blocks caused. A
-    /// block that is back with the same end since the last check is the provider's own word, so it stays.
+    /// Makes the proxy use the accounts it benches although they have room, and ends their harness's hold. A block that
+    /// comes back with the same end is the provider's own word, so it stays.
     async fn clear_stale_blocks(&self, p: &ProxySettings, stale: Vec<proxy::StaleBlock>) {
-        let before = lock(&self.0.cleared_blocks).clone();
-        let (mut kept, mut claude, mut codex) = (vec![], false, false);
+        let mut cleared = lock(&self.0.cleared_blocks).clone();
+        cleared.retain(|b| b.until > now());
+        let (mut claude, mut codex) = (false, false);
         for block in stale {
-            if !before.iter().any(|b| b.same_as(&block)) {
-                let whose = if block.codex { "Codex" } else { "Claude" };
-                if let Err(e) = proxy::clear_block(p, &block).await {
-                    log!("could not clear the CLI proxy's old block on a {whose} account: {}", e.message);
-                    continue;
-                }
-                log!("cleared the CLI proxy's old block on a {whose} account: a usage check showed room");
-                if block.codex { codex = true } else { claude = true }
+            if cleared.iter().any(|b| b.same_as(&block)) {
+                continue;
             }
-            kept.push(block);
+            let whose = if block.codex { "Codex" } else { "Claude" };
+            if let Err(e) = proxy::clear_block(p, &block).await {
+                log!("could not clear the CLI proxy's old block on a {whose} account: {}", e.message);
+                continue;
+            }
+            log!("cleared the CLI proxy's old block on a {whose} account: a usage check showed room");
+            if block.codex { codex = true } else { claude = true }
+            cleared.push(block);
         }
-        *lock(&self.0.cleared_blocks) = kept;
+        *lock(&self.0.cleared_blocks) = cleared;
         let ended_codex = codex && self.end_codex_hold(|_| true);
         let ended_claude = claude && self.end_claude_hold(|_| true);
         if ended_codex || ended_claude {
@@ -1179,6 +1181,8 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
             office.refresh_usage().await;
             assert!(!blocks.lock().unwrap().is_empty(), "the provider turned the account away again, whatever its reading says");
             assert!(office.codex_held(now()), "so the office backs off");
+            blocks.lock().unwrap().clear();
+            office.refresh_usage().await;
         }
         blocks.lock().unwrap().insert("c", proxy::block("credential_quota", 5 * 24 * 60));
         office.refresh_usage().await;

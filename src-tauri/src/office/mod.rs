@@ -250,7 +250,7 @@ struct Inner {
     /// Codex's own hold, apart from Claude's in `usage`: a Codex limit never holds Claude employees, nor a Claude
     /// limit Codex employees.
     codex_hold: Mutex<CodexHold>,
-    /// The CLI proxy's out-of-date blocks the last usage check cleared or left alone (`clear_stale_blocks`).
+    /// The CLI proxy's out-of-date blocks that usage checks cleared, each until its end (`clear_stale_blocks`).
     cleared_blocks: Mutex<Vec<crate::proxy::StaleBlock>>,
     /// The office's disk was too full to start runs when last checked.
     disk_full: AtomicBool,

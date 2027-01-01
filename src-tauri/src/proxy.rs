@@ -74,8 +74,8 @@ pub struct Readings {
 #[derive(Debug, Clone)]
 pub struct StaleBlock {
     pub codex: bool,
+    pub until: Ts,
     auth_index: Value,
-    until: Ts,
 }
 
 impl StaleBlock {
