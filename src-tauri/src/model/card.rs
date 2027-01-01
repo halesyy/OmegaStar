@@ -128,6 +128,11 @@ impl Card {
         self.answer.is_none() && self.ask != CardAsk::News
     }
 
+    /// Open and not paused while you discuss it, so it needs your answer before its chat can be settled.
+    pub fn asks_now(&self) -> bool {
+        self.is_open() && !self.discussing
+    }
+
     /// A revision must identify its changes before it can supersede a paused decision.
     pub fn explains_revision(&self) -> bool {
         self.brief.iter().any(|row| row.label.eq_ignore_ascii_case("What changed"))
@@ -366,6 +371,8 @@ pub enum AnswerHow {
     Replaced,
     /// The employee closed it: it was settled without you.
     Withdrawn,
+    /// You settled the chat while it was paused for discussion: neither a yes nor a no, so what you agreed there stands.
+    Settled,
 }
 
 /// Your answer to a card, from the Inbox.

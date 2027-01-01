@@ -123,7 +123,7 @@ pub fn keeps_question(r: &Run) -> bool {
 pub fn leaves_question(r: &Run) -> bool {
     let pinned = r.chat_plan.as_ref().is_some_and(|plan| plan.question.is_some());
     let last = r.summary.as_deref().and_then(|s| s.trim().lines().last()).unwrap_or_default();
-    let ends_on_one = || !keeps_question(r) && !r.cards.iter().any(|c| c.is_open() && !c.discussing) && last.trim().ends_with('?');
+    let ends_on_one = || !keeps_question(r) && !r.cards.iter().any(Card::asks_now) && last.trim().ends_with('?');
     r.ended_at.is_some() && (pinned || ends_on_one())
 }
 
@@ -309,9 +309,10 @@ pub fn open_card(t: &Thread) -> Option<&Run> {
     t.turns().rev().find(|r| r.has_open_card())
 }
 
-/// Any of these threads has a card waiting on your answer.
-pub fn card_open(threads: &[Thread]) -> bool {
-    threads.iter().any(|t| open_card(t).is_some())
+/// Some turn of the thread has a card to answer before you can settle it. One paused while you discuss it is not:
+/// settling closes that with the chat.
+pub fn asks_now(t: &Thread) -> bool {
+    t.turns().any(|r| r.cards.iter().any(Card::asks_now))
 }
 
 /// `chore:<subject>` for a row with a chore waiting on you, so everyone waiting on the same chore shares a row.
@@ -690,8 +691,10 @@ mod tests {
         let plain = Thread::new(Run::new("e1", RunKind::Manual, "go".into(), chrono::Utc::now()), vec![]);
         let waiting = Thread::new(chore("e1", "chrome", false), vec![]);
         let answered = Thread::new(chore("e1", "chrome", true), vec![]);
-        assert!(!card_open(&[plain.clone(), answered.clone()]));
-        assert!(card_open(&[plain.clone(), waiting.clone()]));
+        assert!(!asks_now(&plain) && !asks_now(&answered) && asks_now(&waiting));
+        let mut paused = waiting.clone();
+        paused.root.cards[0].discussing = true;
+        assert!(!asks_now(&paused) && open_card(&paused).is_some(), "you can settle it, but it is not answered");
         assert_eq!(open_card(&waiting).map(|r| &r.id), Some(&waiting.root.id));
         let mut reply = chore("e1", "chrome", false);
         reply.kind = RunKind::Reply { to_run_id: plain.root.id.clone(), label: "Manual run".into(), task: false, card: false };

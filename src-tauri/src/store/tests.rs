@@ -460,6 +460,7 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
         card("Print menus?", choices(), AnswerHow::Dismissed, 5, false),
         card("Move chairs?", choices(), AnswerHow::Replaced, 5, false),
         card("Hang the sign?", choices(), AnswerHow::Withdrawn, 5, false),
+        card("Hire a band?", choices(), AnswerHow::Settled, 4, false),
         card("Count the till?", choices(), AnswerHow::Tapped, 2, true),
         card("Sign in?", CardAsk::Chore { subject: "sign-in:example.com".into(), url: None }, AnswerHow::Tapped, 2, false),
         card("Sign in to the bank?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Dismissed, 3, false),
@@ -475,23 +476,32 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
     assert_eq!(
         found,
-        ["Sign in to the bank?", "Order lunch?", "Which caterer?", "Book the room?"],
-        "your taps, words and noes this week, newest first, and each chore you said Not now to, once"
+        ["Sign in to the bank?", "Hire a band?", "Order lunch?", "Which caterer?", "Book the room?"],
+        "your taps, words and noes this week and what settling a chat closed, newest first, and each chore you said Not now to, once"
     );
     assert!(!found.contains(&"Which florist?".to_string()), "words typed before this build may be an older build's reply put on every card");
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s1").unwrap().into_iter().map(|c| c.message).collect();
-    assert_eq!(found, ["Sign in to the bank?"], "the session they came back to heard the rest, but a Not now on a chore sends it nothing");
+    assert_eq!(found, ["Sign in to the bank?", "Hire a band?"], "the session they came back to heard the rest, but a Not now on a chore and settling a chat send it nothing");
     // Raising the same chore again settles the old Not now, however the new one went, even in a run made before it.
     let mut again = card("Sign in to the bank, please?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Tapped, 1, false);
     other.cards.push(again.clone());
     db.save_run(&other).unwrap();
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
-    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "done since: {found:?}");
+    assert_eq!(found, ["Hire a band?", "Order lunch?", "Which caterer?", "Book the room?"], "done since: {found:?}");
     again.answer = None;
     other.cards[1] = again;
     db.save_run(&other).unwrap();
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
-    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "still waiting: {found:?}");
+    assert_eq!(found, ["Hire a band?", "Order lunch?", "Which caterer?", "Book the room?"], "still waiting: {found:?}");
+    // Answering the same question later is the answer: what settling said of it no longer holds, even for a session that
+    // heard the new one.
+    let mut band = card("Hire the band?", choices(), AnswerHow::Tapped, 0, false);
+    band.key = Some("ask:Hire a band?".into());
+    other.cards.push(band);
+    db.save_run(&other).unwrap();
+    for session in ["s1", "s2"] {
+        assert!(!db.answered_cards(&ada.id, week, session).unwrap().iter().any(|c| c.message == "Hire a band?"), "{session}");
+    }
     assert!(db.answered_cards(&employee("Bo", None).id, week, "s2").unwrap().is_empty());
 }
 

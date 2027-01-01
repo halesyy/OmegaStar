@@ -236,7 +236,7 @@ export type CardAsk =
   | { type: "task"; steps: string; url: string | null; after: string | null }
   | { type: "question" }                                          // a fact only you know, answered in your own words
   | { type: "news" };                                             // something you should know that needs no decision
-export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replaced" | "withdrawn";   // dismissed: Not now; rejected: No
+export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replaced" | "withdrawn" | "settled";   // dismissed: Not now; rejected: No; settled: its chat was settled while it was paused
 // held: not sent yet, since its run still asks something else; it goes with the rest once nothing is left open
 export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boolean };   // text: the fixed answer sent, empty when nothing was
 /** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
@@ -626,8 +626,9 @@ export type Commands = {
   /** The thread any of its runs belongs to. */
   thread: { args: { runId: string }; ret: Thread };
   /** Archives a thread (any run in it) with the rest of its row, leaving what still needs you, or moves it back.
-   *  Returns the ids of the runs it moved. */
-  set_archived: { args: { runId: string; archived: boolean }; ret: string[] };
+   *  `settle` also closes the cards you paused in it, which hold up archiving otherwise. Returns the ids of the runs it
+   *  moved. */
+  set_archived: { args: { runId: string; archived: boolean; settle?: boolean }; ret: string[] };
   /** Moves exactly these runs back out of the Archive: Done's Undo. */
   unarchive_runs: { args: { runIds: string[] }; ret: null };
   /** Tries a run that failed, was lost or was stopped again: a hand-off runs again for whoever handed it over, anything

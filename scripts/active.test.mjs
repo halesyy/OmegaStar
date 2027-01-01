@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { activeRows, chatOf, goingOn, withFinished } from "../src/lib/active.ts";
 import { keptMarks } from "../src/lib/marks.ts";
 import { threadStatus } from "../src/lib/status.ts";
-import { threadFocus } from "../src/lib/threads.ts";
+import { archivable, settleHeld, threadFocus } from "../src/lib/threads.ts";
 
 const employees = [{ id: "ana", name: "Ana", live: [] }, { id: "ben", name: "Ben", live: [] }];
 const at = (minute) => `2026-03-02T10:${String(minute).padStart(2, "0")}:00Z`;
@@ -41,12 +41,18 @@ test("what waits on you comes first, then work in the order it started, and fini
   assert.equal(list[4].title, "Morning check");
 });
 
-test("only a chat that asks nothing can be settled", () => {
+test("only a chat that asks nothing can be settled, and one whose card you paused asks nothing", () => {
   const settles = Object.fromEntries(rows([
     unread(run("done", 1)), chat(live("busy", 2)), chat(run("asks", 3, { summary: "Which one?" })), chat(run("card", 4, { cards: [card()] })),
     chat(run("talk", 5, { cards: [card({ discussing: true })] })), chat(run("broke", 6, { state: "failed" })), unread(run("told", 7, { cards: [card({ ask: { type: "news" } })] })),
   ]).map((r) => [r.id, r.settles]));
-  assert.deepEqual(settles, { talk: false, card: false, asks: false, broke: false, busy: false, told: true, done: true });
+  assert.deepEqual(settles, { talk: true, card: false, asks: false, broke: false, busy: false, told: true, done: true });
+});
+
+test("a paused card holds up Archive in the Inbox, which does not show it, but not Settle in its chat", () => {
+  const holds = (...cards) => { const t = { root: run("root", 1, { cards }), replies: [], related: [] }; return [settleHeld(t, t), !archivable(t, t)]; };
+  const answered = card({ discussing: true, answer: { at: at(2), how: "settled", text: "", held: false } });
+  assert.deepEqual([holds(card({ discussing: true })), holds(card({ discussing: true }), card()), holds(answered)], [[false, true], [true, true], [false, false]]);
 });
 
 test("a chat put away until later leaves the list, but work going on in it stays", () => {

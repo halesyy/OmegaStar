@@ -10,7 +10,7 @@ import { chatOnScreen, openChat, openMember } from "../../lib/router";
 import { openArchiveOf } from "../../lib/archiveWho";
 import { snoozePresets, threadStatus, type Status } from "../../lib/status";
 import { toast } from "../../lib/toasts";
-import { chatQuestion, doneHeld, isLive, rowThreads, threadFocus } from "../../lib/threads";
+import { chatQuestion, isLive, rowThreads, settleHeld, threadFocus } from "../../lib/threads";
 import { kindNames } from "../../lib/workTitle";
 import { kindIcon } from "../RunRow";
 import { Icon, type IconName } from "../Icon";
@@ -43,7 +43,7 @@ export function useThreadState(rootId: string | null): ThreadState {
   const row = inRow?.thread.root.id === rootId ? inRow : null;
   const own = root ? { root, replies: runs.slice(1), related: [] } : null;
   const status = own ? threadStatus(own, !!(rootId && filed?.has(rootId)), ctx) : row?.status ?? null;
-  const canSettle = !!own?.root.endedAt && !own.root.archivedAt && !runs.some(isLive) && !doneHeld(own, inRow?.thread ?? own);
+  const canSettle = !!own?.root.endedAt && !own.root.archivedAt && !runs.some(isLive) && !settleHeld(own, inRow?.thread ?? own);
   return {
     root, runs, status, row,
     title: root ? threadTitle(root, kindNames(root, snap?.employees ?? [], snap?.people ?? [])) : row?.title ?? "",

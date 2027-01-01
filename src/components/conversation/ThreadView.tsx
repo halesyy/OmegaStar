@@ -272,14 +272,14 @@ export function ThreadSkeleton() {
 
 /** Files the threads with `rootIds` in the Archive, each with the rest of its row, except what still needs you. They
  *  leave at once, with nothing to confirm. `filed` is every run that went; `ok` is false, having said why and put back
- *  what it could not file, when any failed. */
-async function fileAway(rootIds: string[]): Promise<{ filed: string[]; ok: boolean }> {
+ *  what it could not file, when any failed. `settle` closes the cards you paused in them too. */
+async function fileAway(rootIds: string[], settle = false): Promise<{ filed: string[]; ok: boolean }> {
   const filed: string[] = [];
   let ok = true;
   await fileConversations(rootIds, async () => {
     for (const runId of rootIds) {
       try {
-        filed.push(...(await call("set_archived", { runId, archived: true })));
+        filed.push(...(await call("set_archived", { runId, archived: true, settle })));
       } catch (err) {
         ok = false;
         toast(errorMessage(err), "err");
@@ -308,7 +308,7 @@ export async function markDone(...rootIds: string[]): Promise<boolean> {
 /** Settles a chat: you are finished with it, so it leaves Active for the Archive. It always offers Undo, since it is one
  *  click. Resolves false when it could not go (see `fileAway`). */
 export async function settleChat(rootId: string, title: string): Promise<boolean> {
-  const { filed, ok } = await fileAway([rootId]);
+  const { filed, ok } = await fileAway([rootId], true);
   if (filed.length) toastFiled(`Settled “${shortTask(title)}”`, filed, filed.filter((id) => id !== rootId).length);
   return ok;
 }
@@ -348,7 +348,7 @@ export async function reopen(rootId: string) {
     toast(errorMessage(err), "err");
     return;
   }
-  const undo = () => void call("set_archived", { runId: rootId, archived: true }).catch((err) => toast(errorMessage(err), "err"));
+  const undo = () => void call("set_archived", { runId: rootId, archived: true, settle: true }).catch((err) => toast(errorMessage(err), "err"));
   toast("Reopened", "ok", { label: "Undo", run: undo });
 }
 

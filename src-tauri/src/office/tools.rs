@@ -2,7 +2,7 @@
 
 use super::*;
 use super::handoffs::{day_start, TASKS_PER_DAY};
-use super::inbox::asks_back;
+use super::inbox::{asks_back, Filing};
 use crate::cards;
 use crate::own_page;
 
@@ -1063,7 +1063,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             self.sink().run_updated(r);
             if r.state.is_finished() {
                 // As a tap files it, so news nobody has seen keeps its row.
-                match self.archive_row(&r.id, true, true) {
+                match self.archive_row(&r.id, Filing::Tap) {
                     Err(e) if e.code != crate::error::ErrorCode::Conflict => log!("archiving run {} after closing its card failed: {e}", r.id),
                     _ => {}
                 }

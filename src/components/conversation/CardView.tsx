@@ -41,6 +41,7 @@ function answered(c: Card, a: CardAnswer): string {
     case "replaced": return "A newer card replaced this one";
     case "typed": return a.held ? `"${a.text}" Sends when the rest are answered.` : `Sent: "${a.text}"`;
     case "withdrawn": return a.text ? `Withdrawn: ${a.text}` : "They withdrew it";
+    case "settled": return "Settled without an answer";
   }
 }
 
