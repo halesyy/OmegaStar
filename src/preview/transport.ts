@@ -759,6 +759,8 @@ export function previewTransport(): Transport {
       const latest = replies[replies.length - 1] ?? root;
       if (latest.state === "running" && !attachments.length) {
         steer(latest, text);
+        latest.steered = true;
+        emitRun(latest);
         return latest;
       }
       root.repliedAt = iso(Date.now());

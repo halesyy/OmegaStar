@@ -92,10 +92,24 @@ export type OpenCard = { run: Run; index: number; card: Card };
  *  `Card::is_open`. */
 export const isOpen = (c: Card): boolean => !c.answer && c.ask.type !== "news";
 
-/** An open card that waits on its employee for now: you asked about it, or are talking it over, and they are on it. It
- *  waits on you again once they have replied. It can be answered all along. */
-export const withThem = (t: Thread, c: Card): boolean =>
-  isOpen(c) && threadBusy(t) && (!!c.discussing || t.replies.some((r) => !!r.aboutCard && isLive(r)));
+/** A reply in the chat can settle it: an employee's own decision or question. A chore or a to-do is settled by doing it,
+ *  and a proposal by its button. Mirrors Rust `Card::takes_words`. */
+const takesWords = (c: Card): boolean => !c.proposal && !!c.key?.startsWith("ask:") && ["choices", "items", "question"].includes(c.ask.type);
+
+/** Something you wrote in the thread after `asked` is with this turn, queued or working. A reply that was already waiting
+ *  its turn by then answers nothing. Mirrors Rust `Run::has_your_words_since`. */
+const hasYourWords = (r: Run, asked: string | null): boolean => isLive(r) && (r.steered ||
+  (r.kind.type === "reply" && !r.omegaWrote && !r.aboutCard && !!asked && Date.parse(r.createdAt) > Date.parse(asked)));
+
+/** You wrote in the chat after `run` asked the open card, and its employee is on it: they record your answer on the card
+ *  if you gave one. `turns` are the thread's. Mirrors Rust `threads::with_them`. */
+export const repliedTo = (turns: Run[], run: Run, c: Card): boolean => isOpen(c) && takesWords(c) && turns.some((r) => r.id !== run.id && hasYourWords(r, c.askedAt ?? run.endedAt));
+
+/** An open card that waits on its employee for now: you wrote in its chat, asked about it, or are talking it over, and
+ *  they are on it. It waits on you again once they have replied. It can be answered all along. */
+export const withThem = (t: Thread, { run, card }: OpenCard): boolean =>
+  repliedTo([t.root, ...t.replies], run, card) ||
+  (isOpen(card) && threadBusy(t) && (!!card.discussing || t.replies.some((r) => !!r.aboutCard && isLive(r))));
 
 /** OmegaStar asks it, not an employee: whether to carry on with a piece of work (`work:<id>`), or to finish what a run's
  *  stopped helpers left. Nobody picked an answer. */

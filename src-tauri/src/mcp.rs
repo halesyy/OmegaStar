@@ -128,6 +128,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "notify" => office.notify_tool(&run_id, &me, args),
         "call" => office.call_tool(&run_id, &me, s("about"), s("first"), s("run")).await,
         "hang_up" => office.hang_up_tool(&run_id, s("last")).await,
+        "close_ask" if !s("words").trim().is_empty() => office.answer_ask_tool(&run_id, &me, s("key"), s("words")),
         "close_ask" => office.close_ask_tool(&me, s("key"), s("reason")),
         "propose_company_line" => office.propose_company_line_tool(&run_id, &me, args),
         "update_profile" => office.update_profile_tool(&run_id, &me, args),
@@ -332,7 +333,7 @@ pub(crate) fn tools(calls: bool) -> Value {
                     "text": { "type": "string", "maxLength": 800, "description": "Plain language, simple markdown and links." }
                 }), &["label","text"])
             },
-            "key": { "type": "string", "description": "What the card is about, e.g. 'pr:12' or 'spring-sale'. Required for all but a chore. Notify again with it to change your card; close it with close_ask once it is settled without them. Once they have answered it, a run that was already working and asks the same question again hears their answer instead, unless why starts with 'What changed: ' and says it." },
+            "key": { "type": "string", "description": "What the card is about, e.g. 'pr:12' or 'spring-sale'. Required for all but a chore. Notify again with it to change your card; close it with close_ask once it is settled without them, or once their words in the chat answer it. Once they have answered it, a run that was already working and asks the same question again hears their answer instead, unless why starts with 'What changed: ' and says it." },
             "file": { "type": "string", "description": "Optional, with any card but a chore. The file it is about, in your folder or one of your workspaces: a markdown or text file (.md or .txt, up to 200 KB), e.g. 'workspace/drafts/supplier-reply.md', which the card shows as it is when they read it, or a video (.mp4, .mov, .m4v, .webm) or recording (.mp3, .m4a, .wav, .ogg), which plays on the card. Attach the finished draft, the playable video or the form filled in as text (a form on the web goes in link), never directions for finding it or filling it in." },
             "files": {
                 "type": "array", "minItems": 2, "maxItems": 4,
@@ -407,7 +408,7 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "notify",
-            "description": "Put one card in front of the person you work for. It shows in the Inbox and, in a chat, in the chat too, and they can answer it in either at any time. For exploration, missing facts or revisions in a chat, ask in your message and pin the question with chat_plan. When ready, request a specific decision with choices (mark the recommendation) or items (independent finished approvals only), with a short why and a full brief. Attach the actual draft in file, files, or each item's file, or link the page. Use chore or task for an owner-only blocker. Reserve question for autonomous work blocked on a fact. Use news only for material autonomous outcomes requiring no action. Routine results stay in history. Reuse the same key to revise a decision, explaining what changed. A revision during discussion replaces the list and needs a What changed row. Other additions extend the list. Chat and notes never approve pending actions. Wait for explicit card answers before proceeding. Later and No are built in. Never assume permission.",
+            "description": "Put one card in front of the person you work for. It shows in the Inbox and, in a chat, in the chat too, and they can answer it in either at any time. For exploration, missing facts or revisions in a chat, ask in your message and pin the question with chat_plan. Give every decision your message asks for its own card in the same turn, never one on a card and another only in the text. When ready, request a specific decision with choices (mark the recommendation) or items (independent finished approvals only), with a short why and a full brief. Attach the actual draft in file, files, or each item's file, or link the page. Use chore or task for an owner-only blocker. Reserve question for autonomous work blocked on a fact. Use news only for material autonomous outcomes requiring no action. Routine results stay in history. Reuse the same key to revise a decision, explaining what changed. A revision during discussion replaces the list and needs a What changed row. Other additions extend the list. Wait for an answer before proceeding: on the card, or in their own words in the chat, which you record with close_ask(key, words) before acting. Notes never approve one. Later and No are built in. Never assume permission.",
             "inputSchema": notify,
         },
         {
@@ -427,7 +428,7 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "chat_plan",
-            "description": "Update the shared plan in this chat. Send the full current stages in order and how many are complete, with evidence (short facts or markdown source links). Pin the next question here and in your message when waiting on the owner. A question alone preserves the previous plan. A plan with steps left starts a tracked piece of work for this chat when it is not in one; completing the last step closes it, and if it stops moving OmegaStar asks the owner whether to carry on. This never creates an Inbox item itself.",
+            "description": "Update the shared plan in this chat. Send the full current stages in order and how many are complete, with evidence (short facts or markdown source links). Pin the next question here and in your message when waiting on the owner for a fact or a preference. A decision goes on its own card instead, so a turn that raised one cannot pin a question. A question alone preserves the previous plan, and a call with nothing clears the question. A plan with steps left starts a tracked piece of work for this chat when it is not in one; completing the last step closes it, and if it stops moving OmegaStar asks the owner whether to carry on. This never creates an Inbox item itself.",
             "inputSchema": obj(json!({
                 "steps": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 120 } },
                 "completed": { "type": "integer", "minimum": 0, "maximum": 8 },
@@ -444,11 +445,12 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "close_ask",
-            "description": "Close your open card about key: it was settled without the person you work for (merged, paid, no longer needed). It leaves their Inbox. A card they answered or ticked done is closed already. Never use it to edit a card: notify again with the same key instead.",
+            "description": "Close your open card about key, so it leaves their Inbox. Pass words when what they wrote in this chat answers it: their own words, quoted, which the card then shows as their answer. A question or an unclear reply answers nothing. Pass reason when it was settled without them (merged, paid, no longer needed). A card they answered or ticked done is closed already. Never use it to edit a card: notify again with the same key instead.",
             "inputSchema": obj(json!({
                 "key": { "type": "string", "description": "The key you gave the card, e.g. 'pr:12', or for a chore 'chore:' and its subject, e.g. 'chore:sign-in:acme'." },
-                "reason": { "type": "string", "description": "One line on how it was settled." }
-            }), &["key", "reason"]),
+                "words": { "type": "string", "description": "Only when their message in this chat answers the card: the sentence that does, whole and exactly as they wrote it. The card shows that whole sentence, conditions included." },
+                "reason": { "type": "string", "description": "Without words: one line on how it was settled." }
+            }), &["key"]),
         },
         {
             "name": "propose_company_line",

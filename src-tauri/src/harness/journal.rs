@@ -83,6 +83,32 @@ pub fn steered(transcript: &str) -> Vec<String> {
         .collect()
 }
 
+/// What you typed into the run while it worked, in order: `steered` without your answers on cards, and only from after the
+/// run's last call of `tool` whose input `asks` and that did not come back as an error.
+pub fn typed_since(transcript: &str, tool: &str, asks: impl Fn(&Value) -> bool) -> Vec<String> {
+    let mut typed = vec![];
+    // How much you had typed by the last such call, and for each by the one before it, should it come back as an error.
+    let (mut by_then, mut before) = (0, HashMap::new());
+    for v in json_lines(transcript).filter(|v| !is_nested(v)).map(audit_record) {
+        let blocks = || v["message"]["content"].as_array().into_iter().flatten();
+        if v["type"] == "assistant" {
+            for b in blocks().filter(|b| b["type"] == "tool_use" && b["name"] == tool && asks(&b["input"])) {
+                before.insert(b["id"].to_string(), by_then);
+                by_then = typed.len();
+            }
+        } else if v["type"] == "user" {
+            for b in blocks().filter(|b| b["type"] == "tool_result" && b["is_error"] == true) {
+                by_then = before.remove(&b["tool_use_id"].to_string()).unwrap_or(by_then);
+            }
+        } else if v["type"] == "omega" && v[CARD_ANSWER] != true && v["answered_card"].is_null() {
+            if let Ok(RunEvent::User { text, .. }) = serde_json::from_value(v["event"].clone()) {
+                typed.push(text);
+            }
+        }
+    }
+    typed.split_off(by_then)
+}
+
 /// Prior steering in the order the employee took it, including legacy untagged messages.
 pub fn heard(transcript: &str) -> Vec<String> {
     let mut sent = HashMap::new();

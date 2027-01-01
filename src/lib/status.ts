@@ -72,7 +72,7 @@ const questionIn = (t: Thread): string | null => (isChat(t) ? chatQuestion([t.ro
  *  approved, or its newest finished run flagged something or was blocked (with no retry on its way). Mirrors Rust
  *  `threads::asks_you`. */
 const asksYou = (t: Thread): boolean =>
-  !!questionIn(t) || openCards(t).some((c) => c.card.ask.type !== "news" && !withThem(t, c.card)) || proposalWaits(t) || flags(latestFinished(t)).length > 0 || blockedNow(t);
+  !!questionIn(t) || openCards(t).some((c) => c.card.ask.type !== "news" && !withThem(t, c)) || proposalWaits(t) || flags(latestFinished(t)).length > 0 || blockedNow(t);
 
 /** Another conversation in the row `t` leads waits on you. A schedule's failures do once `STREAK` of them are in a row, as
  *  in the Inbox (`decisions`). */
@@ -99,7 +99,7 @@ const unseen = (t: Thread, mark: Mark, since: string, now: number): boolean => m
 /** Why a thread needs you, as one line. */
 function threadReason(t: Thread, mark: Mark, now: number): string {
   const r = latestFinished(t);
-  const card = openCards(t).find((c) => c.card.ask.type !== "news" && !withThem(t, c.card));
+  const card = openCards(t).find((c) => c.card.ask.type !== "news" && !withThem(t, c));
   if (card) return card.card.message;
   if (proposalWaits(t)) return "Proposes skill changes";
   const flag = flags(r)[0];
@@ -122,7 +122,7 @@ export function threadStatus(t: Thread, filed: boolean, { marks, since, now }: S
   const inbox = !done && rowThreads(t).some((x) => {
     if (x.root.archivedAt) return false;
     const r = latestFinished(x);
-    return openCards(x).some((c) => !withThem(x, c.card) && !isLive(c.run)) || !!waitsOnReply(x) ||
+    return openCards(x).some((c) => !withThem(x, c) && !isLive(c.run)) || !!waitsOnReply(x) ||
       proposalWaits(x) || flags(r).length > 0 || blockedNow(x) || (broken(r) && (filed || x.root.kind.type !== "scheduled"));
   });
   const unread = waiting && answered && unseen(t, mark, since, now);
