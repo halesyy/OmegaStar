@@ -804,8 +804,9 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     /// within QUIET_AFTER_CLOSE of their closing one about the same thing, or a turn of a conversation you sent a message
     /// in within LIVE, where it shows anyway. Returns whether this is the first time you are asked, and whether you were
     /// notified.
-    pub(super) fn ask_card(&self, run_id: &str, who: &Employee, card: Card, edit: bool) -> Result<(bool, bool)> {
+    pub(super) fn ask_card(&self, run_id: &str, who: &Employee, mut card: Card, edit: bool) -> Result<(bool, bool)> {
         let at = now();
+        card.asked_at = Some(at);
         let topic = card.topic();
         let since = at - QUIET_AFTER_CLOSE;
         let closed = |c: &Card| c.topic() == topic && c.answer.as_ref().is_some_and(|a| a.how == AnswerHow::Withdrawn && a.at > since);
@@ -1012,15 +1013,16 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             (Self::thread_in(&db, caller_run)?, ceo_of(&db)?)
         };
         let turns: Vec<&Run> = thread.turns().collect();
-        let asks_it = |r: &&Run| {
+        let asks_it = |(i, r): (usize, &&Run)| {
             let live = lock(&self.0.active).get(&r.id).map(|a| a.cards.clone());
-            r.employee_id == caller.id && live.as_ref().unwrap_or(&r.cards).iter().any(|c| c.waiting() && c.takes_words() && c.topic().as_ref() == Some(&topic))
+            let card = live.as_ref().unwrap_or(&r.cards).iter().rfind(|c| c.waiting() && c.takes_words() && c.topic().as_ref() == Some(&topic))?;
+            (r.employee_id == caller.id).then(|| (i, r.asked_at(card)))
         };
-        let Some(asked) = turns.iter().rposition(asks_it) else {
+        let Some((asked, at)) = turns.iter().enumerate().rev().find_map(asks_it) else {
             return Err(AppError::invalid(format!("This chat has no open decision under '{key}' that words can settle. One already answered stays answered; a chore, a to-do or a proposal is settled on its card.")));
         };
         let written = |r: &&Run| -> Vec<String> {
-            let wrote = r.your_reply_to(turns[asked]) && !threads::keeps_question(r);
+            let wrote = r.your_reply_since(at) && !threads::keeps_question(r);
             let typed = harness::typed_since(&fs::read_to_string(self.transcript_path(&r.id)).unwrap_or_default(), "mcp__omega__notify", |input| {
                 input["news"] != true && input["key"].as_str().is_some_and(|k| cards::close_key(k).is_ok_and(|k| k == topic))
             });
@@ -1965,6 +1967,14 @@ mod tests {
         for (key, message) in [("films", "Move the old films to the Bin?"), ("photos", "Back up the photos first?"), ("maps", "Scan the maps?")] {
             office.notify_tool(&talk.id, &ada, &card(key, message)).unwrap();
         }
+        // The cards went up 25 minutes ago, and the turn that asked took 20 more to finish.
+        let mut asking = office.run(&talk.id).unwrap();
+        for c in &mut asking.cards {
+            assert!(c.asked_at.is_some());
+            c.asked_at = Some(now() - chrono::Duration::minutes(25));
+        }
+        asking.ended_at = Some(now() - chrono::Duration::minutes(5));
+        o.db.save_run(&asking).unwrap();
         let turn = |prompt: &str, mins: i64, state: RunState, set: fn(&mut Run)| {
             let mut r = saved_run(&o.db, &ada, RunKind::Reply { to_run_id: talk.id.clone(), label: "Tidy the archive".into(), task: true, card: false }, prompt, state, mins, None);
             set(&mut r);
@@ -1974,7 +1984,7 @@ mod tests {
         turn("About your card \"Scan the maps?\", which stays open until I answer it:\n\nIt needs a big scanner", 20, RunState::Succeeded, |r| r.about_card = true);
         turn("Bo says go ahead with the maps.", 15, RunState::Succeeded, |r| r.omega_wrote = true);
         // Sent before the cards went up, and still waiting its turn.
-        turn("Yes to whatever you find.", 31, RunState::Queued, |_| {});
+        turn("Yes to whatever you find.", 28, RunState::Queued, |_| {});
         let inbox = || threads::inbox_entry(&office.thread(&talk.id).unwrap(), false);
         assert!(inbox(), "words from before the cards do not hide them");
         let reply = turn("On point one, yes, please go ahead. Photos: is there room? Don't scan the maps if the big scanner is busy.", 10, RunState::Running, |_| {});
@@ -2005,6 +2015,9 @@ mod tests {
         // the same name in another chat still waits on Done.
         let other = saved_run(&o.db, &ada, RunKind::Manual, "Empty the shelves.", RunState::Succeeded, 25, None);
         office.notify_tool(&other.id, &ada, &json!({ "key": "films", "message": "Unplug the film drive", "task": { "steps": "Pull the plug." } })).unwrap();
+        // The turn that asked may be back in the queue, waiting out a usage limit.
+        (asking.state, asking.ended_at) = (RunState::Queued, None);
+        o.db.save_run(&asking).unwrap();
         let heard = answer(&ada, "films", "please go ahead").unwrap();
         assert!(heard["answered"] == 1 && heard["note"].as_str().unwrap().contains("\"On point one, yes, please go ahead.\""), "{heard}");
         let films = card_at(0).answer.unwrap();

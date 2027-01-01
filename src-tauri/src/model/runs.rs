@@ -504,16 +504,20 @@ impl Run {
         }
     }
 
-    /// Something you wrote in the thread after the turn `asked` ended is with this turn, queued or working. A question
-    /// asked on a card, and what OmegaStar or a colleague wrote, is not.
-    pub fn has_your_words_since(&self, asked: &Run) -> bool {
-        !self.state.is_finished() && (self.steered || (self.your_reply_to(asked) && !self.about_card))
+    /// When this run put its card `c` to you. A card with no time of its own counts from the run's end.
+    pub fn asked_at(&self, c: &Card) -> Option<Ts> {
+        c.asked_at.or(self.ended_at)
     }
 
-    /// You started this turn by replying once the turn `asked` had ended. A reply you sent while that one worked, which
-    /// waited its turn, answers nothing it asked.
-    pub fn your_reply_to(&self, asked: &Run) -> bool {
-        matches!(self.kind, RunKind::Reply { .. }) && !self.omega_wrote && asked.ended_at.is_some_and(|at| self.created_at > at)
+    /// Something you wrote in the thread after `asked` is with this turn, queued or working. A question asked on a card,
+    /// and what OmegaStar or a colleague wrote, is not.
+    pub fn has_your_words_since(&self, asked: Option<Ts>) -> bool {
+        !self.state.is_finished() && (self.steered || (self.your_reply_since(asked) && !self.about_card))
+    }
+
+    /// You started this turn by replying after `asked`. A reply that was already waiting its turn by then answers nothing.
+    pub fn your_reply_since(&self, asked: Option<Ts>) -> bool {
+        matches!(self.kind, RunKind::Reply { .. }) && !self.omega_wrote && asked.is_some_and(|at| self.created_at > at)
     }
 
     /// The cards still waiting on your answer. Unseen news waits on nothing, so it holds back no answer and no Done.

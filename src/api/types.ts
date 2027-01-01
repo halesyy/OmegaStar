@@ -265,7 +265,8 @@ export type Proposal =
  *  back; timesBack: how often it has; parked: you put it off again once it came back, so it waits in Later, marked
  *  parked, and never comes back by itself. edited: you changed its file yourself with Edit before answering
  *  (`save_card_file`). saidAt: when OmegaStar put this line on a turn that had
- *  already ended; null on a card its own run raised. */
+ *  already ended; null on a card its own run raised. askedAt: when its run put it to you, or last revised it;
+ *  null or absent on one OmegaStar raised or kept from an older version. */
 export type Card = {
   message: string; why: string | null; key: string | null; file: string | null; files: LabelledFile[]; ask: CardAsk; answer: CardAnswer | null;
   link: string | null; images: string[];
@@ -275,6 +276,7 @@ export type Card = {
   discussing?: boolean;
   edited: boolean;
   saidAt: string | null;
+  askedAt?: string | null;
 };
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };

@@ -2321,11 +2321,11 @@ mod tests {
         let _heard = working(&office, &later, true);
 
         office.answer_card(&root.id, 0, CardReply::Ask { text: "How many?".into() }).unwrap();
-        assert!(!office.run(&later.id).unwrap().has_your_words_since(&root), "a question about the card leaves it waiting on you");
+        assert!(!office.run(&later.id).unwrap().has_your_words_since(root.ended_at), "a question about the card leaves it waiting on you");
         assert!(office.reply_to_run(&root.id, "Yes, order ten.", false, vec![]).unwrap().steered);
         let later = office.run(&later.id).unwrap();
-        assert!(later.has_your_words_since(&root) && !office.run(&root.id).unwrap().steered);
-        assert!(Run { about_card: true, ..later }.has_your_words_since(&root), "an answer typed in as they work on your question");
+        assert!(later.has_your_words_since(root.ended_at) && !office.run(&root.id).unwrap().steered);
+        assert!(Run { about_card: true, ..later }.has_your_words_since(root.ended_at), "an answer typed in as they work on your question");
     }
 
     #[tokio::test]

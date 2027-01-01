@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chatQuestion, isChat } from "../src/lib/threads.ts";
+import { chatQuestion, isChat, repliedTo } from "../src/lib/threads.ts";
 import { reviewDraft, reviewNotes, saveReview } from "../src/lib/reviewDrafts.ts";
 import { threadStatus } from "../src/lib/status.ts";
 import { decisions, entryFor, inInbox, inboxLists, rowsOf } from "../src/lib/decisions.ts";
@@ -100,15 +100,25 @@ test("a decision you reply to in your own words leaves the list while they work,
 });
 
 test("a decision stays listed while they work on something you did not write, and so does a chore you reply to", () => {
-  const on = (ask, over) => {
-    const item = row("archive", card("films", ask));
+  const on = (ask, over, askedAt) => {
+    const item = row("archive", { ...card("films", ask), askedAt });
     item.thread.replies.push({ ...row("next").thread.root, createdAt: "2026-11-05T01:10:00Z", state: "running", endedAt: null, ...over });
     return inInbox([placed(item)]).length;
   };
   assert.equal(on(choices("Bin them"), { kind: { type: "reply" }, omegaWrote: true }), 1, "a check that came due");
   assert.equal(on(choices("Bin them"), { kind: { type: "answered" } }), 1, "a colleague's answer");
   assert.equal(on(choices("Bin them"), { kind: { type: "reply" }, createdAt: "2026-11-05T01:04:00Z" }), 1, "your reply from before they asked");
+  assert.equal(on(choices("Bin them"), { kind: { type: "reply" }, createdAt: "2026-11-05T01:04:00Z" }, "2026-11-05T01:03:00Z"), 0, "your reply from after the card went up, as their turn closed");
+  assert.equal(on(choices("Bin them"), { kind: { type: "reply" }, createdAt: "2026-11-05T01:04:00Z" }, "2026-11-05T01:04:30Z"), 1, "your reply from before the card went up");
   assert.equal(on({ type: "task", steps: "Unplug the drive." }, { kind: { type: "reply" } }), 1, "only you can do it, so only Done settles it");
+});
+
+test("a decision folds on your reply even while the turn that asked it waits to carry on", () => {
+  const films = { ...card("films", choices("Bin them")), askedAt: "2026-11-05T01:03:00Z" };
+  const asking = { ...row("archive", films).thread.root, state: "queued", endedAt: null };
+  const reply = { ...row("next").thread.root, kind: { type: "reply" }, createdAt: "2026-11-05T01:04:00Z", state: "queued", endedAt: null };
+  assert.equal(repliedTo([asking, reply], asking, films), true);
+  assert.equal(repliedTo([{ ...asking, steered: true }], { ...asking, steered: true }, films), false, "what you typed into it may be from before it asked");
 });
 
 test("a chat that ends on a question is one entry with the card you are talking over in it", () => {

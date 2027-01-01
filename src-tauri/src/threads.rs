@@ -127,11 +127,11 @@ pub fn leaves_question(r: &Run) -> bool {
     r.ended_at.is_some() && (pinned || ends_on_one())
 }
 
-/// The card the finished turn `asked` raised waits on its employee, not on you: something you wrote in its chat since is
+/// The card the turn `asked` raised waits on its employee, not on you: something you wrote in its chat since is
 /// with them, and may settle it. It waits on you again once that turn ends, unless they recorded your answer
 /// (`Office::answer_ask_tool`). Mirrors `repliedTo` in `lib/threads.ts`.
 pub fn with_them(t: &Thread, asked: &Run, c: &Card) -> bool {
-    c.is_open() && c.takes_words() && t.turns().any(|r| r.has_your_words_since(asked))
+    c.is_open() && c.takes_words() && t.turns().any(|r| r.id != asked.id && r.has_your_words_since(asked.asked_at(c)))
 }
 
 /// Only an actionable request, a failure that reached the owner, or a material update belongs in the Inbox.
