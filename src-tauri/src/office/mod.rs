@@ -250,6 +250,8 @@ struct Inner {
     /// Codex's own hold, apart from Claude's in `usage`: a Codex limit never holds Claude employees, nor a Claude
     /// limit Codex employees.
     codex_hold: Mutex<CodexHold>,
+    /// The CLI proxy's out-of-date blocks that usage checks cleared, each until its end (`clear_stale_blocks`).
+    cleared_blocks: Mutex<Vec<crate::proxy::AccountBlock>>,
     /// The office's disk was too full to start runs when last checked.
     disk_full: AtomicBool,
     /// Each employee's old-files finding and when it was measured. The walk takes a moment on a big workspace and the
@@ -428,6 +430,7 @@ impl Office {
             company_writing: Mutex::new(()),
             transient_limits: AtomicU32::new(rate_limits),
             codex_hold: Mutex::new(codex_hold),
+            cleared_blocks: Mutex::new(vec![]),
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),
             replays: replays::Replays::default(),

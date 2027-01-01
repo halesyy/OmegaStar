@@ -506,6 +506,7 @@ impl Office {
         } else {
             let read = match proxy::usage(&settings.proxy, pool_codex).await {
                 Ok(readings) => {
+                    self.clear_stale_blocks(&settings.proxy, readings.blocks).await;
                     if let Some(limits) = readings.codex {
                         self.set_codex_limits(limits);
                     }
@@ -524,6 +525,38 @@ impl Office {
         };
         if let Some(sample) = sample {
             self.observe_usage(sample, true);
+        }
+    }
+
+    /// Makes the proxy use the accounts it benches although they have room, and ends their harness's hold. A block that
+    /// comes back with the same end is the provider's own word, so it stays, until the account reads full: after that,
+    /// room is news again.
+    async fn clear_stale_blocks(&self, p: &ProxySettings, blocks: Vec<proxy::AccountBlock>) {
+        let mut cleared = lock(&self.0.cleared_blocks).clone();
+        cleared.retain(|b| b.until > now());
+        let (mut claude, mut codex) = (false, false);
+        for block in blocks {
+            if !block.stale {
+                cleared.retain(|b| !b.same_as(&block));
+                continue;
+            }
+            if cleared.iter().any(|b| b.same_as(&block)) {
+                continue;
+            }
+            let whose = if block.codex { "Codex" } else { "Claude" };
+            if let Err(e) = proxy::clear_block(p, &block).await {
+                log!("could not clear the CLI proxy's old block on a {whose} account: {}", e.message);
+                continue;
+            }
+            log!("cleared the CLI proxy's old block on a {whose} account: a usage check showed room");
+            if block.codex { codex = true } else { claude = true }
+            cleared.push(block);
+        }
+        *lock(&self.0.cleared_blocks) = cleared;
+        let ended_codex = codex && self.end_codex_hold(|_| true);
+        let ended_claude = claude && self.end_claude_hold(|_| true);
+        if ended_codex || ended_claude {
+            self.pump();
         }
     }
 
@@ -616,14 +649,15 @@ impl Office {
 
     /// Ends a hold whose reset time has come, Claude's or Codex's. Returns whether there was one.
     pub(super) fn release_hold(&self, now: Ts) -> bool {
-        let codex = self.release_codex_hold(now);
-        self.release_claude_hold(now) || codex
+        let codex = self.end_codex_hold(|h| h.until.is_some_and(|t| t <= now));
+        self.end_claude_hold(|until| until <= now) || codex
     }
 
-    fn release_claude_hold(&self, now: Ts) -> bool {
+    /// Ends Claude's hold when `ends` says so of the time it holds until. Returns whether it did.
+    fn end_claude_hold(&self, ends: impl Fn(Ts) -> bool) -> bool {
         let (next, until, why) = {
             let mut u = lock(&self.0.usage);
-            let Some(until) = u.held_until.filter(|t| *t <= now) else { return false };
+            let Some(until) = u.held_until.filter(|t| ends(*t)) else { return false };
             let why = if u.held_for_rate_limit { Limit::Transient } else { Limit::Usage };
             u.held_until = None;
             u.held_for_rate_limit = false;
@@ -707,10 +741,11 @@ impl Office {
         self.sink().usage_updated(&self.usage_limits());
     }
 
-    fn release_codex_hold(&self, now: Ts) -> bool {
+    /// Ends Codex's hold when `ends` says so of it, keeping its rate limits in a row. Returns whether it did.
+    fn end_codex_hold(&self, ends: impl Fn(&CodexHold) -> bool) -> bool {
         let kept = {
             let mut h = lock(&self.0.codex_hold);
-            let Some(until) = h.until.filter(|t| *t <= now) else { return false };
+            let Some(until) = h.until.filter(|_| ends(&h)) else { return false };
             log!("Codex hold for {} ended (it held work until {})", if h.rate { "rate limit" } else { "usage limit" }, until.with_timezone(&Local).format("%Y-%m-%d %H:%M"));
             (h.until, h.rate) = (None, false);
             h.clone()
@@ -753,13 +788,19 @@ impl Office {
         Some(codex::limits(&program, &settings.proxy.url).await)
     }
 
+    /// Keeps a usage check's reading of Codex, which ends a hold for the usage limit once it shows room, as
+    /// `observe_usage` ends Claude's.
     fn set_codex_limits(&self, limits: CodexLimits) {
+        let room = proxy::codex_has_room(&limits);
         let next = {
             let mut u = lock(&self.0.usage);
             u.codex = Some(limits);
             u.clone()
         };
         self.sink().usage_updated(&next);
+        if room && self.end_codex_hold(|h| !h.rate) {
+            self.pump();
+        }
     }
 
     // ------------------------------------------------------------------ account
@@ -1055,6 +1096,126 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert_eq!(office.codex_pool_reset().await.map(|t| t.timestamp()), Some(2000000000), "its only account's 5-hour window resets then");
         office.0.proxy_refused.store(true, Ordering::Relaxed);
         assert_eq!(office.codex_pool_reset().await, None, "a refused key is not tried again");
+    }
+
+    /// An office on Codex through a fake proxy whose Codex account is at `codex_used`, with `blocks` in force.
+    #[cfg(unix)]
+    async fn office_behind(dir: &Path, codex_used: u64, blocks: &proxy::Blocks) -> Office {
+        let office = open_office(dir).await;
+        put_behind(&office, dir, codex_used, blocks).await;
+        office
+    }
+
+    /// Points `office` at a new fake proxy, as when the usage it reports has changed.
+    #[cfg(unix)]
+    async fn put_behind(office: &Office, dir: &Path, codex_used: u64, blocks: &proxy::Blocks) {
+        let url = proxy::fake_proxy_blocking(codex_used, blocks.clone()).await;
+        let program = dir.join("codex");
+        codex_on_provider(&program, &url);
+        run_codex_through(office, &program, url);
+    }
+
+    #[cfg(unix)]
+    fn blocked(account: &'static str, reason: &str, minutes: i64) -> proxy::Blocks {
+        let blocks = proxy::Blocks::default();
+        blocks.lock().unwrap().insert(account, proxy::block(reason, minutes));
+        blocks
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_usage_check_with_room_clears_the_proxys_old_block_and_ends_the_codex_hold() {
+        let dir = temp_dir("stale-codex-block");
+        let blocks = blocked("c", "credential_quota", 3 * 24 * 60);
+        let office = office_behind(&dir, 34, &blocks).await;
+        office.hold_codex_for_transient_limit(None);
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty(), "the account has room, so its block is out of date");
+        assert!(!office.codex_held(now()), "and Codex work starts again at once");
+        drop(office);
+        assert!(!open_office(&dir).await.codex_held(now()), "a restart does not bring the hold back");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_usage_check_with_room_ends_a_codex_usage_hold() {
+        let dir = temp_dir("codex-usage-hold");
+        let office = office_behind(&dir, 34, &proxy::Blocks::default()).await;
+        office.hold_codex_until(now() + chrono::Duration::days(3), Limit::Usage);
+        office.refresh_usage().await;
+        assert!(!office.codex_held(now()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_usage_check_with_room_clears_a_claude_accounts_old_block_and_ends_the_hold() {
+        let blocks = blocked("a", "credential_quota", 3 * 24 * 60);
+        let dir = temp_dir("stale-claude-block");
+        let office = office_behind(&dir, 34, &blocks).await;
+        office.hold_until(now() + chrono::Duration::minutes(40), Limit::Transient);
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty());
+        let usage = office.usage_limits();
+        assert_eq!((usage.held_until, usage.held_for_rate_limit), (None, false));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_block_that_may_be_right_stays_with_its_hold() {
+        for (why, reason, minutes, used) in [
+            ("the account is full", "credential_quota", 3 * 24 * 60, 100),
+            ("a passing limit ends by itself", "quota", 20, 34),
+            ("it is not for usage", "unauthorized", 3 * 24 * 60, 34),
+        ] {
+            let blocks = blocked("c", reason, minutes);
+            let dir = temp_dir("right-codex-block");
+            let office = office_behind(&dir, used, &blocks).await;
+            office.hold_codex_for_transient_limit(None);
+            office.refresh_usage().await;
+            assert!(!blocks.lock().unwrap().is_empty(), "{why}");
+            assert!(office.codex_held(now()), "{why}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_block_that_comes_back_with_the_same_end_is_not_cleared_again() {
+        let blocks = blocked("c", "credential_quota", 3 * 24 * 60);
+        let same = blocks.lock().unwrap()["c"].clone();
+        let dir = temp_dir("repeated-codex-block");
+        let office = office_behind(&dir, 34, &blocks).await;
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty());
+        for _ in 0..2 {
+            blocks.lock().unwrap().insert("c", same.clone());
+            office.hold_codex_for_transient_limit(None);
+            office.refresh_usage().await;
+            assert!(!blocks.lock().unwrap().is_empty(), "the provider turned the account away again, whatever its reading says");
+            assert!(office.codex_held(now()), "so the office backs off");
+            blocks.lock().unwrap().clear();
+            office.refresh_usage().await;
+        }
+        blocks.lock().unwrap().insert("c", proxy::block("credential_quota", 5 * 24 * 60));
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty(), "a later limit is a new one");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_block_that_was_cleared_too_soon_is_cleared_again_after_its_account_read_full() {
+        let blocks = blocked("c", "credential_quota", 3 * 24 * 60);
+        let same = blocks.lock().unwrap()["c"].clone();
+        let dir = temp_dir("early-codex-clear");
+        let office = office_behind(&dir, 99, &blocks).await;
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty(), "the reading trails the limit");
+        blocks.lock().unwrap().insert("c", same);
+        put_behind(&office, &dir, 100, &blocks).await;
+        office.refresh_usage().await;
+        assert!(!blocks.lock().unwrap().is_empty(), "the account is full");
+        put_behind(&office, &dir, 3, &blocks).await;
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty(), "the provider reset it early");
     }
 
     #[tokio::test]
