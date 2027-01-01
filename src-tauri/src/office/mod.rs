@@ -251,7 +251,7 @@ struct Inner {
     /// limit Codex employees.
     codex_hold: Mutex<CodexHold>,
     /// The CLI proxy's out-of-date blocks that usage checks cleared, each until its end (`clear_stale_blocks`).
-    cleared_blocks: Mutex<Vec<crate::proxy::StaleBlock>>,
+    cleared_blocks: Mutex<Vec<crate::proxy::AccountBlock>>,
     /// The office's disk was too full to start runs when last checked.
     disk_full: AtomicBool,
     /// Each employee's old-files finding and when it was measured. The walk takes a moment on a big workspace and the

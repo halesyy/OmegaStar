@@ -506,7 +506,7 @@ impl Office {
         } else {
             let read = match proxy::usage(&settings.proxy, pool_codex).await {
                 Ok(readings) => {
-                    self.clear_stale_blocks(&settings.proxy, readings.stale).await;
+                    self.clear_stale_blocks(&settings.proxy, readings.blocks).await;
                     if let Some(limits) = readings.codex {
                         self.set_codex_limits(limits);
                     }
@@ -529,12 +529,17 @@ impl Office {
     }
 
     /// Makes the proxy use the accounts it benches although they have room, and ends their harness's hold. A block that
-    /// comes back with the same end is the provider's own word, so it stays.
-    async fn clear_stale_blocks(&self, p: &ProxySettings, stale: Vec<proxy::StaleBlock>) {
+    /// comes back with the same end is the provider's own word, so it stays, until the account reads full: after that,
+    /// room is news again.
+    async fn clear_stale_blocks(&self, p: &ProxySettings, blocks: Vec<proxy::AccountBlock>) {
         let mut cleared = lock(&self.0.cleared_blocks).clone();
         cleared.retain(|b| b.until > now());
         let (mut claude, mut codex) = (false, false);
-        for block in stale {
+        for block in blocks {
+            if !block.stale {
+                cleared.retain(|b| !b.same_as(&block));
+                continue;
+            }
             if cleared.iter().any(|b| b.same_as(&block)) {
                 continue;
             }
@@ -1097,11 +1102,17 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
     #[cfg(unix)]
     async fn office_behind(dir: &Path, codex_used: u64, blocks: &proxy::Blocks) -> Office {
         let office = open_office(dir).await;
+        put_behind(&office, dir, codex_used, blocks).await;
+        office
+    }
+
+    /// Points `office` at a new fake proxy, as when the usage it reports has changed.
+    #[cfg(unix)]
+    async fn put_behind(office: &Office, dir: &Path, codex_used: u64, blocks: &proxy::Blocks) {
         let url = proxy::fake_proxy_blocking(codex_used, blocks.clone()).await;
         let program = dir.join("codex");
         codex_on_provider(&program, &url);
-        run_codex_through(&office, &program, url);
-        office
+        run_codex_through(office, &program, url);
     }
 
     #[cfg(unix)]
@@ -1187,6 +1198,24 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         blocks.lock().unwrap().insert("c", proxy::block("credential_quota", 5 * 24 * 60));
         office.refresh_usage().await;
         assert!(blocks.lock().unwrap().is_empty(), "a later limit is a new one");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_block_that_was_cleared_too_soon_is_cleared_again_after_its_account_read_full() {
+        let blocks = blocked("c", "credential_quota", 3 * 24 * 60);
+        let same = blocks.lock().unwrap()["c"].clone();
+        let dir = temp_dir("early-codex-clear");
+        let office = office_behind(&dir, 99, &blocks).await;
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty(), "the reading trails the limit");
+        blocks.lock().unwrap().insert("c", same);
+        put_behind(&office, &dir, 100, &blocks).await;
+        office.refresh_usage().await;
+        assert!(!blocks.lock().unwrap().is_empty(), "the account is full");
+        put_behind(&office, &dir, 3, &blocks).await;
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty(), "the provider reset it early");
     }
 
     #[tokio::test]
