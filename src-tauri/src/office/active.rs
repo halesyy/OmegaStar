@@ -1,6 +1,6 @@
 //! What a paired phone lists above the team: every chat you have not settled, and whatever else anyone is working on.
-//! The sidebar works its own out (`activeRows` in `lib/active.ts`) and leaves out finished chats you have read, which only
-//! the device you read them on knows.
+//! The sidebar works its own out (`activeRows` in `lib/active.ts`) and leaves out finished chats you have read once they
+//! are quiet for a day: only the device you read them on knows which.
 
 use super::*;
 use serde::Serialize;

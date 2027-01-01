@@ -1,8 +1,8 @@
-// What is active: the sidebar's list, in what order and when a chat leaves it, and which conversations are still
-// going rather than earlier ones.
+// What is active: the sidebar's list, in what order and when a chat leaves it, and which conversations are current
+// rather than earlier ones.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeRows, chatOf, goingOn, withFinished } from "../src/lib/active.ts";
+import { activeRows, chatOf, goingOn, isCurrent, withFinished } from "../src/lib/active.ts";
 import { keptMarks } from "../src/lib/marks.ts";
 import { threadStatus } from "../src/lib/status.ts";
 import { archivable, settleHeld, threadFocus } from "../src/lib/threads.ts";
@@ -22,9 +22,12 @@ function chat(root, replies = [], mark = {}, since = at(59)) {
   return chatOf({ thread, employee: employees[0], title: root.id, status }, thread);
 }
 const unread = (root) => chat(root, [], {}, at(0));
-const rows = (chats, busy = {}, focus = null) => activeRows(chats, { employees: employees.map((e) => ({ ...e, live: busy[e.id] ?? [] })), people: [] }, focus);
+/** A day after the chats here last moved, so one you have read is no longer kept for being recent. */
+const DAY_LATER = Date.parse("2026-03-03T11:00:00Z");
+const rows = (chats, busy = {}, focus = null, now = DAY_LATER) =>
+  activeRows(chats, { employees: employees.map((e) => ({ ...e, live: busy[e.id] ?? [] })), people: [] }, focus, now);
 
-test("what waits on you comes first, then work in the order it started, and finished chats are left out", () => {
+test("what waits on you comes first, then work in the order it started, and chats quiet for a day are left out", () => {
   const list = rows([
     chat(run("old", 1)), chat(run("new", 9)), unread(run("reply", 8)),
     chat(run("asks", 2, { summary: "Two ways to do it.\nWhich one?" })),
@@ -57,12 +60,25 @@ test("a paused card holds up Archive in the Inbox, which does not show it, but n
 
 test("a chat put away until later leaves the list, but work going on in it stays", () => {
   const away = { snoozedUntil: "2026-03-03T09:00:00Z" };
-  assert.deepEqual(rows([chat(run("away", 1), [], away)]), []);
+  assert.deepEqual(rows([chat(run("away", 1), [], away)], {}, null, Date.parse(at(59))), []);
   const turn = live("away-2", 5, { kind: { type: "reply", toRunId: "away", label: "Summer menu" } });
   assert.deepEqual(rows([chat(run("away", 1), [turn], away)], { ana: [turn] }).map((r) => [r.id, r.title, r.state]), [["away", "Summer menu", "working"]]);
 });
 
-test("a finished chat leaves the list once you have read it and moved on, and comes back when it moves", () => {
+test("a chat you have read stays until it has been quiet for a day, in the list and out of the Archive", () => {
+  const c = chat(run("root", 1), [run("reply", 30, { kind: { type: "reply", toRunId: "root", label: "root" } })]);
+  const places = (now) => [rows([c], {}, null, now).map((r) => r.state), isCurrent(c, now), withFinished([], [c], now).length];
+  const day = Date.parse("2026-03-03T10:30:00Z");
+  assert.deepEqual(places(day - 1), [["read"], true, 0]);
+  assert.deepEqual(places(day), [[], false, 1]);
+  const routine = chat(run("routine", 30, { kind: { type: "scheduled", scheduleId: "s", label: "Weekly review" } }));
+  assert.equal(isCurrent(routine, Date.parse(at(59))), false, "a routine's report is no chat");
+  const lead = run("lead", 1, { kind: { type: "scheduled", scheduleId: "s", label: "Weekly review" } });
+  const filed = { ...chat(lead), thread: { root: lead, replies: [], related: [c.thread] } };
+  assert.equal(isCurrent(filed, day - 1), true, "its row stays while a chat filed with it does");
+});
+
+test("a chat quiet for a day leaves the list once you have read it and moved on, and comes back when it moves", () => {
   const states = (c, focus) => rows([c], {}, focus).map((r) => r.state);
   assert.deepEqual(states(unread(run("root", 1)), null), ["unread"]);
   assert.deepEqual(states(chat(run("root", 1)), threadFocus("root")), ["read"], "the one on screen stays");
@@ -100,7 +116,7 @@ test("the Archive holds each finished conversation once, settled or not, and non
     chat(run("finished", 40)), chat(run("older", 3)), chat(run("filed", 2)), chat(run("asks", 5, { summary: "Which one?" })), chat(live("busy", 6)),
     chat(run("away", 7), [], { snoozedUntil: "2026-03-03T09:00:00Z" }),
   ];
-  assert.deepEqual(withFinished([settled], open).map((t) => t.root.id), ["finished", "settled", "older"]);
+  assert.deepEqual(withFinished([settled], open, DAY_LATER).map((t) => t.root.id), ["finished", "settled", "older"]);
 });
 
 test("a row waits on you, or is being worked on, for as long as any conversation filed with it does", () => {
@@ -128,7 +144,7 @@ test("a row waits on you, or is being worked on, for as long as any conversation
     [row(run("other", 1, { cards: [card()] }), { snoozedUntil: "2026-03-03T09:00:00Z" }), null],
   ];
   assert.deepEqual(cases.map(([c]) => goingOn(c)), cases.map(([, want]) => want));
-  const filed = cases.map(([c]) => withFinished([], [c]).length === 1);
+  const filed = cases.map(([c]) => withFinished([], [c], DAY_LATER).length === 1);
   assert.deepEqual(filed, cases.map(([c, want]) => !want && c.status.state === "idle"), "only a row with nothing left in it is an earlier one");
 });
 

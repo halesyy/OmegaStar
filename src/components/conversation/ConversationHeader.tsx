@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
 import type { EmployeeView, Run, Thread } from "../../api/types";
-import { goingOn, type Going } from "../../lib/active";
+import { goingOn, isCurrent, type Going } from "../../lib/active";
 import { askComposer } from "../../lib/composer";
 import { firstName, threadTitle, whenInline } from "../../lib/format";
 import { useOrg, useQuery } from "../../lib/hooks";
@@ -100,18 +100,18 @@ const WORD: Record<Going, { word: string; tone: string }> = {
 };
 
 /**
- * The conversation's title, which opens a menu of the employee's conversations still going (each with where it stands), New
+ * The conversation's title, which opens a menu of the employee's current conversations (each with where it stands), New
  * conversation, and their earlier conversations (the Archive, showing only theirs), where one goes by itself once it is
- * finished and read. `rootId` is the open conversation, listed whatever its state, or null for a new one.
+ * finished, read and quiet for a day. `rootId` is the open conversation, listed whatever its state, or null for a new one.
  */
 export function ConversationPicker({ e, rootId, title }: { e: EmployeeView; rootId: string | null; title: string }) {
-  const { items } = useStatuses();
+  const { items, ctx } = useStatuses();
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const focus = rootId ? threadFocus(rootId) : null;
   const list: { focus: string; title: string; icon: ReturnType<typeof kindIcon>; going: Going | null }[] = employeeItems(items ?? [], e.id)
-    .map((i) => ({ focus: threadFocus(i.thread.root.id), title: i.title, icon: kindIcon(i.thread.root), going: goingOn(i) }))
-    .filter((x) => x.going || x.focus === focus);
+    .filter((i) => isCurrent(i, ctx.now) || threadFocus(i.thread.root.id) === focus)
+    .map((i) => ({ focus: threadFocus(i.thread.root.id), title: i.title, icon: kindIcon(i.thread.root), going: goingOn(i) }));
   if (focus && !list.some((x) => x.focus === focus)) list.unshift({ focus, title, icon: "chat", going: null });
   const go = (f: string | null) => { setOpen(false); openChat(e.id, f); };
   // A title too long for the header is cut with an ellipsis, so its whole text is the button's tooltip instead.
