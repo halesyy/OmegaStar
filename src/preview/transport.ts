@@ -2,7 +2,7 @@
 // office.ts. Loaded by src/api/client.ts only under `npm run dev` outside Tauri, so production never contains it.
 import type { Transport } from "../api/client";
 import type {
-  Alert, AnswerHow, CallVoice, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HireProposal, HumanRequest, OrgSnapshot,
+  Alert, AnswerHow, CallVoice, Card, CardReply, ChatWork, CommandName, Commands, Employee, EmployeeView, EventName, Events, HireProposal, HumanRequest, OrgSnapshot,
   RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, Thread, Work,
 } from "../api/types";
 import { asksBack } from "../lib/cardAnswers";
@@ -12,7 +12,7 @@ import { setMark } from "../lib/marks";
 import { COLLAPSE_KEY, NARROW_EXPANDED_KEY } from "../lib/sidebar";
 import { storageSet } from "../lib/storage";
 import { setTheme } from "../lib/theme";
-import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/threads";
+import { activityAt, archiveAt, conversationOf, isLive, isOpen, startedByYou } from "../lib/threads";
 import { toast } from "../lib/toasts";
 import { workTitle } from "../lib/workTitle";
 import {
@@ -55,6 +55,27 @@ const THREAD_ERROR = { code: "io", message: "Couldn't load this conversation: it
 const SAVES: CommandName[] = ["save_settings", "set_background", "backup_now"];
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const notFound = (message: string) => ({ code: "notFound", message });
+/** What the chat run `id` is in is about. Mirrors Rust `Office::chat_work`. */
+function chatWork(w: World, { employees, people }: OrgSnapshot, id: string): ChatWork {
+  const run = (x: string) => w.runs.find((r) => r.id === x);
+  const rootOf = (r: Run): string => conversationOf(r) ?? r.id;
+  const root = rootOf(run(id)!);
+  const turns = new Set(w.runs.filter((r) => rootOf(r) === root).map((r) => r.id));
+  const pieces = w.pieces.filter((p) => p.runs.some((x) => turns.has(x)));
+  const inThem = new Set(pieces.flatMap((p) => p.runs));
+  const parent = (r: Run) => (r.kind.type === "delegated" || r.kind.type === "asked" ? r.kind.parentRunId : null);
+  const around = w.runs.filter((r) => !turns.has(r.id) && (inThem.has(r.id) || turns.has(parent(r) ?? "")));
+  const name = (r: Run) => workTitle(r, employees, people);
+  const linked = run(root)?.linked ?? [];
+  const chats = [...new Set([...linked, ...around.filter((r) => conversationOf(r)).map(rootOf)])].flatMap((x) => run(x) ?? []);
+  return {
+    pieces: pieces.map(({ runs: _, ...p }) => p).sort((a, b) => Number(a.state !== "open") - Number(b.state !== "open")),
+    handoffs: around.filter(parent).map((r) => ({ runId: r.id, employeeId: r.employeeId, what: name(r), state: r.state, createdAt: r.createdAt })),
+    checks: w.checks.filter((c) => c.state === "open" && turns.has(c.runId ?? "")),
+    asking: around.filter((r) => r.endedAt && r.cards.some(isOpen)),
+    chats: chats.map((r) => ({ runId: r.id, employeeId: r.employeeId, what: r.title ?? name(r), settled: !!r.archivedAt, linked: linked.includes(r.id) })),
+  };
+}
 const never = <T>() => new Promise<T>(() => {});
 const DAY = 86_400_000;
 /** No phone paired. */
@@ -246,8 +267,8 @@ export function previewTransport(): Transport {
     const replies = w.runs.filter((r) => r.id !== rootId && rootOf(r) === rootId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return { root, replies, related: related ? (w.related[rootId] ?? []).filter(byId).map((id) => threadOf(id, false)) : [] };
   }
-  /** Files a conversation at `at`, or brings it back when that is null. The cards you paused close with it and come back
-   *  paused, as Rust `Office::settle_chat` does it. */
+  /** Files a conversation at `at`, or brings it back when that is null. The cards you are talking over close with it and
+   *  come back with it, as Rust `Office::settle_chat` does it. */
   function file(root: Run, at: string | null) {
     const { replies } = threadOf(root.id, false);
     const was = root.archivedAt;
@@ -484,7 +505,6 @@ export function previewTransport(): Transport {
     if (!c) throw notFound("That card is gone.");
     const root = need(rootOf(r));
     if (answer.type === "ask") return [respond(newRun(r.employeeId, { type: "reply", toRunId: root.id, label: root.title ?? "Report", task: startedByYou(root), card: true }, `About your card "${c.message}", which stays open until I answer it:\n\n${answer.text}`, { aboutCard: true }))];
-    if (c.discussing) throw { code: "conflict", message: "This decision is paused." };
     if (answer.type === "later") {
       Object.assign(c, { backAt: answer.until, parked: c.timesBack > 0 });
       w.inbox = w.inbox.filter((id) => id !== root.id);
@@ -493,6 +513,7 @@ export function previewTransport(): Transport {
     }
     const held = answer.type !== "seen" && r.cards.some((x, i) => i !== card && isOpen(x));
     c.answer = { at: iso(Date.now()), ...answerOf(c, answer), held };
+    c.discussing = false;
     if (!held && answer.type !== "seen") for (const x of r.cards) if (x.answer) x.answer.held = false;
     emitRun(r);
     // A written answer that asks a question keeps the conversation in Chats.
@@ -806,6 +827,22 @@ export function previewTransport(): Transport {
       throw notFound("The preview plays a card's file from its address.");
     },
     parked_runs: () => w.runs.filter((r) => r.cards.some((c) => c.parked)),
+    chat_work: ({ runId }) => chatWork(w, snapshot(), runId),
+    link_chats: ({ runId, other, linked }) => {
+      const [a, b] = [need(rootOf(need(runId))), need(rootOf(need(other)))];
+      for (const [x, y] of [[a, b], [b, a]]) {
+        x.linked = (x.linked ?? []).filter((id) => id !== y.id).concat(linked ? y.id : []);
+        emitRun(x);
+      }
+      return null;
+    },
+    set_work_state: ({ id, state }) => {
+      const p = w.pieces.find((x) => x.id === id);
+      if (!p) throw notFound("That piece of work is gone.");
+      Object.assign(p, { state, closedAt: state === "open" ? null : iso(Date.now()), result: state === "open" ? null : `${w.company?.ceoName ?? "You"} ${state === "done" ? "marked it done" : "dropped it"}.` });
+      changed();
+      return null;
+    },
     employee_work: ({ employeeId }) => {
       const e = w.employees.find((x) => x.id === employeeId);
       if (!e) throw notFound("employee not found");

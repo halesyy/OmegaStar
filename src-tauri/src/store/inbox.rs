@@ -24,13 +24,18 @@ pub(super) const OPEN_TASKS_CLAUSE: &str = concat!(
  ORDER BY created_at, rowid"
 );
 
-/// Run `$t` continues a conversation in an Inbox row (`Store::conversation_runs`), as SQL terms.
+/// Run `$t` continues a conversation in an Inbox row (`Store::conversation_runs`), as SQL terms. An answer that came back
+/// into a conversation you started does not, as that one is never filed into a row; one that came back into any other
+/// thread is a turn of it, like a reply.
 macro_rules! in_conversation {
     ($t:literal) => {
         concat!(
             "json_valid(", $t, ".data) AND json_extract(", $t, ".data, '$.kind.type') IN ('reply', 'answered', 'asked', 'delegated')
        AND NOT (json_extract(", $t, ".data, '$.kind.type') = 'answered'
-                AND (COALESCE(json_extract(", $t, ".data, '$.kind.chat'), 0) = 1 OR json_extract(", $t, ".data, '$.kind.thread') IS NOT NULL))"
+                AND (COALESCE(json_extract(", $t, ".data, '$.kind.chat'), 0) = 1
+                     OR (json_extract(", $t, ".data, '$.kind.thread') IS NOT NULL
+                         AND COALESCE((SELECT json_extract(began.data, '$.kind.type') FROM runs began
+                                        WHERE began.id = json_extract(", $t, ".data, '$.kind.thread') AND json_valid(began.data)), 'task') IN ('task', 'chat'))))"
         )
     };
 }
@@ -51,6 +56,10 @@ pub(super) const CONVERSATION_RUNS_CLAUSE: &str = concat!(
      SELECT value FROM json_each(?)
      UNION
      SELECT coalesce(json_extract(r.data, '$.kind.toRunId'), json_extract(r.data, '$.kind.askedRunId')) FROM near JOIN runs r ON r.id = near.id WHERE json_valid(r.data)
+     UNION
+     SELECT json_extract(r.data, '$.kind.thread') FROM near JOIN runs r ON r.id = near.id WHERE ",
+    in_conversation!("r"),
+    " AND json_extract(r.data, '$.kind.thread') IS NOT NULL
      UNION
      SELECT p.id FROM near JOIN runs r ON r.id = near.id JOIN runs p ON p.id = r.parent_run_id WHERE ",
     keeps_its_asks!(),
@@ -437,8 +446,8 @@ impl Store {
 
     /// The runs that continue the conversations `starts` belong to (replies, colleagues' asks and answers, delegated
     /// work), oldest first: what `threads::file` follows to put a hand-off in one Inbox row. An answer that came back
-    /// into a conversation belongs to that conversation's thread, never to a row, and so does one that came back as a
-    /// turn of an older build's chat.
+    /// into a conversation you started belongs to that conversation's thread, never to a row, and so does one that came
+    /// back as a turn of an older build's chat.
     pub fn conversation_runs(&self, starts: &[Run]) -> Result<Vec<Run>> {
         let starts = to_json(&starts.iter().map(|r| &r.id).collect::<Vec<_>>())?;
         self.runs_where(CONVERSATION_RUNS_CLAUSE, &[&starts])

@@ -3,6 +3,7 @@
 
 mod active;
 mod calls;
+mod chat_work;
 mod conditions;
 mod conversations;
 mod guarded;
@@ -30,6 +31,7 @@ mod visuals;
 mod work;
 mod work_lines;
 
+pub use chat_work::{ChatWork, LinkedChat};
 pub use handoffs::Handoff;
 pub(crate) use members::plain_line;
 pub use phone::Work as EmployeeWork;
@@ -263,6 +265,8 @@ struct Inner {
     sandbox: bool,
     /// The routines whose condition is running, each with its process id once it has started.
     polling: Mutex<HashMap<String, Option<u32>>>,
+    /// When a scheduler pass last looked for work that stands still (`look_for_still_work`).
+    still_looked: Mutex<Option<Ts>>,
     /// Called by `propose_company_line_tool` between checking the lines already waiting and raising its card, so a
     /// test can line two proposals up at that point.
     #[cfg(test)]
@@ -285,8 +289,9 @@ fn now() -> Ts {
     Utc::now()
 }
 
-/// The first message of the conversation `run` is a turn of (`Run::conversation_root`), counting an older build's
-/// chat message as one: the message itself, or for a colleague's answer that came back into its chat, the message
+/// The first run of the conversation `run` is a turn of: one you started (`Run::conversation_root`), or any other thread
+/// you had a hand in (`threads::joined`), such as a report you replied to, settled since or not. An older build's chat
+/// message counts as one: the message itself, or for a colleague's answer that came back into its chat, the message
 /// whose ask it answers, through any answer turns there that asked on. None for anything else, or when the trail
 /// is gone.
 fn conversation_of(db: &Store, run: &Run) -> Result<Option<String>> {
@@ -299,7 +304,9 @@ fn conversation_of(db: &Store, run: &Run) -> Result<Option<String>> {
         if let Some(root) = at.conversation_root() {
             return Ok(Some(root.to_string()));
         }
-        let RunKind::Answered { chat: true, asked_run_id, .. } = &at.kind else { return Ok(None) };
+        let RunKind::Answered { chat: true, asked_run_id, .. } = &at.kind else {
+            return Ok(Office::thread_if_kept(db, &at.id)?.filter(threads::joined).map(|t| t.root.id));
+        };
         let Some(asker) = db.run(asked_run_id)?.and_then(|a| a.run.parent_run_id().map(String::from)) else { return Ok(None) };
         let Some(next) = db.run(&asker)? else { return Ok(None) };
         at = next.run;
@@ -436,6 +443,7 @@ impl Office {
             replays: replays::Replays::default(),
             sandbox,
             polling: Mutex::new(HashMap::new()),
+            still_looked: Mutex::new(None),
             #[cfg(test)]
             line_checked: Mutex::new(None),
             skill_files: skills::FileLocks::default(),

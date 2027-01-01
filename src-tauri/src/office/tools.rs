@@ -589,7 +589,7 @@ impl Office {
         let revising = mine.iter().any(|old| old.discussing);
         if revising {
             if !paused_here {
-                return Err(AppError::invalid("This decision is paused. Leave it for the discussion in the original chat."));
+                return Err(AppError::invalid(format!("{ceo} is talking this decision over in the chat it came from. Leave it there.")));
             }
             if !card.explains_revision() {
                 return Err(AppError::invalid("For this revision include a brief row labelled What changed. If still discussing, reply in chat instead."));
@@ -802,15 +802,11 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         })
     }
 
-    /// Whether run `run_id` is a turn of a conversation you sent a message in within LIVE of `at`, where its cards show
-    /// anyway.
+    /// Whether run `run_id` is a turn of a chat you sent a message in within LIVE of `at`, where its cards show anyway.
     pub(super) fn in_live_conversation(&self, run_id: &str, at: chrono::DateTime<chrono::Utc>) -> Result<bool> {
         let db = self.db();
-        let root = db.run(run_id)?.and_then(|r| r.run.conversation_root().map(String::from));
-        Ok(match root.map(|id| db.run(&id)).transpose()?.flatten() {
-            Some(root) => root.run.replied_at.into_iter().chain([root.run.created_at]).max().is_some_and(|t| at - t < LIVE),
-            None => false,
-        })
+        let Some(t) = Self::thread_if_kept(&db, run_id)?.filter(threads::spoke) else { return Ok(false) };
+        Ok(t.root.replied_at.into_iter().chain([t.root.created_at]).max().is_some_and(|said| at - said < LIVE))
     }
 
     /// Raises `card` on `who`'s run `run_id` (`raise_card`) with a desktop notification, unless someone already asked you
@@ -1302,8 +1298,12 @@ you as a new run. Never create the hire any other way."
                 }
             }
             run.chat_plan = Some(plan);
-            db.save_run(&run)?;
-            run
+            db.tx(|| {
+                db.save_run(&run)?;
+                chat_work::plan_started(&db, &run, now())
+            })?;
+            // It may have joined the piece its plan started.
+            db.run(caller_run)?.map_or(run, |r| r.run)
         };
         self.sink().run_updated(&run);
         Ok(json!({ "updated": true }))
@@ -1324,6 +1324,11 @@ you as a new run. Never create the hire any other way."
             let mut root = Self::thread_in(&db, caller_run)?.root;
             root.title = Some(title.clone());
             db.save_run(&root)?;
+            // The piece its plan started is called what the chat is.
+            if let Some(mut work) = db.default_work(caller_run)?.map(|id| db.work(&id)).transpose()?.flatten().filter(|w| w.from_plan) {
+                work.title = chat_work::cut_title(&title);
+                db.save_work(&work)?;
+            }
             root
         };
         if let Some(a) = lock(&self.0.active).get_mut(&root.id) {
@@ -1876,7 +1881,7 @@ mod tests {
         decision["key"] = json!("release");
         decision["brief"] = json!([{"label":"What changed", "text":"Limited to the pilot."}]);
         let other = saved_run(&o.db, &ada, task("Another chat"), "Another project.", RunState::Succeeded, 2, None);
-        assert!(office.notify_tool(&other.id, &ada, &decision).unwrap_err().message.contains("original chat"));
+        assert!(office.notify_tool(&other.id, &ada, &decision).unwrap_err().message.contains("the chat it came from"));
         office.notify_tool(id, &ada, &decision).unwrap();
         let cards = office.run(id).unwrap().cards;
         assert_eq!(cards.len(), 1);

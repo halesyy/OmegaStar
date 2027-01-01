@@ -4,7 +4,7 @@ use crate::backup;
 use crate::calls::{self, Calls};
 use crate::cards;
 use crate::model::*;
-use crate::office::{self, EmployeeWork, Office};
+use crate::office::{self, ChatWork, EmployeeWork, Office};
 use crate::quick_ask;
 use crate::remote::{self, Remote};
 use crate::update;
@@ -312,6 +312,21 @@ pub async fn card_media(office: O<'_>, run_id: String, card: usize, slot: String
 #[tauri::command]
 pub async fn parked_runs(office: O<'_>) -> Result<Vec<Run>> {
     read_office(office, "parked cards", Office::parked_runs).await
+}
+
+#[tauri::command]
+pub async fn chat_work(office: O<'_>, run_id: String) -> Result<ChatWork> {
+    read_office(office, "the work in this chat", move |office| office.chat_work(&run_id)).await
+}
+
+#[tauri::command]
+pub async fn link_chats(office: O<'_>, run_id: String, other: String, linked: bool) -> Result<()> {
+    office.link_chats(&run_id, &other, linked)
+}
+
+#[tauri::command]
+pub async fn set_work_state(office: O<'_>, id: String, state: WorkState) -> Result<()> {
+    office.set_work_state(&id, state)
 }
 
 #[tauri::command]

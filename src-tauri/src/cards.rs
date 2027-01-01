@@ -941,9 +941,6 @@ pub fn tomorrow_morning(at: Ts) -> Ts {
 /// on a card put off with Later (`Card::put_off`), waiting to come back or parked, takes the place of its Later. A
 /// proposal's own answers say what OmegaStar did with it. When the answer does not fit, the card is left as it was.
 pub fn answer(card: &mut Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<()> {
-    if card.discussing && card.pending() {
-        return Err(AppError::conflict("This decision is paused. Resume review in the chat first."));
-    }
     if !card.waiting() {
         return Err(AppError::conflict("That card was already answered."));
     }
@@ -976,6 +973,7 @@ pub fn answer(card: &mut Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<(
         _ => AnswerHow::Tapped,
     };
     card.answer = Some(CardAnswer { at, how, text, held: false });
+    card.discussing = false;
     card.back_at = back_at;
     card.parked = parked;
     Ok(())

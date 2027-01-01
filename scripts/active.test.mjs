@@ -32,6 +32,7 @@ test("what waits on you comes first, then work in the order it started, and chat
     chat(run("old", 1)), chat(run("new", 9)), unread(run("reply", 8)),
     chat(run("asks", 2, { summary: "Two ways to do it.\nWhich one?" })),
     chat(run("card", 3, { cards: [card()] })), chat(run("talk", 4, { cards: [card({ discussing: true })] })),
+    chat(run("asked", 6, { cards: [card()] }), [live("asked-2", 15, { kind: { type: "reply", toRunId: "asked", label: "asked" }, aboutCard: true })]),
     chat(run("told", 0, { cards: [card({ discussing: true, answer: { at: at(0), how: "tapped", text: "Yes", held: false } })] })),
     chat(run("busy", 5), [live("busy-2", 20, { kind: { type: "reply", toRunId: "busy", label: "busy" } })]),
   ], {
@@ -39,20 +40,20 @@ test("what waits on you comes first, then work in the order it started, and chat
     ben: [live("check", 10, { employeeId: "ben", kind: { type: "scheduled", label: "morning check" } }), live("next", 5, { employeeId: "ben", state: "queued", kind: { type: "scheduled", label: "Stock count" } })],
   });
   assert.deepEqual(list.map((r) => [r.id, r.state]), [
-    ["reply", "unread"], ["talk", "discussing"], ["card", "yours"], ["asks", "yours"], ["check", "working"], ["busy", "working"], ["next", "queued"],
+    ["reply", "unread"], ["talk", "yours"], ["card", "yours"], ["asks", "yours"], ["check", "working"], ["asked", "working"], ["busy", "working"], ["next", "queued"],
   ]);
   assert.equal(list[4].title, "Morning check");
 });
 
-test("only a chat that asks nothing can be settled, and one whose card you paused asks nothing", () => {
+test("only a chat that asks nothing can be settled, and one you are talking a card over in still asks", () => {
   const settles = Object.fromEntries(rows([
     unread(run("done", 1)), chat(live("busy", 2)), chat(run("asks", 3, { summary: "Which one?" })), chat(run("card", 4, { cards: [card()] })),
     chat(run("talk", 5, { cards: [card({ discussing: true })] })), chat(run("broke", 6, { state: "failed" })), unread(run("told", 7, { cards: [card({ ask: { type: "news" } })] })),
   ]).map((r) => [r.id, r.settles]));
-  assert.deepEqual(settles, { talk: true, card: false, asks: false, broke: false, busy: false, told: true, done: true });
+  assert.deepEqual(settles, { talk: false, card: false, asks: false, broke: false, busy: false, told: true, done: true });
 });
 
-test("a paused card holds up Archive in the Inbox, which does not show it, but not Settle in its chat", () => {
+test("a card you are talking over holds up Archive in the Inbox, but not Settle in its chat", () => {
   const holds = (...cards) => { const t = { root: run("root", 1, { cards }), replies: [], related: [] }; return [settleHeld(t, t), !archivable(t, t)]; };
   const answered = card({ discussing: true, answer: { at: at(2), how: "settled", text: "", held: false } });
   assert.deepEqual([holds(card({ discussing: true })), holds(card({ discussing: true }), card()), holds(answered)], [[false, true], [true, true], [false, false]]);
@@ -102,7 +103,8 @@ test("a conversation is still going while someone is on it or it waits on you, a
     [chat(run("root", 1, { summary: "Which one?" })), "needsYou"],
     [chat(run("root", 1, { cards: [card()] })), "needsYou"],
     [chat(run("root", 1, { state: "failed" })), "needsYou"],
-    [chat(run("root", 1, { cards: [card({ discussing: true })] })), "discussing"],
+    [chat(run("root", 1, { cards: [card({ discussing: true })] })), "needsYou"],
+    [chat(run("root", 1, { cards: [card({ discussing: true })] }), [reply()]), "working"],
   ];
   assert.deepEqual(cases.map(([c]) => goingOn(c)), cases.map(([, want]) => want));
   const thread = { root: run("root", 1), replies: [], related: [] };
@@ -139,7 +141,7 @@ test("a row waits on you, or is being worked on, for as long as any conversation
     [row(run("other", 1, { cards: [card()] })), "needsYou"],
     [row(run("other", 1, { summary: "Which one?" })), "needsYou"],
     [row(run("other", 1, { state: "failed" })), "needsYou"],
-    [row(run("other", 1, { cards: [card({ discussing: true })] })), "discussing"],
+    [row(run("other", 1, { cards: [card({ discussing: true })] })), "needsYou"],
     [row(live("other", 1)), "working"],
     [row(run("other", 1, { cards: [card()] }), { snoozedUntil: "2026-03-03T09:00:00Z" }), null],
   ];

@@ -56,7 +56,8 @@ pub struct Card {
     /// What OmegaStar does when you go ahead: the card is its proposal, not an employee's ask.
     #[serde(default)]
     pub proposal: Option<Proposal>,
-    /// A pending decision under discussion stays open for revision but cannot be answered.
+    /// You are discussing it in its chat: it stays open, can still be answered, and its employee may revise it. What you
+    /// write in the chat never answers it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discussing: bool,
     /// Context for the opened decision. The inbox preview uses why.
@@ -371,7 +372,7 @@ pub enum AnswerHow {
     Replaced,
     /// The employee closed it: it was settled without you.
     Withdrawn,
-    /// You settled the chat while it was paused for discussion: neither a yes nor a no, so what you agreed there stands.
+    /// You settled the chat while you were talking it over: neither a yes nor a no, so what you agreed there stands.
     Settled,
 }
 

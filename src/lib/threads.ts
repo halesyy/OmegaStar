@@ -92,6 +92,16 @@ export type OpenCard = { run: Run; index: number; card: Card };
  *  `Card::is_open`. */
 export const isOpen = (c: Card): boolean => !c.answer && c.ask.type !== "news";
 
+/** An open card that waits on its employee for now: you asked about it, or are talking it over, and they are on it. It
+ *  waits on you again once they have replied. It can be answered all along. */
+export const withThem = (t: Thread, c: Card): boolean =>
+  isOpen(c) && threadBusy(t) && (!!c.discussing || t.replies.some((r) => !!r.aboutCard && isLive(r)));
+
+/** OmegaStar asks it, not an employee: whether to carry on with a piece of work (`work:<id>`), or to finish what a run's
+ *  stopped helpers left. Nobody picked an answer. */
+export const aboutWork = (c: Card): boolean => c.ask.type === "choices" && !!c.key?.startsWith("work:");
+export const fromOffice = (c: Card): boolean => aboutWork(c) || c.proposal?.type === "resume";
+
 /** The card an entry leads with: its first open card that is not a to-do (its to-dos sit under it), else its first
  *  open card, else its first card. */
 export function leadOf(cards: OpenCard[]): OpenCard {
@@ -107,6 +117,9 @@ export const openCards = (t: Thread): OpenCard[] =>
 export const isChat = (t: Thread): boolean => !t.root.archivedAt && (isTask(t) || !!t.root.steered ||
   t.replies.some((r) => r.aboutCard || (!r.omegaWrote && r.kind.type === "reply")) ||
   openCards(t).some((c) => c.card.discussing));
+
+/** The question a chat waits on you to answer, or null: none is asked, it is settled, or its employee is on it. */
+export const waitsOnReply = (t: Thread): string | null => (isChat(t) && !threadBusy(t) ? chatQuestion([t.root, ...t.replies]) : null);
 
 // Older clients sent discussion-only messages with this prefix.
 const LEGACY_NOTE = "Shared note (for discussion only)\n";
@@ -135,12 +148,12 @@ const heldBy = (thread: Thread, row: Thread, holds: (c: Card) => boolean): boole
   rowThreads(row).filter((x) => x.root.id !== thread.root.id && !talking(x)).concat(thread)
     .some((x) => openCards(x).some((c) => isOpen(c.card) && holds(c.card)));
 
-/** A card to answer holds up settling `thread`. One you paused to discuss does not: it closes with the chat, neither a
+/** A card to answer holds up settling `thread`. One you are talking over does not: it closes with the chat, neither a
  *  yes nor a no. Mirrors Rust `Office::settle_chat`. */
 export const settleHeld = (thread: Thread, row: Thread): boolean => heldBy(thread, row, (c) => !c.discussing);
 
-/** Archive in the Inbox can file `thread`, a thread of its row `row`, now: it is not working and no card holds it up. A
- *  paused card, which the Inbox does not show, holds it too, so only Settle in the chat closes that. Mirrors Rust
+/** Archive in the Inbox can file `thread`, a thread of its row `row`, now: it is not working and no card holds it up. One
+ *  you are talking over holds it too, so only Settle in the chat closes that. Mirrors Rust
  *  `Office::set_archived`. */
 export const archivable = (thread: Thread, row: Thread): boolean => !threadBusy(thread) && !heldBy(thread, row, () => true);
 

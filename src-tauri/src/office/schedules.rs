@@ -209,8 +209,10 @@ impl Office {
         if let Err(e) = self.bring_back_cards(now) {
             log!("bringing back the cards due by {now} failed: {e}");
         }
-        if let Err(e) = self.say_what_stands_still(now) {
-            log!("looking for work that stands still at {now} failed: {e}");
+        if self.look_for_still_work(now) {
+            if let Err(e) = self.ask_what_stands_still(now) {
+                log!("looking for work that stands still at {now} failed: {e}");
+            }
         }
         // Claim slots and queue their runs together. A later failure must not spend
         // an earlier slot or leave a condition registered that will never start.
@@ -263,10 +265,10 @@ impl Office {
                     None => {}
                 }
             }
-            // A check set in a conversation you are in, and not archived, comes back into it as its next turn.
+            // A check set in a conversation you had a hand in comes back into it as its next turn, settled since or not.
             let (mut checks, mut into) = (vec![], HashMap::new());
             for c in db.checks_to_run(now)? {
-                if let Some(t) = Self::set_in(&db, &c)?.filter(|t| t.root.archived_at.is_none() && inbox::yours(t)) {
+                if let Some(t) = Self::set_in(&db, &c)?.filter(threads::joined) {
                     into.insert(c.id.clone(), t);
                 }
                 checks.push(c);
@@ -334,14 +336,20 @@ impl Office {
         Ok(())
     }
 
+    /// Whether to look for work that stands still at `now`: it reads every run in the pieces that may, so once in
+    /// STILL_LOOK_MINUTES is enough.
+    fn look_for_still_work(&self, now: Ts) -> bool {
+        let mut looked = lock(&self.0.still_looked);
+        let due = looked.is_none_or(|t| now - t >= chrono::Duration::minutes(STILL_LOOK_MINUTES) || now < t);
+        if due {
+            *looked = Some(now);
+        }
+        due
+    }
+
     /// The thread of the run that set `c`, while that run and its thread's first run are still there.
     fn set_in(db: &Store, c: &Check) -> Result<Option<Thread>> {
-        let Some(id) = c.run_id.as_deref() else { return Ok(None) };
-        match Self::thread_in(db, id) {
-            Ok(t) => Ok(Some(t)),
-            Err(e) if e.code == crate::error::ErrorCode::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
+        c.run_id.as_deref().map_or(Ok(None), |id| Self::thread_if_kept(db, id))
     }
 
     // ------------------------------------------------------------------ checks
@@ -699,6 +707,8 @@ fn condition_line(log: Option<&ConditionLog>, tz: &chrono_tz::Tz) -> String {
 /// Minutes a running check run keeps its employee's later checks waiting. After that the next due check starts
 /// beside it, so one long check (a lane on a test machine) never holds every later one for hours.
 const CHECK_SLOT_MINUTES: i64 = 30;
+/// Minutes between looks for work that stands still (`work_lines::stood_still`).
+const STILL_LOOK_MINUTES: i64 = 10;
 
 /// `r`, one of an employee's active runs, keeps their next due check waiting at `now`: a check run that is queued,
 /// or has run for less than `CHECK_SLOT_MINUTES`. Pure.
@@ -2369,7 +2379,8 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         let listing = finished(&ada, task("Ship the listing"), false);
         let live = set(&listing, "Did the listing go live?");
         let sweep = set(&finished(&bo, RunKind::Manual, false), "Did signups move?");
-        let done = set(&finished(&cy, task("Fix the price"), true), "Did the price update?");
+        let settled = finished(&cy, task("Fix the price"), true);
+        let done = set(&settled, "Did the price update?");
         let queued = |e: &Employee| office.db().active_runs_of(&e.id).unwrap();
 
         office.tick(t).unwrap();
@@ -2380,7 +2391,17 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         assert_eq!(office.db().run(&turn.id).unwrap().unwrap().session, listing.id, "it resumes the conversation");
         assert_eq!(office.thread(&listing.id).unwrap().replies.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![turn.id.clone()]);
         assert_eq!(queued(&bo)[0].kind.check_id(), Some(sweep.id.as_str()), "set outside a conversation, it runs on its own");
-        assert_eq!(queued(&cy)[0].kind.check_id(), Some(done.id.as_str()), "and so does one set in a conversation you marked done");
+        let back = queued(&cy).remove(0);
+        assert_eq!((back.reply_to(), back.check_id()), (Some(settled.id.as_str()), Some(done.id.as_str())), "one set in a conversation you marked done comes back into it too");
+        let end = |run: &Run| {
+            let over = Run { state: RunState::Succeeded, ended_at: Some(t), summary: Some("The price is live.".into()), ..run.clone() };
+            office.db().save_run(&over).unwrap();
+            office.surface_thread(&over).unwrap();
+            office.run(&settled.id).unwrap().archived_at.is_none()
+        };
+        assert!(!end(&back), "a check that is still open brings nothing to read, so the chat stays settled");
+        office.db().save_check(&Check { state: CheckState::Done, ..done.clone() }).unwrap();
+        assert!(end(&back), "once it is closed, its result brings the chat back");
 
         // The turn is the claim on that due date, even once it ended without closing the check and the conversation is done.
         let mut over = office.db().run(&turn.id).unwrap().unwrap().run;

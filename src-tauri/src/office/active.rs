@@ -11,7 +11,7 @@ use serde::Serialize;
 pub enum ActiveState {
     /// It asks you something.
     Yours,
-    /// A decision in it is paused while you discuss it.
+    /// You are talking a decision in it over.
     Discussing,
     Working,
     /// It starts when a slot frees up.
@@ -43,7 +43,7 @@ fn is_chat(t: &Thread) -> bool {
             || discussing(t))
 }
 
-/// A decision in it is paused while you discuss it.
+/// You are talking a decision in it over.
 fn discussing(t: &Thread) -> bool {
     t.turns().any(|r| r.cards.iter().any(|c| c.pending() && c.discussing))
 }

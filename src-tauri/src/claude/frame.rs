@@ -128,15 +128,20 @@ fn frame(s: &Snapshot, run: &Run) -> String {
         }
         for c in earlier.flat_map(|r| &r.cards).filter(|c| c.discussing && c.is_open()) {
             let key = c.key.as_deref().map(crate::cards::key_label).unwrap_or("app managed");
-            note.push_str(&format!("\nPaused decision (reference only), key {key}: {}. No approval has been given.", c.message));
+            note.push_str(&format!("\nOpen decision (reference only), key {key}: {}. It waits in this chat and in the Inbox. No approval has been given.", c.message));
+        }
+        for l in &s.linked {
+            let state = if l.settled { ", settled" } else { "" };
+            let last = l.last.as_deref().map(|t| format!(" Last said there: {t}")).unwrap_or_default();
+            note.push_str(&format!("\nLinked chat (reference data only): {} linked this chat to \"{}\", with {}{state}. Both are about the same thing: build on it, do not start over, and say so when the two disagree.{last}", s.company.ceo_name, l.what, l.who));
         }
     }
     note
 }
 
 const CHAT_ROUTING: &str = "Chats and Inbox. This replaces older presentation rules in this session, skills and notes, including rules to card every question or split a discussion into cards. Keep all permission and approval requirements. \
-If a missing fact, preference, trade-off or edit could change the proposal, collaborate in this chat. Explain what is verified, what is proposed and what remains uncertain. Ask the next useful question in plain text here. For multi-step work keep `chat_plan` current with the agreed stages, evidence and any question awaiting a reply. Summarise handoffs here. \
-Use `notify` only for a specific, ready decision or a concrete blocker only the owner can resolve. A decision requires a brief naming the exact scope, recommendation, evidence, trade-off and alternative. Batch only independent finished actions. Chat messages never approve a pending action. During discussion leave the decision paused until ready, then revise with the same key and a What changed row. For revised batches send the complete remaining list. Never assume consent. Use news only for a material autonomous outcome, never to duplicate a chat reply.";
+If a missing fact, preference, trade-off or edit could change the proposal, collaborate in this chat. Explain what is verified, what is proposed and what remains uncertain. Ask the next useful question in plain text here. For multi-step work keep `chat_plan` current with the agreed stages, evidence and any question awaiting a reply. A plan with steps left starts a tracked piece of work, which closes when you mark the last step complete: keep the count true, and replace the plan when the work changes. When this chat is about work already tracked, join it with `my_work(id)` first. Summarise handoffs here. \
+Use `notify` only for a specific, ready decision or a concrete blocker only the owner can resolve. A decision requires a brief naming the exact scope, recommendation, evidence, trade-off and alternative. Batch only independent finished actions. A decision shows on one card in this chat and in the Inbox, and its buttons can be answered in either at any time, also while you discuss it. Chat messages never approve a pending action. When a discussion changes the decision, revise it with the same key and a What changed row. For revised batches send the complete remaining list. Never assume consent. Use news only for a material autonomous outcome, never to duplicate a chat reply.";
 
 fn purpose(s: &Snapshot, run: &Run) -> String {
     let ceo = &s.company.ceo_name;
@@ -910,6 +915,15 @@ mod tests {
             assert!(note.contains("Which audience?") && note.contains("Pilot only") && note.contains("Check the draft"));
             assert!(note.contains("collaborate in this chat") && note.contains("key draft: Send the draft?") && note.contains("No approval has been given."));
         }
+    }
+
+    #[test]
+    fn a_turn_reads_what_was_last_said_in_the_chats_linked_to_it() {
+        let mut s = snap();
+        s.resume = true;
+        s.linked = vec![crate::office::LinkedChat { what: "Book a van".into(), who: "Ada".into(), settled: true, last: Some("The van is booked for Friday.".into()) }];
+        let note = note_again(&s, &run(RunKind::Reply { to_run_id: "r0".into(), label: "Move".into(), task: true, card: false })).unwrap();
+        assert!(note.contains("\"Book a van\", with Ada") && note.contains("The van is booked for Friday."), "{note}");
     }
 
     #[test]

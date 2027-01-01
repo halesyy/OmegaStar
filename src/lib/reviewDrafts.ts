@@ -21,10 +21,10 @@ export function saveReview(id: string, index: number, draft: ReviewDraft | null)
   storageSet(key(id, index), draft ? JSON.stringify(draft) : "");
 }
 
-/** Only comments can be copied into chat. Ticks stay in the Inbox. */
+/** Your comments on the lists still open in `runs`, to talk over in a message. Ticks never go in one. */
 export function reviewNotes(runs: Run[]): string {
   return runs.flatMap((run) => run.cards.flatMap((c, index) => {
-    if (!c.discussing || c.answer || c.ask.type !== "items") return [];
+    if (c.answer || c.ask.type !== "items") return [];
     const { notes } = reviewDraft(run.id, index);
     return c.ask.items.flatMap((item) => {
       const note = notes?.[item.id]?.trim();

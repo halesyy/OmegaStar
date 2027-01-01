@@ -68,10 +68,10 @@ const scrollToEnd = (p) => p.evaluate(() => {
   }
 });
 
-/** Discuss pauses a decision and opens its original chat. Only Resume review takes it back to the Inbox. */
+/** Discuss opens the chat a decision came from, with its card there too. */
 const discussCard = async (p) => {
   await p.getByRole("button", { name: "Discuss", exact: true }).click();
-  await p.getByRole("button", { name: "Resume review" }).waitFor();
+  await p.locator(".chat-card").first().waitFor();
 };
 
 /** Opens the first notes file a reply names in the reader beside it. */
@@ -204,11 +204,16 @@ const SHOTS = [
   S("inbox", "inbox", "full", "#/inbox"),
   S("inbox", "inbox-entry-open", "full", "#/inbox", { act: (p) => p.locator(".inbox-list .item-title").first().click() }),
   S("inbox", "card-discussion", "full", "#/inbox/inbox/triage-1:cards", { act: discussCard }),
-  S("inbox", "card-resumed", "full", "#/inbox/inbox/triage-1:cards", { act: async (p) => {
-    await discussCard(p);
-    await p.getByRole("button", { name: "Resume review" }).click();
-    await p.getByRole("button", { name: "Discuss", exact: true }).waitFor();
+  S("inbox", "card-own-words", "full", "#/inbox/inbox/pg-1:cards", { act: (p) => p.locator("[data-card-reply]").first().fill("Could it wait until after the price change?") }),
+  S("inbox", "chat-waiting", "full", "#/inbox/inbox/slow-1:chat"),
+  S("inbox", "work-not-moving", "full", "#/inbox/inbox/videos-1:cards"),
+  S("conversation", "thread-link", "full", "#/chat/juniper/thread~plan-1", { act: async (p) => {
+    // The panel opens by itself only where there is room beside the chat.
+    const link = p.getByRole("button", { name: "Link a chat" });
+    if (!await link.isVisible()) await p.getByRole("button", { name: /^Work( \d|$)/ }).click();
+    await link.click();
   } }),
+  S("conversation", "thread-card", "full", "#/chat/mae/thread~refund-1"),
   S("inbox", "card-skill-rewrite", "full", "#/inbox", { act: (p) => p.locator('[data-row="tidy-skill-1:cards"]').click() }),
   S("inbox", "inbox-keys", "full", "#/inbox", { act: (p) => p.keyboard.press("?") }),
   S("inbox", "proposal-sheet", "full", "#/inbox/inbox/prop-noor", { act: (p) => p.getByRole("button", { name: "Review & hire" }).click() }),

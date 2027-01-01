@@ -271,7 +271,7 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
     for whole in [&needs_you, &tasks, &replies, &linked] {
         assert!(!whole.lines().any(|step| step.trim() == "SCAN runs" || step.trim() == "SCAN r"), "{whole}");
     }
-    let quiet = plan(&db, work::QUIET_WORK, 3);
+    let quiet = plan(&db, work::QUIET_WORK, 1);
     assert_eq!(quiet.matches("USING INDEX runs_by_work").count(), 2, "{quiet}");
     let w = vec!["w1".to_string(), "w2".to_string()];
     assert_eq!(ids(&db.runs_in_work(&w).unwrap()), ids(&[joined]));
