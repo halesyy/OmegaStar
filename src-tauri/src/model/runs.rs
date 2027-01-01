@@ -340,7 +340,8 @@ pub struct Run {
     /// When you last replied to this report from the Inbox.
     #[serde(default)]
     pub replied_at: Option<Ts>,
-    /// You wrote into it while it worked, or asked about one of its cards. Keep it reachable in Chats.
+    /// You wrote into it while it worked, or asked about one of its cards. On a thread's first run it keeps the thread
+    /// reachable in Chats; on any turn still going it says your words are in it (`Run::has_your_words_since`).
     #[serde(default)]
     pub steered: bool,
     /// A question about a card leaves it open. A later tap can still file the thread.
@@ -501,6 +502,22 @@ impl Run {
             owed: vec![],
             work: None,
         }
+    }
+
+    /// When this run put its card `c` to you. A card with no time of its own counts from the run's end.
+    pub fn asked_at(&self, c: &Card) -> Option<Ts> {
+        c.asked_at.or(self.ended_at)
+    }
+
+    /// Something you wrote in the thread after `asked` is with this turn, queued or working. A question asked on a card,
+    /// and what OmegaStar or a colleague wrote, is not.
+    pub fn has_your_words_since(&self, asked: Option<Ts>) -> bool {
+        !self.state.is_finished() && (self.steered || (self.your_reply_since(asked) && !self.about_card))
+    }
+
+    /// You started this turn by replying after `asked`. A reply that was already waiting its turn by then answers nothing.
+    pub fn your_reply_since(&self, asked: Option<Ts>) -> bool {
+        matches!(self.kind, RunKind::Reply { .. }) && !self.omega_wrote && asked.is_some_and(|at| self.created_at > at)
     }
 
     /// The cards still waiting on your answer. Unseen news waits on nothing, so it holds back no answer and no Done.

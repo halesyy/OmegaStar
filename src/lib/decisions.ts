@@ -45,7 +45,7 @@ function rowDecisions<T extends { thread: Thread }>(item: T): Decision<T>[] {
     if (question) out.push({ type: "chat", id: `${latestFinished(x).id}:chat`, item, thread: x, run: latestFinished(x), question });
     for (const run of [...x.replies].reverse().concat(x.root)) {
       if (isLive(run)) continue;
-      const pending = unsent(run).filter((c) => !withThem(x, c.card) && !(question && c.card.discussing));
+      const pending = unsent(run).filter((c) => !withThem(x, c) && !(question && c.card.discussing));
       // Material outcomes stand on their own, even beside an action in the very same run.
       for (const c of pending.filter((c) => c.card.ask.type === "news" && !c.card.answer)) {
         out.push({ type: "card", id: `${run.id}:news:${c.index}`, item, thread: x, run, cards: [c], also: [], differ: [], joined: [] });

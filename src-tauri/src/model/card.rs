@@ -56,8 +56,7 @@ pub struct Card {
     /// What OmegaStar does when you go ahead: the card is its proposal, not an employee's ask.
     #[serde(default)]
     pub proposal: Option<Proposal>,
-    /// You are discussing it in its chat: it stays open, can still be answered, and its employee may revise it. What you
-    /// write in the chat never answers it.
+    /// You are discussing it in its chat: it stays open, can still be answered, and its employee may revise it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discussing: bool,
     /// Context for the opened decision. The inbox preview uses why.
@@ -68,6 +67,9 @@ pub struct Card {
     /// When OmegaStar put this line on a turn that had already ended (`office::work_lines`). None on a card its own run raised.
     #[serde(default)]
     pub said_at: Option<Ts>,
+    /// When its run put it to you, or last revised it (`Office::ask_card`). None on one OmegaStar raised or kept from before this.
+    #[serde(default)]
+    pub asked_at: Option<Ts>,
 }
 
 /// One of a card's files to compare: a short label shown above it, and its full path.
@@ -121,6 +123,7 @@ impl Card {
             brief: vec![],
             edited: false,
             said_at: None,
+            asked_at: None,
         }
     }
 
@@ -132,6 +135,14 @@ impl Card {
     /// Open and not paused while you discuss it, so it needs your answer before its chat can be settled.
     pub fn asks_now(&self) -> bool {
         self.is_open() && !self.discussing
+    }
+
+    /// A reply in the chat can settle it: an employee's own decision or question. A chore or a to-do is settled by doing
+    /// it, and a proposal by its button, which makes the change. Mirrors `takesWords` in `lib/threads.ts`.
+    pub fn takes_words(&self) -> bool {
+        self.proposal.is_none()
+            && self.key.as_deref().is_some_and(|k| k.starts_with(ASK))
+            && matches!(self.ask, CardAsk::Choices { .. } | CardAsk::Items { .. } | CardAsk::Question)
     }
 
     /// A revision must identify its changes before it can supersede a paused decision.
@@ -155,7 +166,7 @@ impl Card {
     }
 
     /// Still waiting on you: no answer yet, or put off with Later. A newer card about the same thing replaces it,
-    /// `close_ask` withdraws it, and any answer settles it.
+    /// `close_ask` withdraws it or records your words as its answer, and any answer settles it.
     pub fn waiting(&self) -> bool {
         self.pending() || self.put_off()
     }
@@ -361,7 +372,8 @@ pub struct CardAnswer {
 pub enum AnswerHow {
     /// You pressed one of its buttons.
     Tapped,
-    /// You answered in your own words on the card. An older build counted any reply in the thread as one.
+    /// You answered in your own words: on the card, or in its chat, where its employee recorded them
+    /// (`Office::answer_ask_tool`). An older build counted any reply in the thread as one.
     Typed,
     /// You pressed Later (Not now): busy, not a no. The card comes back once by itself (`Card::back_at`), then is parked.
     /// On a chore it sends nothing and never comes back: the employee reads it in their next run's note.
@@ -449,7 +461,7 @@ mod tests {
             json!({
                 "message": "Boost it?", "why": null, "key": null, "file": null, "files": [], "link": null, "images": [],
                 "ask": { "type": "choices", "choices": ["Not now", "Try it"], "recommended": 0, "details": [] }, "answer": null,
-                "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": [], "edited": false, "saidAt": null
+                "backAt": null, "timesBack": 0, "parked": false, "proposal": null, "brief": [], "edited": false, "saidAt": null, "askedAt": null
             })
         );
         assert_eq!(serde_json::from_value::<Card>(v).unwrap(), card);

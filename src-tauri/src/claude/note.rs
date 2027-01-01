@@ -425,7 +425,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
         waiting.push(format!("Card to {ceo} since {}, not answered yet{key}: {}", office_time(*at, tz), clip(&one_line(&c.message), 300)));
     }
     if cards.iter().any(|(_, c)| !matches!(c.ask, CardAsk::Chore { .. })) {
-        waiting.push(format!("A card settled without {ceo} gets `close_ask(key, reason)`; one still needed stays as it is: do not ask it again."));
+        waiting.push(format!("A card settled without {ceo} gets `close_ask(key, reason)`, and one their words in its chat answer gets `close_ask(key, words)`; one still needed stays as it is: do not ask it again."));
     }
     for (r, who) in o.waiting_on.iter().filter(|(r, _)| new(r.created_at)) {
         let kind = r.kind.as_str();

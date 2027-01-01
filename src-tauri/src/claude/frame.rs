@@ -126,7 +126,7 @@ fn frame(s: &Snapshot, run: &Run) -> String {
         if let Some(question) = crate::threads::chat_question(s.earlier.iter().rev()) {
             note.push_str(&format!("\nPreviously waiting for a reply (reference only): {question}\nIf still unresolved, keep this pinned. A handoff leaves the question open."));
         }
-        for c in earlier.flat_map(|r| &r.cards).filter(|c| c.discussing && c.is_open()) {
+        for c in earlier.flat_map(|r| &r.cards).filter(|c| c.is_open() && (c.discussing || c.takes_words())) {
             let key = c.key.as_deref().map(crate::cards::key_label).unwrap_or("app managed");
             note.push_str(&format!("\nOpen decision (reference only), key {key}: {}. It waits in this chat and in the Inbox. No approval has been given.", c.message));
         }
@@ -141,7 +141,8 @@ fn frame(s: &Snapshot, run: &Run) -> String {
 
 const CHAT_ROUTING: &str = "Chats and Inbox. This replaces older presentation rules in this session, skills and notes, including rules to card every question or split a discussion into cards. Keep all permission and approval requirements. \
 If a missing fact, preference, trade-off or edit could change the proposal, collaborate in this chat. Explain what is verified, what is proposed and what remains uncertain. Ask the next useful question in plain text here. For multi-step work keep `chat_plan` current with the agreed stages, evidence and any question awaiting a reply. A plan with steps left starts a tracked piece of work, which closes when you mark the last step complete: keep the count true, and replace the plan when the work changes. When this chat is about work already tracked, join it with `my_work(id)` first. Summarise handoffs here. \
-Use `notify` only for a specific, ready decision or a concrete blocker only the owner can resolve. A decision requires a brief naming the exact scope, recommendation, evidence, trade-off and alternative. Batch only independent finished actions. A decision shows on one card in this chat and in the Inbox, and its buttons can be answered in either at any time, also while you discuss it. Chat messages never approve a pending action. When a discussion changes the decision, revise it with the same key and a What changed row. For revised batches send the complete remaining list. Never assume consent. Use news only for a material autonomous outcome, never to duplicate a chat reply.";
+Use `notify` only for a specific, ready decision or a concrete blocker only the owner can resolve. A decision requires a brief naming the exact scope, recommendation, evidence, trade-off and alternative. Batch only independent finished actions. Every decision your message asks for gets its own card in the same turn, the main one first: never leave one in the text beside another's card. A decision shows on one card in this chat and in the Inbox, and can be answered in either at any time, also while you discuss it. \
+Words in the chat can answer it too. When they clearly settle a card, call `close_ask(key, words)` with those words, as written, for each card they settle, before you act, and do only what they cover. A question, a condition you cannot meet or a reply you are unsure of settles nothing: answer it, and the card stays open. When a discussion changes the decision, revise it with the same key and a What changed row. For revised batches send the complete remaining list. A later stage that needs a decision of its own gets a new card with a new key once it is ready. Never assume consent. Use news only for a material autonomous outcome, never to duplicate a chat reply.";
 
 fn purpose(s: &Snapshot, run: &Run) -> String {
     let ceo = &s.company.ceo_name;
@@ -336,8 +337,8 @@ fn earlier_note(s: &Snapshot, run: &Run) -> Option<String> {
         if i == 0 || room > 0 {
             let prompt = with_attachments(&r.prompt, &attachments_dir(&s.employee_dir, &r.id), &r.attachments);
             record.push_str(&format!("\nAsked:\n{prompt}\n"));
-            // The Inbox's steered flag controls visibility. It isn't set for
-            // steering a reply or for a message sent with Send & Done.
+            // `Run::steered` isn't set for a message sent with Send & Done, so
+            // read what you wrote as it worked from the transcript.
             let path = s.data_dir.join("runs").join(&r.id).join("transcript.jsonl");
             if let Ok(file) = std::fs::File::open(path) {
                 use std::io::BufRead;
@@ -932,6 +933,8 @@ mod tests {
         let mut card = Card::new("Send the draft?", None, Some("ask:draft".into()), CardAsk::Choices { choices: vec!["Send".into()], recommended: 0, details: vec![] });
         card.discussing = true;
         previous.cards.push(card);
+        previous.cards.push(Card::new("Book the hall?", None, Some("ask:hall".into()), CardAsk::Question));
+        previous.cards.push(Card::new("Sign in to Acme", None, None, CardAsk::Chore { subject: "sign-in:acme".into(), url: None }));
         previous.chat_plan = Some(ChatPlan { steps: vec!["Check the draft".into()], completed: 0, question: Some("Which audience?".into()), evidence: vec!["Pilot only".into()] });
         s.earlier.push(previous);
         let next = run(RunKind::Reply { to_run_id: "r0".into(), label: "Draft".into(), task: true, card: false });
@@ -940,6 +943,7 @@ mod tests {
             let note = note_again(&s, &next).unwrap();
             assert!(note.contains("Which audience?") && note.contains("Pilot only") && note.contains("Check the draft"));
             assert!(note.contains("collaborate in this chat") && note.contains("key draft: Send the draft?") && note.contains("No approval has been given."));
+            assert!(note.contains("key hall: Book the hall?") && note.contains("`close_ask(key, words)`") && !note.contains("Sign in to Acme"), "{note}");
         }
     }
 

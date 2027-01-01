@@ -81,6 +81,10 @@ button.work-row:hover .work-row-t { text-decoration: underline; text-underline-o
 .chat-card-head { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--live); }
 .chat-record { margin: 8px 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .chat-record svg, .chat-record .btn { flex: none; }
+.chat-replied summary { cursor: pointer; list-style: none; }
+.chat-replied summary::-webkit-details-marker { display: none; }
+.chat-replied summary:hover { color: var(--ink-2); }
+.chat-replied[open] .chat-replied-chev { transform: rotate(90deg); }
 @container workspace (max-width: 819px) {
   .chat-plan { position: absolute; inset: 0 0 0 auto; z-index: 3; width: min(330px, 94%); box-shadow: var(--shadow-float); }
 }

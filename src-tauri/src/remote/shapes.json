@@ -342,6 +342,7 @@
                 "type": "string",
                 "verb": "string"
               },
+              "askedAt": "null",
               "backAt": "null",
               "brief": [
                 {
@@ -814,6 +815,7 @@
             "recommended": "number",
             "type": "string"
           },
+          "askedAt": "null",
           "backAt": "null",
           "brief": [
             {

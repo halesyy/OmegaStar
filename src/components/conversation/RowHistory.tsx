@@ -104,7 +104,7 @@ function HistoryRow({ x, lead, employees, people }: { x: Thread; lead: boolean; 
           {failed ? <Icon name="alert" size={13} className="hist-attn" /> : null}
           <span>{text}</span>
         </span>
-        {e ? asking.map((run) => <div key={run.id} className="hist-card"><RunCards run={run} e={e} /></div>) : null}
+        {e ? asking.map((run) => <div key={run.id} className="hist-card"><RunCards run={run} e={e} turns={[x.root, ...x.replies]} /></div>) : null}
       </div>
       <span className="hist-when" title={dateLong(r.endedAt ?? r.createdAt)}>{relTime(r.endedAt ?? r.createdAt)}</span>
       <button className="btn btn-ghost btn-sm btn-icon" data-tip="Open run" aria-label="Open run" onClick={() => openRun(r.id)}><Icon name="arrowRight" size={13} /></button>

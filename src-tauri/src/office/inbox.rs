@@ -715,7 +715,7 @@ impl Office {
         }
         // `askedText` in src/lib/threads.ts uses this line ending to find the original question.
         let message = claude::clip(&card.message, 300);
-        let prompt = format!("About your card \"{message}\", which stays open until I answer it:\n\n{text}");
+        let prompt = format!("{ABOUT_CARD}{message}\", which stays open until I answer it:\n\n{text}");
         self.reply_with(run_id, &prompt, false, vec![], vec![], ReplyBy::Question)
     }
 
@@ -824,7 +824,7 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             let t = Self::thread_in(&db, run_id)?;
             let mut root = t.root.clone();
             let e = db.employee(&root.employee_id)?.ok_or_else(|| AppError::not_found("that employee no longer works here"))?;
-            let at_work = speaks_to(&t).clone();
+            let mut at_work = speaks_to(&t).clone();
             // Sending and archiving counts as seeing the thread's news. One archived already keeps its time, which Undo
             // knows what archiving closed by.
             let at = now();
@@ -837,8 +837,13 @@ Approval covers only what is listed, so if something else is blocked, stop and s
                 // A report you wrote into as it worked waits for you like a reply, unless you sent it away.
                 root.steered |= !archive && at_work.id == root.id;
                 db.save_run(&root)?;
+                let later = at_work.id != root.id && by == ReplyBy::Ceo;
+                if later {
+                    at_work.steered = true;
+                    db.save_run(&at_work)?;
+                }
                 drop(db);
-                for r in std::iter::once(&root).chain(&turns) {
+                for r in std::iter::once(&root).chain(&turns).chain(later.then_some(&at_work)) {
                     self.sink().run_updated(r);
                 }
                 return Ok(at_work);
@@ -1114,6 +1119,9 @@ fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
     }
 }
 
+/// How a question about a card opens, up to the card's own question.
+pub(super) const ABOUT_CARD: &str = "About your card \"";
+
 /// How `card_reply_text` opens, up to the question.
 const YOUR_CARD: &str = "Your card: \"";
 
@@ -1140,7 +1148,7 @@ pub(super) fn asks_back(answer: &CardAnswer) -> bool {
 /// `text` has a question mark that is not inside a link. One that ends a link may be yours, so it counts. A word reads
 /// as a link when it names a protocol, or a dot in it runs straight on into more, as in `example.com`. Mirrored by
 /// `asks` in `threads.ts`. Pure.
-fn asks(text: &str) -> bool {
+pub(super) fn asks(text: &str) -> bool {
     let in_word = |c: char| c.is_alphanumeric();
     let is_link = |s: &str| s.contains("://") || s.split('.').skip(1).any(|p| p.starts_with(in_word));
     text.split_whitespace().any(|w| match (w.split_once('?'), w.rsplit_once('?')) {
@@ -2182,6 +2190,22 @@ mod tests {
         let both = "Your card: \"Boost the post?\"\nChose: Go.\n\nYour card: \"Post the recap?\"\nAnswered: \"Only on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If the scope is unclear, keep talking in chat before requesting a decision.";
         assert!(replies[0].prompt.ends_with(both), "{}", replies[0].prompt);
         assert_eq!(office.answer_card(&same.id, 0, CardReply::Text { text: "Again.".into() }).unwrap_err().message, "That card was already answered.");
+    }
+
+    #[tokio::test]
+    async fn a_reply_in_your_own_words_takes_a_decision_out_of_the_inbox_while_they_work() {
+        let dir = temp_dir("typed-reply");
+        let e = employee_named("Cy");
+        let report = two_cards(&e);
+        let office = held_office(&dir, &e, &[&report]).await;
+        let listed = || office.conversations().unwrap().inbox.contains(&report.id);
+        assert!(listed(), "two decisions wait on you");
+        let mut reply = office.reply_to_run(&report.id, "On the first, go ahead. Leave the second.", false, vec![]).unwrap();
+        assert!(!listed(), "your reply is on its way, so nothing waits on you");
+        assert!(office.run(&report.id).unwrap().cards.iter().all(Card::is_open), "what you meant is not guessed at");
+        (reply.state, reply.ended_at) = (RunState::Succeeded, Some(now()));
+        office.db().save_run(&reply).unwrap();
+        assert!(listed(), "they settled neither, so both are yours again");
     }
 
     #[tokio::test]

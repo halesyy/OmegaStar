@@ -125,6 +125,49 @@ pub fn close_key(raw: &str) -> Result<String> {
     })
 }
 
+/// The sentences of `said` that `words` quote, whole, so a quote cannot drop the "don't", the "if" or the question mark
+/// around it. Words match whatever the case, spacing, punctuation and quote marks. A quote that is a whole sentence
+/// means that one; any other can stand in several, each listed once. Pure.
+pub fn sentences_quoted(words: &str, said: &[String]) -> Vec<String> {
+    let plain = |s: &str| -> Vec<String> {
+        s.to_lowercase().split(|c: char| c.is_whitespace() || c.is_ascii_punctuation() || "‘’“”…–—".contains(c)).filter(|w| !w.is_empty()).map(String::from).collect()
+    };
+    let words = plain(words);
+    if words.is_empty() {
+        return vec![];
+    }
+    let mut found: Vec<String> = vec![];
+    for message in said {
+        let sentences = sentences(message);
+        let placed: Vec<(usize, String)> = sentences.iter().enumerate().flat_map(|(i, s)| plain(s).into_iter().map(move |w| (i, w))).collect();
+        for at in placed.windows(words.len()).filter(|at| at.iter().map(|(_, w)| w).eq(&words)) {
+            let whole = sentences[at[0].0..=at[at.len() - 1].0].join(" ");
+            if !found.contains(&whole) {
+                found.push(whole);
+            }
+        }
+    }
+    let exact: Vec<String> = found.iter().filter(|s| plain(s) == words).cloned().collect();
+    if exact.is_empty() { found } else { exact }
+}
+
+/// `text` cut after each full stop, question mark or exclamation mark that a space follows, and at each line's end. Pure.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = vec![];
+    for line in text.lines() {
+        let (mut start, mut ended) = (0, false);
+        for (i, c) in line.char_indices() {
+            if ended && c.is_whitespace() {
+                out.push(&line[start..i]);
+                start = i;
+            }
+            ended = ".!?…".contains(c) || (ended && "\"'’”)*_".contains(c));
+        }
+        out.push(&line[start..]);
+    }
+    out.into_iter().map(str::trim).filter(|s| !s.is_empty()).collect()
+}
+
 /// The card `notify`'s arguments ask for: exactly one of choices, items, chore, task, question and news, a short
 /// question, an optional why, and for anything but a chore a key naming what it is about. Any card may carry a
 /// link and up to three images, and any but a chore the file it is about (text, a video or a recording) or two to four
@@ -1300,6 +1343,28 @@ mod tests {
         assert_eq!(chore_subject("sign-in:app.example-bank.com").unwrap(), sign_in("app.example-bank.com"));
         for bad in ["gmail", "account", "sign-in:", "sign-in:acme/login", &format!("sign-in:{}", "a".repeat(41))] {
             assert_eq!(chore_subject(bad).unwrap_err().message, "chore must be 'chrome' or 'sign-in:<site>', for example 'sign-in:acme'.", "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_quote_stands_for_the_whole_sentences_it_came_from() {
+        let said = ["On point one, yes — please go ahead.\nOn “point two”, don't. Is the drive full?".to_string(), "Yes, if it fits in 2.5 GB! Yes.".to_string()];
+        let cases: [(&str, &[&str]); 12] = [
+            ("please go ahead", &["On point one, yes — please go ahead."]),
+            ("On \"point two\", don’t", &["On “point two”, don't."]),
+            ("don't is the drive", &["On “point two”, don't. Is the drive full?"]),
+            ("full", &["Is the drive full?"]),
+            ("it fits in 2.5", &["Yes, if it fits in 2.5 GB!"]),
+            ("yes", &["Yes."]),
+            ("on", &["On point one, yes — please go ahead.", "On “point two”, don't."]),
+            ("point three", &[]),
+            ("yes, go ahead", &[]),
+            ("ye", &[]),
+            ("", &[]),
+            ("—", &[]),
+        ];
+        for (words, whole) in cases {
+            assert_eq!(sentences_quoted(words, &said), whole, "{words}");
         }
     }
 
