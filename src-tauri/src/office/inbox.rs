@@ -2177,6 +2177,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reply_in_your_own_words_takes_a_decision_out_of_the_inbox_while_they_work() {
+        let dir = temp_dir("typed-reply");
+        let e = employee_named("Cy");
+        let report = two_cards(&e);
+        let office = held_office(&dir, &e, &[&report]).await;
+        let listed = || office.conversations().unwrap().inbox.contains(&report.id);
+        assert!(listed(), "two decisions wait on you");
+        let mut reply = office.reply_to_run(&report.id, "On the first, go ahead. Leave the second.", false, vec![]).unwrap();
+        assert!(!listed(), "your reply is on its way, so nothing waits on you");
+        assert!(office.run(&report.id).unwrap().cards.iter().all(Card::is_open), "what you meant is not guessed at");
+        (reply.state, reply.ended_at) = (RunState::Succeeded, Some(now()));
+        office.db().save_run(&reply).unwrap();
+        assert!(listed(), "they settled neither, so both are yours again");
+    }
+
+    #[tokio::test]
     async fn a_question_about_a_card_goes_now_and_keeps_it_open() {
         let dir = temp_dir("card-ask");
         let e = employee_named("Cy");

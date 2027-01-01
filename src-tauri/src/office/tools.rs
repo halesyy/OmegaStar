@@ -1890,6 +1890,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_turn_asks_every_decision_on_a_card_whichever_it_raises_first() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let talk = saved_run(&o.db, &ada, task("Tidy the archive"), "Free up the drive.", RunState::Succeeded, 5, None);
+        let office = held_office(&o).await;
+        let card = |key: &str, message: &str| json!({
+            "key": key, "message": message, "choices": [{"label":"Go ahead","recommended":true}], "brief": [{"label":"Scope","text":"The old files."}]
+        });
+        office.notify_tool(&talk.id, &ada, &card("films", "Move the old films to the Bin?")).unwrap();
+        let pin = json!({"steps":["Measure","Clear"], "completed":1, "question":"Shall I back up the photos first?"});
+        let refused = office.chat_plan_tool(&talk.id, &pin).unwrap_err().message;
+        assert!(refused.contains("films") && refused.contains("its own card"), "{refused}");
+        assert!(office.run(&talk.id).unwrap().chat_plan.is_none(), "a refused call changes nothing");
+        office.chat_plan_tool(&talk.id, &json!({"steps":["Measure","Clear"], "completed":1})).unwrap();
+        office.notify_tool(&talk.id, &ada, &card("photos", "Back up the photos first?")).unwrap();
+        let keys: Vec<_> = office.run(&talk.id).unwrap().cards.into_iter().filter_map(|c| c.key).collect();
+        assert_eq!(keys, ["ask:films", "ask:photos"]);
+    }
+
+    #[tokio::test]
     async fn an_update_and_a_revision_keep_their_own_scope_on_the_same_topic() {
         let o = office();
         let ada = employee(&o.db, "Ada", None);

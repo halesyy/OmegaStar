@@ -84,6 +84,32 @@ test("a card you asked about leaves the list while they answer, and comes back w
   }
 });
 
+test("a decision you reply to in your own words leaves the list while they work, and comes back if they did not take it as an answer", () => {
+  const typed = { kind: { type: "reply" }, state: "running", endedAt: null };
+  const wrote = { kind: { type: "answered" }, steered: true, state: "running", endedAt: null };
+  for (const [name, over] of [["a reply", typed], ["a reply still in the queue", { ...typed, state: "queued" }], ["typed into a turn at work", wrote]]) {
+    const item = row("archive", card("films", choices("Bin them")), card("backup", choices("Back it up")));
+    const [before] = inInbox([placed(item)]);
+    assert.deepEqual(before.cards.map((c) => c.card.key), ["ask:films", "ask:backup"], "both decisions are listed");
+    const reply = { ...row("next").thread.root, ...over };
+    item.thread.replies.push(reply);
+    assert.deepEqual(inInbox([placed(item)]), [], name);
+    Object.assign(reply, { state: "succeeded", endedAt: reply.createdAt, summary: "Which films do you mean." });
+    assert.deepEqual(inInbox([placed(item)]).map((d) => d.id), [before.id], name);
+  }
+});
+
+test("a decision stays listed while they work on something you did not write, and so does a chore you reply to", () => {
+  const on = (ask, over) => {
+    const item = row("archive", card("films", ask));
+    item.thread.replies.push({ ...row("next").thread.root, state: "running", endedAt: null, ...over });
+    return inInbox([placed(item)]).length;
+  };
+  assert.equal(on(choices("Bin them"), { kind: { type: "reply" }, omegaWrote: true }), 1, "a check that came due");
+  assert.equal(on(choices("Bin them"), { kind: { type: "answered" } }), 1, "a colleague's answer");
+  assert.equal(on({ type: "task", steps: "Unplug the drive." }, { kind: { type: "reply" } }), 1, "only you can do it, so only Done settles it");
+});
+
 test("a chat that ends on a question is one entry with the card you are talking over in it", () => {
   const item = row("release", { ...card("publish", choices("Publish")), discussing: true });
   item.thread.replies.push({ ...row("reply").thread.root, kind: { type: "reply" }, summary: "Two dates work.\nShall I book Monday?" });
