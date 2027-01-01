@@ -1,15 +1,9 @@
-/* OmegaStar design tokens: an ultramarine sidebar that is the team's home, black and white work surfaces, coral for
-   anything that needs you, heavy Inter Display on a strict grid.
+/* --live marks work in progress. --err marks failures and requests for attention.
+   Use --accent for the primary action and --sel for a selected row or option.
 
-   Two colours carry meaning and nothing else: --live (ultramarine, the brand) is "working", --err (coral) is "needs you"
-   or "failed". --accent is the primary action (black in light, white in dark); --sel is a selected row or option.
-
-   Employee pages (the `show` tool) are styled with these same variables: src-tauri embeds this file into every page.
-   Keep --ink --ink-2 --muted --faint --canvas --surface --raised --sunken --line --line-strong --live --ok --warn --err
-   (and each state's -soft) --font-ui --font-mono --r-card --r-inner defined, with the same meaning, in light and dark.
-
-   The dark set appears twice: once for [data-theme="dark"] and once for prefers-color-scheme when no theme is chosen.
-   Keep the two identical. */
+   The show tool embeds this file in employee pages. Keep the variables documented in src-tauri/src/mcp.rs
+   available in both themes. scripts/check-design.mjs checks those variables and verifies that the
+   explicit and system dark theme declarations match. */
 :root {
   color-scheme: light;
   --side: #1745d6;         /* ultramarine: the brand, and the team's home */
@@ -100,7 +94,7 @@
   --r-card: 6px;
   --r-inner: 4px;
   --r-input: 5px;
-  --r-pill: 999px;          /* avatars, filter chips and status pills only */
+  --r-pill: 999px;
 
   /* Motion. Nothing moves unless state changes: no pulses, no breathing dots, no idle loops. */
   --ease: cubic-bezier(0.3, 0, 0, 1);              /* controls answering: a quick start and a long settle */
@@ -223,7 +217,7 @@
     --err-soft: #2d1610;
     --scrim: rgb(0 0 0 / 0.6);
     --shadow-float: 0 0 0 1px #2e3441, 0 16px 36px -14px rgb(0 0 0 / 0.8);
-  --float: #161a21;
+    --float: #161a21;
     --av-bg-l: 0.32;
     --av-bg-c: 0.06;
     --av-fg-l: 0.9;

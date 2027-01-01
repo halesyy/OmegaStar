@@ -158,7 +158,7 @@ export function UsageScreen() {
                         {schedules.map((r) => (
                           <button key={r.scheduleId} className="use-sub" onClick={() => openMember(e.id, "work", `sched~${r.scheduleId}`)}>
                             <span className="use-sub-main">
-                              <span className="use-sub-name"><span className="use-sub-label">{r.label}</span>{r.line ? <RoutineTags tags={routineTags(r.line)} /> : null}</span>
+                              <span className="use-sub-name"><span>{r.label}</span>{r.line ? <RoutineTags tags={routineTags(r.line)} /> : null}</span>
                               {r.line ? <RoutineWords className="use-sub-what" parts={joinCounts(routineCounts(r.line, now, zone))} /> : null}
                             </span>
                             <span className="use-runs num">{plural(r.runs, "run")}</span>

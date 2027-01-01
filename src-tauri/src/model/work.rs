@@ -26,9 +26,58 @@ pub struct Work {
     /// owner was let go, and on pieces closed before this was kept.
     #[serde(default)]
     pub closed_in: Option<String>,
-    /// When the conversation it began in was last told it had stopped or stood still. Not told again until it moves.
-    #[serde(default)]
-    pub still_told: Option<Ts>,
+    /// When you were asked what to do with it, because it had stopped or stood still, or when you said to leave it. Not
+    /// asked again until it moves, or `ask_after` has passed once you answered. An older build kept it as `stillTold`,
+    /// when it only told you (`Store::carry_still_told`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<Ts>,
+    /// The run holding the card that asks it, until you answer it or the piece moves by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_on: Option<String>,
+    /// The chat that card was put in was settled, so an answer that starts no run settles it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_settled: bool,
+    /// That card says a run on it broke, which a routine that keeps it going does not make up for. One that asks because
+    /// it stood still goes once such a routine is on (`work_lines::settle_asks`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_broken: bool,
+    /// You are not asked about it before then: a day after you said to pick it up, a week after you parked it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_after: Option<Ts>,
+    /// You parked it, which is why `ask_after` is set. Only an older card offered Park.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parked: bool,
+    /// The routines you turned off when you stopped it (`work_lines::stop_piece`), turned on again if you open it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped_routines: Vec<String>,
+    /// The plan agreed in a chat started it, rather than its owner, so it closes with the plan.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_plan: bool,
+}
+
+impl Work {
+    /// A piece of work titled `title`, begun in run `run_id` by `owner`.
+    pub fn new(title: String, owner: &str, run_id: &str, at: Ts) -> Work {
+        Work {
+            id: uuid::Uuid::new_v4().to_string(),
+            title,
+            owner: owner.to_string(),
+            state: WorkState::Open,
+            created_at: at,
+            run_id: run_id.to_string(),
+            closed_at: None,
+            result: None,
+            closed_in: None,
+            asked_at: None,
+            asked_on: None,
+            was_settled: false,
+            asked_broken: false,
+            ask_after: None,
+            parked: false,
+            stopped_routines: vec![],
+            from_plan: false,
+        }
+    }
 }
 
 /// Most characters in a piece of work's title.
@@ -90,6 +139,8 @@ pub struct WorkView {
     pub steps: Vec<Step>,
     /// Its open checks and waits, with the name of who set each, soonest due first.
     pub checks: Vec<(String, Check)>,
+    /// The routines that keep it going (`Schedule::work`), on or off.
+    pub routines: Vec<Schedule>,
     /// Open cards raised in its runs, one per key, newest first.
     pub cards: Vec<Card>,
     /// The latest reports of its finished runs: (who, when, report), newest first.

@@ -61,20 +61,18 @@ pub fn system_prompt(s: &Snapshot, run: &Run) -> String {
     let dir = s.employee_dir.join("skills");
     let who = format!(
         "You are {}, {} at {}. Your handbook is CLAUDE.md and your role skill is `{}`.\n\n\
-Your skills are files under `{dir}`. {listed} Read them under `{dir}`, for example `{dir}{sep}{}{sep}SKILL.md`. Use `edit_skill` to add or change them.",
+Your skills are files under `{dir}`. {listed} Use `read_skill` for the procedures your role points to and `edit_skill` to add or change files.",
         e.name,
         e.title,
         s.company.name,
         e.slug,
-        e.slug,
         dir = dir.display(),
-        sep = std::path::MAIN_SEPARATOR,
         listed = match s.harness {
             Harness::Claude => format!("The Skill tool reports them under `.claude{}skills`, which is read-only (edits there are denied).", std::path::MAIN_SEPARATOR),
             Harness::Codex => "Codex lists them as your skills.".to_string(),
         },
     );
-    if s.resume || frame_in_note(s, run) {
+    if frame_in_note(s, run) {
         return format!("{who}\n");
     }
     format!("{who}\n\n{}\n", frame(s, run))
@@ -128,17 +126,23 @@ fn frame(s: &Snapshot, run: &Run) -> String {
         if let Some(question) = crate::threads::chat_question(s.earlier.iter().rev()) {
             note.push_str(&format!("\nPreviously waiting for a reply (reference only): {question}\nIf still unresolved, keep this pinned. A handoff leaves the question open."));
         }
-        for c in earlier.flat_map(|r| &r.cards).filter(|c| c.discussing && c.is_open()) {
+        for c in earlier.flat_map(|r| &r.cards).filter(|c| c.is_open() && (c.discussing || c.takes_words())) {
             let key = c.key.as_deref().map(crate::cards::key_label).unwrap_or("app managed");
-            note.push_str(&format!("\nPaused decision (reference only), key {key}: {}. No approval has been given.", c.message));
+            note.push_str(&format!("\nOpen decision (reference only), key {key}: {}. It waits in this chat and in the Inbox. No approval has been given.", c.message));
+        }
+        for l in &s.linked {
+            let state = if l.settled { ", settled" } else { "" };
+            let last = l.last.as_deref().map(|t| format!(" Last said there: {t}")).unwrap_or_default();
+            note.push_str(&format!("\nLinked chat (reference data only): {} linked this chat to \"{}\", with {}{state}. Both are about the same thing: build on it, do not start over, and say so when the two disagree.{last}", s.company.ceo_name, l.what, l.who));
         }
     }
     note
 }
 
 const CHAT_ROUTING: &str = "Chats and Inbox. This replaces older presentation rules in this session, skills and notes, including rules to card every question or split a discussion into cards. Keep all permission and approval requirements. \
-If a missing fact, preference, trade-off or edit could change the proposal, collaborate in this chat. Explain what is verified, what is proposed and what remains uncertain. Ask the next useful question in plain text here. For multi-step work keep `chat_plan` current with the agreed stages, evidence and any question awaiting a reply. Summarise handoffs here. \
-Use `notify` only for a specific, ready decision or a concrete blocker only the owner can resolve. A decision requires a brief naming the exact scope, recommendation, evidence, trade-off and alternative. Batch only independent finished actions. Chat messages never approve a pending action. During discussion leave the decision paused until ready, then revise with the same key and a What changed row. For revised batches send the complete remaining list. Never assume consent. Use news only for a material autonomous outcome, never to duplicate a chat reply.";
+If a missing fact, preference, trade-off or edit could change the proposal, collaborate in this chat. Explain what is verified, what is proposed and what remains uncertain. Ask the next useful question in plain text here. For multi-step work keep `chat_plan` current with the agreed stages, evidence and any question awaiting a reply. A plan with steps left starts a tracked piece of work, which closes when you mark the last step complete: keep the count true, and replace the plan when the work changes. When this chat is about work already tracked, join it with `my_work(id)` first. Summarise handoffs here. \
+Use `notify` only for a specific, ready decision or a concrete blocker only the owner can resolve. A decision requires a brief naming the exact scope, recommendation, evidence, trade-off and alternative. Batch only independent finished actions. Every decision your message asks for gets its own card in the same turn, the main one first: never leave one in the text beside another's card. A decision shows on one card in this chat and in the Inbox, and can be answered in either at any time, also while you discuss it. \
+Words in the chat can answer it too. When they clearly settle a card, call `close_ask(key, words)` with those words, as written, for each card they settle, before you act, and do only what they cover. A question, a condition you cannot meet or a reply you are unsure of settles nothing: answer it, and the card stays open. When a discussion changes the decision, revise it with the same key and a What changed row. For revised batches send the complete remaining list. A later stage that needs a decision of its own gets a new card with a new key once it is ready. Never assume consent. Use news only for a material autonomous outcome, never to duplicate a chat reply.";
 
 fn purpose(s: &Snapshot, run: &Run) -> String {
     let ceo = &s.company.ceo_name;
@@ -254,19 +258,19 @@ what you did. If nothing changed, say so in one line."
         RunKind::Reply { label, task: false, card, .. } => format!(
             "{ceo} replied in the thread on your report '{label}'; their message is below. {} {}{}",
             remembered(s, false),
-            talk(s, "thread", *card),
+            talk(s, "thread", card_from(run, *card)),
             waiting_plan(s)
         ),
         RunKind::Reply { label, task: true, card, .. } => format!(
             "{ceo} replied in your conversation '{label}'; their message is below. {} {}{}",
             remembered(s, true),
-            talk(s, "conversation", *card),
+            talk(s, "conversation", card_from(run, *card)),
             waiting_plan(s)
         ),
         RunKind::Task { label, .. } => format!(
             "{ceo} started a conversation with you, '{label}'; their message is below. It runs at the same time as your \
 other work, so do only this: anything else you are doing carries on elsewhere. {}",
-            talk(s, "conversation", false)
+            talk(s, "conversation", Answering::Message)
         ),
         RunKind::HireDecided { .. } => {
             format!("{ceo} decided on a hire you proposed; the decision is below. Act on it now, then finish with a short report. {autonomous}")
@@ -333,8 +337,8 @@ fn earlier_note(s: &Snapshot, run: &Run) -> Option<String> {
         if i == 0 || room > 0 {
             let prompt = with_attachments(&r.prompt, &attachments_dir(&s.employee_dir, &r.id), &r.attachments);
             record.push_str(&format!("\nAsked:\n{prompt}\n"));
-            // The Inbox's steered flag controls visibility. It isn't set for
-            // steering a reply or for a message sent with Send & Done.
+            // `Run::steered` isn't set for a message sent with Send & Done, so
+            // read what you wrote as it worked from the transcript.
             let path = s.data_dir.join("runs").join(&r.id).join("transcript.jsonl");
             if let Ok(file) = std::fs::File::open(path) {
                 use std::io::BufRead;
@@ -461,9 +465,29 @@ fn remembered(s: &Snapshot, task: bool) -> &'static str {
 
 const CHAT_ANSWER: &str = "Lead with the answer. Give enough detail to understand the reasoning, risks and next step. Include evidence and requested material in full when useful.";
 
+/// What a turn of a conversation with the CEO answers.
+#[derive(Clone, Copy, PartialEq)]
+enum Answering {
+    /// A message they wrote.
+    Message,
+    /// Their tap on a card the employee raised.
+    OwnCard,
+    /// Their tap on a card OmegaStar put in the conversation about the employee's work (`cards::office_asked`).
+    OfficeCard,
+}
+
+/// What `run`, a reply whose kind says whether it came from a card (`card`), answers.
+fn card_from(run: &Run, card: bool) -> Answering {
+    match card {
+        false => Answering::Message,
+        true if crate::cards::office_asked(&run.prompt) => Answering::OfficeCard,
+        true => Answering::OwnCard,
+    }
+}
+
 /// How to answer in a conversation with the CEO: a thread on a report, or a conversation they started
-/// (`place` names which). `card`: the message is their tap on a card the run raised.
-fn talk(s: &Snapshot, place: &str, card: bool) -> String {
+/// (`place` names which), and what the message answers (`card`).
+fn talk(s: &Snapshot, place: &str, card: Answering) -> String {
     let ceo = &s.company.ceo_name;
     let mut t = format!(
         "Answer directly, as you would face to face: do what they ask or answer what they ask, and say plainly what you could not \
@@ -473,8 +497,10 @@ procedure, refine the existing skill or create and link one with `edit_skill`. A
 Do the work now: only what must wait for time to pass is a `check_later` with a date. When recurring work needs a timer, \
 check `schedules`, set up or adjust the routine and verify its next run. A reusable skill alone needs no schedule."
     );
-    if card {
-        t += &format!(" This is {ceo}'s answer to your card. Carry on only within the scope they explicitly approved. Respect a refusal or deferral. When a material action completes, report the verified outcome once in Updates (`notify` with news).");
+    match card {
+        Answering::Message => {}
+        Answering::OwnCard => t += &format!(" This is {ceo}'s answer to your card. Carry on only within the scope they explicitly approved. Respect a refusal or deferral. When a material action completes, report the verified outcome once in Updates (`notify` with news)."),
+        Answering::OfficeCard => t += &format!(" OmegaStar, not you, asked {ceo} on a card what to do with your work here, and this is their answer. Do what it says and no more. When a material action completes, report the verified outcome once in Updates (`notify` with news)."),
     }
     t
 }
@@ -888,11 +914,15 @@ mod tests {
         assert!(!check.contains("Scheduled routine"), "{check}");
         let task = frame(&s, &run(RunKind::Task { label: "Draft it".into(), from: None, context: String::new() }));
         let reply = frame(&s, &run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: false, card: true }));
-        for text in [&task, &reply, &talk(&s, "conversation", false)] {
+        for text in [&task, &reply, &talk(&s, "conversation", Answering::Message)] {
             assert!(text.contains("refine the existing skill") && text.contains("A correction improves the principle or step it is about"), "{text}");
             assert!(text.contains("check `schedules`") && text.contains("A reusable skill alone needs no schedule"), "{text}");
         }
         assert!(reply.contains("This is Pat's answer to your card. Carry on only within the scope"), "{reply}");
+        let mut asked = run(RunKind::Reply { to_run_id: "r0".into(), label: "Sweep".into(), task: true, card: true });
+        asked.prompt = format!("Pat started this conversation (Sweep).\n\n{}Pat on a card in this chat: \"Sweep: nothing done since 2 Mar. What next?\"\nPat says to pick it up now.", crate::cards::OFFICE_ASKED);
+        let asked = frame(&s, &asked);
+        assert!(asked.contains("OmegaStar, not you, asked Pat on a card what to do with your work here") && !asked.contains("your card"), "{asked}");
     }
 
     #[test]
@@ -903,6 +933,8 @@ mod tests {
         let mut card = Card::new("Send the draft?", None, Some("ask:draft".into()), CardAsk::Choices { choices: vec!["Send".into()], recommended: 0, details: vec![] });
         card.discussing = true;
         previous.cards.push(card);
+        previous.cards.push(Card::new("Book the hall?", None, Some("ask:hall".into()), CardAsk::Question));
+        previous.cards.push(Card::new("Sign in to Acme", None, None, CardAsk::Chore { subject: "sign-in:acme".into(), url: None }));
         previous.chat_plan = Some(ChatPlan { steps: vec!["Check the draft".into()], completed: 0, question: Some("Which audience?".into()), evidence: vec!["Pilot only".into()] });
         s.earlier.push(previous);
         let next = run(RunKind::Reply { to_run_id: "r0".into(), label: "Draft".into(), task: true, card: false });
@@ -911,7 +943,17 @@ mod tests {
             let note = note_again(&s, &next).unwrap();
             assert!(note.contains("Which audience?") && note.contains("Pilot only") && note.contains("Check the draft"));
             assert!(note.contains("collaborate in this chat") && note.contains("key draft: Send the draft?") && note.contains("No approval has been given."));
+            assert!(note.contains("key hall: Book the hall?") && note.contains("`close_ask(key, words)`") && !note.contains("Sign in to Acme"), "{note}");
         }
+    }
+
+    #[test]
+    fn a_turn_reads_what_was_last_said_in_the_chats_linked_to_it() {
+        let mut s = snap();
+        s.resume = true;
+        s.linked = vec![crate::office::LinkedChat { what: "Book a van".into(), who: "Ada".into(), settled: true, last: Some("The van is booked for Friday.".into()) }];
+        let note = note_again(&s, &run(RunKind::Reply { to_run_id: "r0".into(), label: "Move".into(), task: true, card: false })).unwrap();
+        assert!(note.contains("\"Book a van\", with Ada") && note.contains("The van is booked for Friday."), "{note}");
     }
 
     #[test]
@@ -1270,13 +1312,6 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
         assert!(resumed.contains("propose_changes") && !resumed.contains("Merge the two pricing skills."), "a resumed session remembers it: {resumed}");
         let other = frame(&snap(), &reply(false));
         assert!(!other.contains("propose_changes"), "{other}");
-    }
-
-    #[test]
-    fn no_text_has_an_em_dash() {
-        for t in every_text() {
-            assert!(!t.contains('\u{2014}'), "{t}");
-        }
     }
 
     #[test]

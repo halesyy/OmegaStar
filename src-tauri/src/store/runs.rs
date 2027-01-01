@@ -185,6 +185,11 @@ impl Store {
         self.runs_where("WHERE parent_run_id = ? ORDER BY created_at, rowid", &[&parent_run_id])
     }
 
+    /// The hand-offs any of these runs made, oldest first.
+    pub fn children_of(&self, parents: &[String]) -> Result<Vec<Run>> {
+        self.runs_where("WHERE parent_run_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, rowid", &[&to_json(&parents)?])
+    }
+
     /// Latest work-lane runs of an employee, newest first.
     pub fn work_runs(&self, employee_id: &str, limit: u32) -> Result<Vec<Run>> {
         self.runs_where(

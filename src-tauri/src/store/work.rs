@@ -32,15 +32,16 @@ pub(super) fn open_work_started_sql(n: usize) -> String {
     )
 }
 
-/// The query that reads the open pieces of work with no run queued, working or made since `?1` (in ms), and something
-/// in them from `?2` on: made then (in ms), or a run that ended then (`?3`, the same time as runs store it).
+/// The query that reads the open pieces of work with no run queued, working or made since `?1` (in ms), newest first,
+/// leaving out those you were asked about since their last run ended (`Work::asked_at`, a time as text like the run's).
 /// `+w.id` drops the column's type, without which `runs_by_work` cannot serve it.
-pub(super) const QUIET_WORK: &str = "SELECT data FROM work w WHERE state = 'open' AND created_at < ?1
+pub(super) const QUIET_WORK: &str = "SELECT data FROM work w WHERE state = 'open' AND created_at < ?1 AND json_valid(w.data)
    AND NOT EXISTS (SELECT 1 FROM runs r WHERE json_valid(r.data) AND json_extract(r.data, '$.work') = +w.id
                    AND (r.state IN ('queued', 'running') OR r.created_at > ?1))
-   AND (created_at >= ?2 OR EXISTS (SELECT 1 FROM runs r WHERE json_valid(r.data) AND json_extract(r.data, '$.work') = +w.id
-                                    AND json_extract(r.data, '$.endedAt') >= ?3))
- ORDER BY created_at";
+   AND (json_extract(w.data, '$.askedAt') IS NULL
+        OR EXISTS (SELECT 1 FROM runs r WHERE json_valid(r.data) AND json_extract(r.data, '$.work') = +w.id
+                   AND json_extract(r.data, '$.endedAt') > json_extract(w.data, '$.askedAt')))
+ ORDER BY created_at DESC";
 
 impl Store {
     /// Saves a piece of work, new or changed.
@@ -86,14 +87,29 @@ impl Store {
         Ok(self.conn.query_row("SELECT data FROM work WHERE id = ?", [id], |r| from_row(r, 0)).optional()?)
     }
 
-    /// The open pieces of work that may have last moved between `since` and `before` (`QUIET_WORK`): the few whose runs
-    /// are worth reading to tell.
-    pub fn quiet_work(&self, since: Ts, before: Ts) -> Result<Vec<Work>> {
-        // The stored times compare as text: a second's leeway keeps every later one.
-        let ended = serde_json::to_value(since - chrono::Duration::seconds(1))?;
+    /// The open pieces of work that may not have moved since `before` (`QUIET_WORK`), newest first: the few whose runs are
+    /// worth reading to tell.
+    pub fn quiet_work(&self, before: Ts) -> Result<Vec<Work>> {
         let mut st = self.conn.prepare(QUIET_WORK)?;
-        let v = readable("work", st.query_map(params![ms(before), ms(since), ended.as_str()], |r| from_row(r, 0))?)?;
+        let v = readable("work", st.query_map(params![ms(before)], |r| from_row(r, 0))?)?;
         Ok(v)
+    }
+
+    /// The pieces of work a card asks you about (`Work::asked_on`), open or closed since.
+    pub fn asked_work(&self) -> Result<Vec<Work>> {
+        let mut st = self.conn.prepare("SELECT data FROM work WHERE json_valid(data) AND json_extract(data, '$.askedOn') IS NOT NULL ORDER BY created_at")?;
+        let v = readable("work", st.query_map([], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
+    /// Whether a run was made in piece of work `id` after `since`, other than a question you asked about a card.
+    pub fn work_moved_since(&self, id: &str, since: Ts) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE json_valid(data) AND json_extract(data, '$.work') = ?1 AND created_at > ?2
+                              AND COALESCE(json_extract(data, '$.aboutCard'), 0) = 0)",
+            params![id, ms(since)],
+            |r| r.get(0),
+        )?)
     }
 
     /// The pieces of work run `run_id` closed, oldest first.
@@ -120,6 +136,13 @@ impl Store {
         Ok(v)
     }
 
+    /// The pieces of work these runs started, open or closed.
+    pub fn work_started(&self, runs: &[String]) -> Result<Vec<Work>> {
+        let mut st = self.conn.prepare("SELECT data FROM work WHERE json_valid(data) AND json_extract(data, '$.runId') IN (SELECT value FROM json_each(?)) ORDER BY created_at")?;
+        let v = readable("work", st.query_map([to_json(&runs)?], |r| from_row(r, 0))?)?;
+        Ok(v)
+    }
+
     /// Every run attached to any of these pieces of work, oldest first, in one read.
     pub fn runs_in_work(&self, ids: &[String]) -> Result<Vec<Run>> {
         if ids.is_empty() {
@@ -137,6 +160,65 @@ impl Store {
         let mut st = self.conn.prepare(&open_checks_in_work_sql(ids.len()))?;
         let v = readable("checks", st.query_map(params_from_iter(ids), |r| from_row(r, 0))?)?;
         Ok(v)
+    }
+
+    /// Once: a piece an older build told you had stood still (`stillTold`) counts as one you were asked about then
+    /// (`Work::asked_at`), so you are not asked about it again until it moves.
+    pub(super) fn carry_still_told(&self) -> Result<()> {
+        if self.meta::<bool>("still_told_carried")?.unwrap_or(false) {
+            return Ok(());
+        }
+        self.tx(|| {
+            let n = self.conn.execute(
+                "UPDATE work SET data = json_set(json_remove(data, '$.stillTold'), '$.askedAt', json_extract(data, '$.stillTold'))
+                 WHERE json_valid(data) AND json_extract(data, '$.stillTold') IS NOT NULL AND json_extract(data, '$.askedAt') IS NULL",
+                [],
+            )?;
+            if n > 0 {
+                log!("{n} pieces of work you were already told had stood still are not asked about again until they move");
+            }
+            self.set_meta("still_told_carried", &true)
+        })
+    }
+
+    /// Once: a routine an older build saved without a piece of work gets the one the run that set it was in. That run is
+    /// the one of its employee's at work when it was saved, and when several were, they must all be in the same open
+    /// piece (`default_work_of`). Older builds never linked them, so a piece a routine kept going read as standing still.
+    pub(super) fn link_routines(&self) -> Result<()> {
+        if self.meta::<bool>("routines_linked")?.unwrap_or(false) {
+            return Ok(());
+        }
+        self.tx(|| {
+            let mut n = 0;
+            for (mut s, last) in self.all_schedules()? {
+                let Some(at) = s.created_at.filter(|_| s.work.is_none() && !s.review && !s.office) else { continue };
+                let (set_at, day_before) = (ms(at), ms(at - chrono::Duration::days(1)));
+                let near = self.runs_where("WHERE employee_id = ?1 AND created_at <= ?2 AND created_at >= ?3", &[&s.employee_id, &set_at, &day_before])?;
+                let at_work: Vec<Run> = near.into_iter().filter(|r| r.started_at.is_some_and(|t| t <= at) && r.ended_at.is_none_or(|t| t >= at)).collect();
+                let mut pieces = vec![];
+                for r in at_work {
+                    pieces.push(self.default_work_of(&[r])?);
+                }
+                pieces.sort();
+                pieces.dedup();
+                if let [Some(work)] = pieces.as_slice() {
+                    s.work = Some(work.clone());
+                    self.save_schedule(&s, last)?;
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                log!("linked {n} routines to the piece of work the run that set them was in");
+            }
+            self.set_meta("routines_linked", &true)
+        })
+    }
+
+    /// The checks and waits dropped with piece of work `id` at `at` (`work_lines::drop_piece`), for when it opens again.
+    pub fn checks_dropped_with(&self, id: &str, at: Ts) -> Result<Vec<Check>> {
+        let mut st = self.conn.prepare("SELECT data FROM checks WHERE state = 'dropped' AND json_valid(data) AND json_extract(data, '$.work') = ? ORDER BY due_at")?;
+        let v: Vec<Check> = readable("checks", st.query_map([id], |r| from_row(r, 0))?)?;
+        Ok(v.into_iter().filter(|c| c.closed_at == Some(at)).collect())
     }
 
     /// The piece of work what runs `turns`, newest first, make or bring back joins when nothing names one: the first
@@ -176,11 +258,26 @@ impl Store {
     }
 
     /// The piece of work the next turn of the conversation that starts with run `root` joins: `default_work_of` its
-    /// turns, newest first, the first run last. Reads only this conversation's turns.
+    /// turns, newest first, the first run last, else the same of a chat you linked to it, the last linked first. Reads
+    /// only these conversations' turns.
     fn conversation_work(&self, root: &str) -> Result<Option<String>> {
-        let mut turns = self.turns_of(root)?;
-        turns.extend(self.run(root)?.map(|r| r.run));
-        self.default_work_of(&turns)
+        let turns = |root: &str| -> Result<(Vec<Run>, Vec<String>)> {
+            let mut turns = self.turns_of(root)?;
+            let first = self.run(root)?.map(|r| r.run);
+            let linked = first.as_ref().map(|r| r.linked.clone()).unwrap_or_default();
+            turns.extend(first);
+            Ok((turns, linked))
+        };
+        let (own, linked) = turns(root)?;
+        if let Some(w) = self.default_work_of(&own)? {
+            return Ok(Some(w));
+        }
+        for other in linked.iter().rev() {
+            if let Some(w) = self.default_work_of(&turns(other)?.0)? {
+                return Ok(Some(w));
+            }
+        }
+        Ok(None)
     }
 
     /// The open piece of work a new run takes from where it came, when nothing set one: the check it brings back while
@@ -194,6 +291,13 @@ impl Store {
         let checked = run.check_id().map(|id| self.check(id)).transpose()?.flatten().and_then(|c| c.work);
         if let Some(w) = checked.map(|id| self.work(&id)).transpose()?.flatten().filter(|w| w.state == WorkState::Open) {
             return Ok(Some(w.id));
+        }
+        // A routine's run joins the piece its routine keeps going (`Schedule::work`), while that piece is open.
+        if let RunKind::Scheduled { schedule_id, .. } = &run.kind {
+            let kept = self.schedule(schedule_id)?.and_then(|(s, _)| s.work);
+            if let Some(w) = kept.map(|id| self.work(&id)).transpose()?.flatten().filter(|w| w.state == WorkState::Open) {
+                return Ok(Some(w.id));
+            }
         }
         if let Some(w) = run.reply_to().map(|root| self.conversation_work(root)).transpose()?.flatten() {
             return Ok(Some(w));

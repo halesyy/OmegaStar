@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { call, errorMessage } from "../../api/client";
 import type { EmployeeView, Run, Thread } from "../../api/types";
+import { goingOn, isCurrent, type Going } from "../../lib/active";
 import { askComposer } from "../../lib/composer";
 import { firstName, threadTitle, whenInline } from "../../lib/format";
 import { useOrg, useQuery } from "../../lib/hooks";
@@ -9,12 +10,13 @@ import { chatOnScreen, openChat, openMember } from "../../lib/router";
 import { openArchiveOf } from "../../lib/archiveWho";
 import { snoozePresets, threadStatus, type Status } from "../../lib/status";
 import { toast } from "../../lib/toasts";
-import { chatQuestion, doneHeld, isLive, rowThreads, threadFocus } from "../../lib/threads";
+import { chatQuestion, isLive, rowThreads, settleHeld, threadFocus } from "../../lib/threads";
 import { kindNames } from "../../lib/workTitle";
 import { kindIcon } from "../RunRow";
 import { Icon, type IconName } from "../Icon";
 import { isCut, Popover, tipWhenCut } from "../ui";
 import { LaterPreset } from "./LaterMenu";
+import { LinkPicker } from "./WorkPanel";
 import { newConversationDraft, TEACH_PREFIX } from "./NewConversation";
 import { reopen, settleChat, WHERE_ARE_WE } from "./ThreadView";
 import { employeeItems, useStatuses, type Item } from "./useStatuses";
@@ -42,7 +44,7 @@ export function useThreadState(rootId: string | null): ThreadState {
   const row = inRow?.thread.root.id === rootId ? inRow : null;
   const own = root ? { root, replies: runs.slice(1), related: [] } : null;
   const status = own ? threadStatus(own, !!(rootId && filed?.has(rootId)), ctx) : row?.status ?? null;
-  const canSettle = !!own?.root.endedAt && !own.root.archivedAt && !runs.some(isLive) && !doneHeld(own, inRow?.thread ?? own);
+  const canSettle = !!own?.root.endedAt && !own.root.archivedAt && !runs.some(isLive) && !settleHeld(own, inRow?.thread ?? own);
   return {
     root, runs, status, row,
     title: root ? threadTitle(root, kindNames(root, snap?.employees ?? [], snap?.people ?? [])) : row?.title ?? "",
@@ -52,8 +54,8 @@ export function useThreadState(rootId: string | null): ThreadState {
   };
 }
 
-/** Leaving a thread after you snooze it or settle it: call before acting, to fix the employee's next thread while this
- *  one is still among the items, then call what it returns to open it (a new conversation when none is left). */
+/** Leaving a thread after you snooze it or settle it: call before acting, to fix the employee's next thread still going
+ *  while this one is still among the items, then call what it returns to open it (a new conversation when none is left). */
 export function useLeave(): (employeeId: string, rootId: string) => () => void {
   const { items } = useStatuses();
   const latest = useRef(items);
@@ -61,7 +63,7 @@ export function useLeave(): (employeeId: string, rootId: string) => () => void {
   return useCallback((employeeId, rootId) => {
     const mine = employeeItems(latest.current ?? [], employeeId);
     const i = mine.findIndex((x) => x.thread.root.id === rootId);
-    const next = i < 0 ? null : mine[i + 1] ?? mine[i - 1] ?? null;
+    const next = i < 0 ? null : mine.slice(i + 1).find(goingOn) ?? mine.slice(0, i).reverse().find(goingOn) ?? null;
     return () => openChat(employeeId, next ? threadFocus(next.thread.root.id) : null, true);
   }, []);
 }
@@ -90,22 +92,27 @@ export function QuietState({ s }: { s: ThreadState }) {
   return null;
 }
 
-/** A word for where a conversation stands, as the menu lists it. */
-const WORD: Partial<Record<Status["state"], string>> = { needsYou: "Needs you", working: "Working", queued: "Up next", snoozed: "Later" };
+/** A word for where a conversation stands, as the menu lists it, and its colour. */
+const WORD: Record<Going, { word: string; tone: string }> = {
+  needsYou: { word: "Needs you", tone: "status-attn" },
+  working: { word: "Working", tone: "status-live" },
+  queued: { word: "Up next", tone: "" },
+};
 
 /**
- * The conversation's title, which opens a menu of the employee's other open conversations (each with where it stands),
- * New conversation, and their earlier conversations (the Archive, showing only theirs). `rootId` is the open
- * conversation, or null for a new one.
+ * The conversation's title, which opens a menu of the employee's current conversations (each with where it stands), New
+ * conversation, and their earlier conversations (the Archive, showing only theirs), where one goes by itself once it is
+ * finished, read and quiet for a day. `rootId` is the open conversation, listed whatever its state, or null for a new one.
  */
 export function ConversationPicker({ e, rootId, title }: { e: EmployeeView; rootId: string | null; title: string }) {
-  const { items } = useStatuses();
+  const { items, ctx } = useStatuses();
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const focus = rootId ? threadFocus(rootId) : null;
-  const list: { focus: string; title: string; icon: ReturnType<typeof kindIcon>; status: Status | null }[] = employeeItems(items ?? [], e.id)
-    .map((i) => ({ focus: threadFocus(i.thread.root.id), title: i.title, icon: kindIcon(i.thread.root), status: i.status }));
-  if (focus && !list.some((x) => x.focus === focus)) list.unshift({ focus, title, icon: "chat", status: null });
+  const list: { focus: string; title: string; icon: ReturnType<typeof kindIcon>; going: Going | null }[] = employeeItems(items ?? [], e.id)
+    .filter((i) => isCurrent(i, ctx.now) || threadFocus(i.thread.root.id) === focus)
+    .map((i) => ({ focus: threadFocus(i.thread.root.id), title: i.title, icon: kindIcon(i.thread.root), going: goingOn(i) }));
+  if (focus && !list.some((x) => x.focus === focus)) list.unshift({ focus, title, icon: "chat", going: null });
   const go = (f: string | null) => { setOpen(false); openChat(e.id, f); };
   // A title too long for the header is cut with an ellipsis, so its whole text is the button's tooltip instead.
   const words = useRef<HTMLSpanElement>(null);
@@ -130,12 +137,12 @@ export function ConversationPicker({ e, rootId, title }: { e: EmployeeView; root
       <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} width={320} align="start">
         <div className="menu convo-menu" role="menu" aria-label={`Conversations with ${firstName(e.name)}`}>
           {list.map((x) => {
-            const word = x.status ? WORD[x.status.state] : undefined;
+            const at = x.going && WORD[x.going];
             return (
               <button key={x.focus} type="button" role="menuitemradio" aria-checked={x.focus === focus} className="menu-item" onClick={() => go(x.focus)}>
                 <Icon name={x.icon} size={14} />
                 <span className="grow trunc" onPointerEnter={tipWhenCut}>{x.title}</span>
-                {word ? <span className={`convo-menu-state ${x.status!.state === "needsYou" ? "status-attn" : x.status!.state === "working" ? "status-live" : ""}`}>{word}</span> : null}
+                {at ? <span className={`convo-menu-state ${at.tone}`}>{at.word}</span> : null}
               </button>
             );
           })}
@@ -156,7 +163,7 @@ type Entry = { label: string; icon: IconName; onSelect: () => void; hint?: strin
 
 /**
  * Everything else you can do with a conversation, in one menu: ask where things stand, teach a new task, attach files,
- * put it away until later (or wake it), settle it with E (or reopen it), and open the employee's own page. A new
+ * link it to another chat about the same thing, put it away until later (or wake it), settle it with E (or reopen it), and open the employee's own page. A new
  * conversation (`rootId` null) has only what fits before its first message.
  */
 export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: string | null; s: ThreadState | null }) {
@@ -167,10 +174,11 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
   const list = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [later, setLater] = useState(false);
+  const [linking, setLinking] = useState(false);
   useEffect(() => {
     if (open) requestAnimationFrame(() => list.current?.querySelector<HTMLButtonElement>("button")?.focus());
   }, [open, later]);
-  const close = () => { setOpen(false); setLater(false); };
+  const close = () => { setOpen(false); setLater(false); setLinking(false); };
   const draft = rootId ? `thread:${rootId}` : newConversationDraft(e.id);
   const busy = !!s?.runs.some(isLive);
   const snoozed = s?.status?.state === "snoozed";
@@ -191,6 +199,7 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
   if (!busy) entries.push({ label: "Teach a new task", icon: "teach", onSelect: () => askComposer(draft, { type: "prefill", text: TEACH_PREFIX }) });
   entries.push({ label: "Attach files", icon: "paperclip", onSelect: () => askComposer(draft, { type: "attach" }) });
   if (rootId && s?.root) {
+    entries.push({ label: "Link to another chat", icon: "link", keep: true, onSelect: () => setLinking(true) });
     entries.push("sep");
     if (s.archived) entries.push({ label: "Reopen", icon: "undo", onSelect: () => void reopen(rootId) });
     else {
@@ -209,8 +218,8 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
       <button ref={anchor} type="button" className="btn btn-ghost btn-icon btn-sm" aria-label="More" data-tip="More" aria-haspopup="menu" aria-expanded={open} onClick={() => (open ? close() : setOpen(true))}>
         <Icon name="more" size={16} />
       </button>
-      <Popover anchor={anchor} open={open} onClose={close} width={248}>
-        <div
+      <Popover anchor={anchor} open={open} onClose={close} width={linking ? 300 : 248}>
+        {linking && rootId ? <LinkPicker rootId={rootId} linked={s?.root?.linked ?? []} onDone={close} /> : <div
           ref={list} className="menu" role="menu" aria-label={later ? "Bring it back" : "Conversation"} data-esc-stop
           onKeyDown={(ev) => {
             if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
@@ -227,7 +236,7 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
               {it.hint ? <kbd className="kbd">{it.hint}</kbd> : it.keep ? <Icon name="chevronRight" size={13} className="faint" /> : null}
             </button>
           ))}
-        </div>
+        </div>}
       </Popover>
     </>
   );

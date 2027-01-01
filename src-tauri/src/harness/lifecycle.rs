@@ -127,13 +127,13 @@ impl Rewrite {
 /// Sorts the task events `parse_line` cannot judge from one line: a task's progress and end name only
 /// its id, so whether it is a sub-agent is known from having seen it start.
 #[derive(Default)]
-pub struct TaskWatch {
+struct TaskWatch {
     agents: HashSet<String>,
     ended: HashSet<String>,
 }
 
 impl TaskWatch {
-    pub fn keep(&mut self, ev: &RunEvent) -> bool {
+    fn keep(&mut self, ev: &RunEvent) -> bool {
         match ev {
             RunEvent::Attempt { .. } => {
                 self.agents.clear();
@@ -153,7 +153,7 @@ impl TaskWatch {
 /// the employee finishes the sub-agent's work itself, which the run then sends it back to do. A sub-agent never
 /// named is left out.
 #[derive(Default)]
-pub struct Orphans {
+struct Orphans {
     /// Each sub-agent's and helper's name, by task id.
     names: HashMap<String, String>,
     /// The helpers still working, as the latest list had them.
@@ -166,7 +166,7 @@ pub struct Orphans {
 }
 
 impl Orphans {
-    pub fn observe(&mut self, update: &Update) {
+    fn observe(&mut self, update: &Update) {
         for ev in &update.events {
             match ev {
                 RunEvent::Attempt { .. } => *self = Self::default(),
@@ -181,13 +181,12 @@ impl Orphans {
         }
         if let Some(helpers) = &update.helpers {
             // One that leaves the list has ended, whether or not its end was reported.
-            let gone: Vec<String> = self.working.iter().filter(|h| !helpers.iter().any(|n| n.task_id == h.task_id)).map(|h| h.task_id.clone()).collect();
-            self.ended.extend(gone);
+            self.ended.extend(self.working.iter().filter(|h| !helpers.iter().any(|n| n.task_id == h.task_id)).map(|h| h.task_id.clone()));
             // The list's name, as the helpers Claude Code or OmegaStar stops are named.
             for h in helpers {
                 self.names.insert(h.task_id.clone(), h.name.clone());
             }
-            self.working = helpers.clone();
+            self.working.clone_from(helpers);
         }
         for h in &self.working {
             let Some(name) = h.parent.as_ref().filter(|p| self.ended.contains(*p)).and_then(|p| self.names.get(p)) else { continue };

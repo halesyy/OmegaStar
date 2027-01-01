@@ -4,7 +4,7 @@ use crate::backup;
 use crate::calls::{self, Calls};
 use crate::cards;
 use crate::model::*;
-use crate::office::{self, EmployeeWork, Office};
+use crate::office::{self, ChatWork, EmployeeWork, Office};
 use crate::quick_ask;
 use crate::remote::{self, Remote};
 use crate::update;
@@ -16,6 +16,12 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 type O<'a> = State<'a, Office>;
+
+/// Keep history scans and file reads off the async runtime's worker threads.
+async fn read_office<T: Send + 'static>(office: O<'_>, what: &'static str, read: impl FnOnce(&Office) -> Result<T> + Send + 'static) -> Result<T> {
+    let office = office.inner().clone();
+    tokio::task::spawn_blocking(move || read(&office)).await.map_err(|e| AppError::internal(format!("reading {what}: {e}")))?
+}
 
 fn background(app: &AppHandle) -> bool {
     app.autolaunch().is_enabled().unwrap_or(false)
@@ -58,8 +64,7 @@ pub async fn models(office: O<'_>, harness: Harness) -> Result<Vec<ModelOption>>
 
 #[tauri::command]
 pub async fn org(office: O<'_>) -> Result<OrgSnapshot> {
-    let office = office.inner().clone();
-    tokio::task::spawn_blocking(move || office.org()).await.map_err(|e| AppError::internal(format!("reading org: {e}")))?
+    read_office(office, "org", Office::org).await
 }
 
 #[tauri::command]
@@ -199,11 +204,6 @@ pub async fn search_runs(office: O<'_>, query: String, limit: u32) -> Result<Vec
     office.search_runs(&query, limit)
 }
 
-#[tauri::command]
-pub async fn run_usage(office: O<'_>, since: Ts) -> Result<RunUsage> {
-    office.run_usage(since)
-}
-
 /// Each routine of one employee, or with no id everyone's, with what its runs did since it began.
 #[tauri::command]
 pub async fn routine_lines(office: O<'_>, employee_id: Option<String>) -> Result<Vec<RoutineLine>> {
@@ -222,20 +222,17 @@ pub async fn queue_hold(office: O<'_>, run_id: String) -> Result<Option<QueueHol
 
 #[tauri::command]
 pub async fn usage_week(office: O<'_>, starts: [Ts; 7]) -> Result<UsageWeek> {
-    let office = office.inner().clone();
-    tokio::task::spawn_blocking(move || office.usage_week(starts)).await.map_err(|e| AppError::internal(format!("reading usage: {e}")))?
+    read_office(office, "usage", move |office| office.usage_week(starts)).await
 }
 
 #[tauri::command]
 pub async fn team_stats(office: O<'_>, include_numbers: Option<bool>) -> Result<TeamStats> {
-    let office = office.inner().clone();
-    tokio::task::spawn_blocking(move || office.team_stats(include_numbers.unwrap_or(true))).await.map_err(|e| AppError::internal(format!("reading team stats: {e}")))?
+    read_office(office, "team stats", move |office| office.team_stats(include_numbers.unwrap_or(true))).await
 }
 
 #[tauri::command]
 pub async fn run_detail(office: O<'_>, run_id: String) -> Result<RunDetail> {
-    let office = office.inner().clone();
-    tokio::task::spawn_blocking(move || office.run_detail(&run_id)).await.map_err(|e| AppError::internal(format!("reading transcript: {e}")))?
+    read_office(office, "transcript", move |office| office.run_detail(&run_id)).await
 }
 
 #[tauri::command]
@@ -245,19 +242,17 @@ pub async fn archived(office: O<'_>) -> Result<Archive> {
 
 #[tauri::command]
 pub async fn conversations(office: O<'_>) -> Result<Conversations> {
-    let office = office.inner().clone();
-    tokio::task::spawn_blocking(move || office.conversations()).await.map_err(|e| AppError::internal(format!("reading conversations: {e}")))?
+    read_office(office, "conversations", Office::conversations).await
 }
 
 #[tauri::command]
 pub async fn thread(office: O<'_>, run_id: String) -> Result<Thread> {
-    let office = office.inner().clone();
-    tokio::task::spawn_blocking(move || office.thread(&run_id)).await.map_err(|e| AppError::internal(format!("reading a thread: {e}")))?
+    read_office(office, "a thread", move |office| office.thread(&run_id)).await
 }
 
 #[tauri::command]
-pub async fn set_archived(office: O<'_>, run_id: String, archived: bool) -> Result<Vec<String>> {
-    office.set_archived(&run_id, archived)
+pub async fn set_archived(office: O<'_>, run_id: String, archived: bool, settle: Option<bool>) -> Result<Vec<String>> {
+    if archived && settle == Some(true) { office.settle_chat(&run_id) } else { office.set_archived(&run_id, archived) }
 }
 
 #[tauri::command]
@@ -290,11 +285,6 @@ pub async fn answer_card(office: O<'_>, run_id: String, card: usize, answer: Car
     office.answer_card(&run_id, card, answer)
 }
 
-#[tauri::command]
-pub async fn ask_about_cards(office: O<'_>, run_id: String, text: String) -> Result<Run> {
-    office.ask_about_cards(&run_id, &text)
-}
-
 /// The text of a card's file as it is now: its one file, or with `slot` one it compares or a list item's
 /// (`Card::file_at`).
 #[tauri::command]
@@ -321,14 +311,27 @@ pub async fn card_media(office: O<'_>, run_id: String, card: usize, slot: String
 
 #[tauri::command]
 pub async fn parked_runs(office: O<'_>) -> Result<Vec<Run>> {
-    let office = office.inner().clone();
-    tokio::task::spawn_blocking(move || office.parked_runs()).await.map_err(|e| AppError::internal(format!("reading parked cards: {e}")))?
+    read_office(office, "parked cards", Office::parked_runs).await
+}
+
+#[tauri::command]
+pub async fn chat_work(office: O<'_>, run_id: String) -> Result<ChatWork> {
+    read_office(office, "the work in this chat", move |office| office.chat_work(&run_id)).await
+}
+
+#[tauri::command]
+pub async fn link_chats(office: O<'_>, run_id: String, other: String, linked: bool) -> Result<()> {
+    office.link_chats(&run_id, &other, linked)
+}
+
+#[tauri::command]
+pub async fn set_work_state(office: O<'_>, id: String, state: WorkState) -> Result<()> {
+    office.set_work_state(&id, state)
 }
 
 #[tauri::command]
 pub async fn employee_work(office: O<'_>, employee_id: String) -> Result<EmployeeWork> {
-    let office = office.inner().clone();
-    tokio::task::spawn_blocking(move || office.work(&employee_id)).await.map_err(|e| AppError::internal(format!("reading their work: {e}")))?
+    read_office(office, "their work", move |office| office.work(&employee_id)).await
 }
 
 #[tauri::command]
@@ -529,8 +532,7 @@ pub async fn backup_now(office: O<'_>) -> Result<BackupStatus> {
 /// What OmegaStar itself needs you for, shown first in the Inbox.
 #[tauri::command]
 pub async fn alerts(office: O<'_>) -> Result<Vec<Alert>> {
-    let office = office.inner().clone();
-    tokio::task::spawn_blocking(move || office.alerts()).await.map_err(|e| AppError::internal(format!("reading alerts: {e}")))?
+    read_office(office, "alerts", Office::alerts).await
 }
 
 /// Archives the alert of `kind` until what caused it comes back. Returns the alerts still showing.
@@ -663,8 +665,7 @@ mod tests {
 
     #[test]
     fn only_a_short_notes_file_in_plain_text_is_read() {
-        let dir = std::env::temp_dir().join(format!("omegastar-notes-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::fixtures::temp_dir("notes");
         let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
         std::fs::write(dir.join("notes.md"), "# Notes").unwrap();
         std::fs::write(dir.join("LOG.TXT"), "ok").unwrap();
@@ -687,6 +688,5 @@ mod tests {
             std::os::unix::fs::symlink(dir.join("report.pdf"), dir.join("report.md")).unwrap();
             assert_eq!(refused("report.md"), "It is not plain text. Open it instead.");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

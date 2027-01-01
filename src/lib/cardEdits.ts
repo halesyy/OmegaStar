@@ -53,5 +53,3 @@ export function saveEdit(runId: string, index: number): Promise<boolean> {
 export async function saveEdits(cards: { run: { id: string }; index: number }[]): Promise<boolean> {
   return (await Promise.all(cards.map((c) => saveEdit(c.run.id, c.index)))).every(Boolean);
 }
-
-export const savingEdit = (runId: string, index: number): boolean => savesInFlight.has(cardKey(runId, index));

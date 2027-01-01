@@ -3,7 +3,7 @@
 use super::translate::*;
 use super::*;
 use crate::claude::test_snapshot;
-use crate::harness::{Frame, Limit, Update as Parsed};
+use crate::harness::{Frame, Limit, Update};
 use crate::fixtures;
 use std::path::Path;
 
@@ -24,7 +24,7 @@ fn lines(tr: &mut Translator, notices: &[(&str, Value)]) -> Vec<Frame> {
     }).collect()
 }
 
-fn parsed(lines: &[Frame]) -> Vec<Parsed> {
+fn parsed(lines: &[Frame]) -> Vec<Update> {
     lines.iter().map(|l| Harness::Codex.decode(&serde_json::to_string(l).unwrap(), Path::new(HOME))).collect()
 }
 
@@ -161,6 +161,22 @@ fn mcp_calls_report_their_text_or_their_error() {
     let evs = events(&failed);
     assert!(evs.iter().any(|e| matches!(e, RunEvent::ToolCall { tool, .. } if tool == "mcp__omega__notify")), "a call first seen finished is still shown");
     assert!(evs.iter().any(|e| matches!(e, RunEvent::ToolResult { ok: false, brief, .. } if brief.contains("tool timed out"))), "{evs:?}");
+}
+
+#[test]
+fn a_skill_read_keeps_its_receipt_but_not_the_instructions() {
+    let mut tr = Translator::new(setup());
+    let page = json!({"skill":"audit","file":"SKILL.md","version":"v1","offset":0,"next":null,"text":"private"});
+    for (text, valid) in [(page.to_string(), true), ("private, truncated".into(), false)] {
+        let read = json!({
+            "type":"mcpToolCall","id":"read","server":"omega","tool":"read_skill","status":"completed",
+            "arguments":{"skill":"audit"},"result":{"content":[{"type":"text","text":text}]}
+        });
+        let frames = lines(&mut tr, &[started(), ("item/completed", item(read))]);
+        let Some(Frame::Returns { receipt, .. }) = frames.last() else { panic!("expected a tool result") };
+        assert_eq!(receipt.is_some(), valid);
+        assert!(!serde_json::to_string(&frames).unwrap().contains("private"));
+    }
 }
 
 #[test]
@@ -358,13 +374,6 @@ fn a_taken_message_is_echoed_as_a_replay() {
     let p = Frame::Acknowledged { id: "u-1".into() }.update(Path::new(HOME));
     assert_eq!(p.replayed.as_deref(), Some("u-1"));
     assert!(p.events.is_empty(), "the echo is not kept");
-}
-
-#[test]
-fn the_run_loops_lines_are_read_as_messages() {
-    assert_eq!(incoming(&Harness::Codex.message("Go.", None)), Incoming::User { text: "Go.".into(), uuid: None });
-    assert_eq!(incoming(&Harness::Codex.message("And this.", Some("u-2"))), Incoming::User { text: "And this.".into(), uuid: Some("u-2".into()) });
-    assert_eq!(incoming("not json"), Incoming::Other);
 }
 
 #[test]
@@ -720,6 +729,7 @@ fn a_codex_handbook_checks_for_tab_access_and_lists_its_skills() {
     assert!(h.contains("browser access host is unavailable") && !h.contains("drives Chrome as an app"), "{h}");
     assert!(h.contains("desktop controls for browser work only when"), "{h}");
     assert!(h.contains("Codex lists them as your skills"), "{h}");
+    assert!(!h.contains("haiku"), "Codex ignores Claude model overrides");
     assert!(!h.contains("list_connected_browsers") && !h.contains("Claude Code loads them"), "{h}");
     assert!(!h.contains("Tell each sub-agent to wait for any helpers it starts"), "Codex's sub-agents leave no helpers working: {h}");
     assert!(

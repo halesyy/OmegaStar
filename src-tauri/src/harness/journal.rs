@@ -54,16 +54,16 @@ pub fn own_calls(transcript: &str) -> Vec<(String, Value)> {
             attempt += u32::from(v["event"]["type"] == "attempt");
             continue;
         }
-        let blocks = v["message"]["content"].as_array().cloned().unwrap_or_default();
+        let blocks = v["message"]["content"].as_array().into_iter().flatten();
         match v["type"].as_str() {
             Some("assistant") => {
-                for b in blocks.into_iter().filter(|b| b["type"] == "tool_use") {
+                for b in blocks.filter(|b| b["type"] == "tool_use") {
                     let call = (b["name"].as_str().unwrap_or("").to_string(), b["input"].clone());
                     calls.push(((attempt, b["id"].as_str().unwrap_or("").to_string()), call));
                 }
             }
             Some("user") => {
-                for b in blocks.iter().filter(|b| b["type"] == "tool_result" && b["is_error"].as_bool().unwrap_or(false)) {
+                for b in blocks.filter(|b| b["type"] == "tool_result" && b["is_error"] == true) {
                     failed.insert((attempt, b["tool_use_id"].as_str().unwrap_or("").to_string()));
                 }
             }
@@ -81,6 +81,32 @@ pub fn steered(transcript: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// What you typed into the run while it worked, in order: `steered` without your answers on cards, and only from after the
+/// run's last call of `tool` whose input `asks` and that did not come back as an error.
+pub fn typed_since(transcript: &str, tool: &str, asks: impl Fn(&Value) -> bool) -> Vec<String> {
+    let mut typed = vec![];
+    // How much you had typed by the last such call, and for each by the one before it, should it come back as an error.
+    let (mut by_then, mut before) = (0, HashMap::new());
+    for v in json_lines(transcript).filter(|v| !is_nested(v)).map(audit_record) {
+        let blocks = || v["message"]["content"].as_array().into_iter().flatten();
+        if v["type"] == "assistant" {
+            for b in blocks().filter(|b| b["type"] == "tool_use" && b["name"] == tool && asks(&b["input"])) {
+                before.insert(b["id"].to_string(), by_then);
+                by_then = typed.len();
+            }
+        } else if v["type"] == "user" {
+            for b in blocks().filter(|b| b["type"] == "tool_result" && b["is_error"] == true) {
+                by_then = before.remove(&b["tool_use_id"].to_string()).unwrap_or(by_then);
+            }
+        } else if v["type"] == "omega" && v[CARD_ANSWER] != true && v["answered_card"].is_null() {
+            if let Ok(RunEvent::User { text, .. }) = serde_json::from_value(v["event"].clone()) {
+                typed.push(text);
+            }
+        }
+    }
+    typed.split_off(by_then)
 }
 
 /// Prior steering in the order the employee took it, including legacy untagged messages.
@@ -131,11 +157,11 @@ fn omega_events(transcript: &str) -> impl Iterator<Item = RunEvent> + '_ {
 
 /// The session's running total that the transcript's last top-level result reported.
 pub fn last_total(transcript: &str) -> Option<f64> {
-    json_lines_with(transcript, "\"total_cost_usd\"").filter(|v| v["type"] == "result" && !is_nested(v)).filter_map(|v| v["total_cost_usd"].as_f64()).last()
+    json_lines_with(transcript, "\"total_cost_usd\"").rev().filter(|v| v["type"] == "result" && !is_nested(v)).find_map(|v| v["total_cost_usd"].as_f64())
 }
 
 /// The lines holding `needle` that parse as JSON, so a long transcript is not parsed whole.
-fn json_lines_with<'a>(transcript: &'a str, needle: &'a str) -> impl Iterator<Item = Value> + 'a {
+fn json_lines_with<'a>(transcript: &'a str, needle: &'a str) -> impl DoubleEndedIterator<Item = Value> + 'a {
     transcript.lines().filter(move |l| l.contains(needle)).filter_map(|l| serde_json::from_str::<Value>(l).ok())
 }
 

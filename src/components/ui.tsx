@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import type { Presence } from "../api/types";
 import { initials } from "../lib/format";
 import { ms, rollAnimations } from "../lib/motion";
-import { useScrollFade } from "../lib/scrollFade";
 import { dismissToast, useToasts, type Toast } from "../lib/toasts";
 import { Icon, type IconName } from "./Icon";
 import "./ui.css";
@@ -13,13 +12,13 @@ import "./ui.css";
 /** A named avatar in its own colour. People are ringed, a proposed hire is dashed, you are the ink disc. An employee
  *  with a display image shows it in place of their initials. Presence is a still dot on the avatar (ringed in
  *  `--av-ring`, the surface it sits on): only where there is no room for a word. */
-export function Avatar({ name, hue, image, size = 36, presence, person = false, proposed = false, you = false, className }: {
-  name: string; hue: number; image?: string | null; size?: number; presence?: Presence; person?: boolean; proposed?: boolean; you?: boolean; className?: string;
+export function Avatar({ name, hue, image, size = 36, presence, person = false, proposed = false, you = false }: {
+  name: string; hue: number; image?: string | null; size?: number; presence?: Presence; person?: boolean; proposed?: boolean; you?: boolean;
 }) {
   const style = { "--h": hue, width: size, height: size, fontSize: Math.max(8, Math.round(size * 0.37)) } as React.CSSProperties;
   const kind = you ? "av-you" : proposed ? "av-proposed" : person ? "av-person" : "";
   return (
-    <span className={`av ${kind} ${className ?? ""}`} style={style} aria-hidden>
+    <span className={`av ${kind}`} style={style} aria-hidden>
       {image ? <img className="av-img" src={image} alt="" draggable={false} /> : <span className="av-i">{initials(name)}</span>}
       {presence && presence !== "idle" ? <span className={`av-dot av-dot-${presence}`} /> : null}
     </span>
@@ -150,11 +149,9 @@ export function ConfirmButton({ label, confirmLabel, question, onConfirm, icon, 
 
 // ---------------------------------------------------------------- Popover
 
-/** Opens below its anchor (above it when the anchor is low on the window), or with `side="right"` beside it, its bottom
- *  level with the anchor's (for the sidebar's foot). `alignTo` lines it up with another element instead, such as the
- *  group of controls the anchor sits in. */
-export function Popover({ anchor, alignTo, open, onClose, children, align = "end", width = 320, side = "below", label }: {
-  anchor: React.RefObject<HTMLElement | null>; alignTo?: React.RefObject<HTMLElement | null>; open: boolean; onClose: () => void; children: ReactNode;
+/** Opens beside the sidebar, or below its anchor when there is room and above it otherwise. */
+export function Popover({ anchor, open, onClose, children, align = "end", width = 320, side = "below", label }: {
+  anchor: React.RefObject<HTMLElement | null>; open: boolean; onClose: () => void; children: ReactNode;
   align?: "start" | "end"; width?: number; side?: "below" | "right"; label?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -162,7 +159,7 @@ export function Popover({ anchor, alignTo, open, onClose, children, align = "end
 
   useLayoutEffect(() => {
     if (!open || !anchor.current) return;
-    const r = (alignTo?.current ?? anchor.current).getBoundingClientRect();
+    const r = anchor.current.getBoundingClientRect();
     if (side === "right") {
       const bottom = Math.max(12, window.innerHeight - r.bottom - 6);
       setPos({ left: r.right + 14, bottom, maxHeight: `calc(100vh - ${bottom + 12}px)` });
@@ -172,7 +169,7 @@ export function Popover({ anchor, alignTo, open, onClose, children, align = "end
     // Low on the window there is more room above it.
     if (r.bottom > window.innerHeight * 0.6) setPos({ bottom: window.innerHeight - r.top + 6, left, maxHeight: r.top - 14 });
     else setPos({ top: r.bottom + 6, left, maxHeight: window.innerHeight - r.bottom - 14 });
-  }, [open, anchor, alignTo, align, width, side]);
+  }, [open, anchor, align, width, side]);
 
   useEffect(() => {
     if (!open) return;
@@ -423,29 +420,11 @@ export function Tabs<T extends string>({ tabs, value, onChange, className }: {
 
 // ---------------------------------------------------------------- page layout
 
-/** A page's one header row: its title, and the actions that belong to this page only. */
-export function PageHeader({ title, children }: { title: string; children?: ReactNode }) {
+export function PageHeader({ title }: { title: string }) {
   return (
     <header className="pagehead">
       <h1 className="pagehead-title">{title}</h1>
-      {children ? <div className="pagehead-actions">{children}</div> : null}
     </header>
-  );
-}
-
-/** The one content column for a page the sidebar names: its title is read aloud, not shown. Its actions, when it has
- *  any, stay put in a row over the column that scrolls. */
-export function PageColumn({ title, children, className, actions }: { title: string; children: ReactNode; className?: string; actions?: ReactNode }) {
-  // Content scrolling under the top edge fades there (and at the foot while more is below), never sliced.
-  const scroll = useScrollFade<HTMLDivElement>();
-  return (
-    <div className={`pagecol ${className ?? ""}`}>
-      <h1 className="sr-only">{title}</h1>
-      {actions ? <header className="pagehead"><div className="pagehead-actions">{actions}</div></header> : null}
-      <div ref={scroll} className="pagecol-scroll scroll-fade">
-        <div className="pagecol-inner">{children}</div>
-      </div>
-    </div>
   );
 }
 
@@ -540,7 +519,7 @@ export function Skeleton({ h = 14, w = "100%", r = 3 }: { h?: number; w?: number
  *  word, never ultramarine. */
 export function StatePill({ tone, children }: { tone: "accent" | "wait" | "ok" | "warn" | "err" | "neutral"; children: ReactNode }) {
   return (
-    <span className={`pill ${tone === "neutral" ? "" : tone === "accent" ? "pill-live" : `pill-${tone}`} state-pill`}>
+    <span className={`pill ${tone === "neutral" ? "" : tone === "accent" ? "pill-live" : `pill-${tone}`}`}>
       <span className="state-dot" />
       {children}
     </span>
@@ -556,7 +535,7 @@ const numberOf = (v: string | number) => (typeof v === "number" ? v : NUMBERISH.
  *  arrives, upward when the value went up and downward when it went down (numbers and amounts alike). A number or an
  *  amount rolls only the digits that changed, last digit first; unchanged digits hold still. Words roll whole. Under
  *  reduced motion the two crossfade. `render` draws each value (an icon with its word: they roll as one). */
-export function Roll({ value, className, render }: { value: string | number; className?: string; render?: (v: string | number) => ReactNode }) {
+export function Roll({ value, render }: { value: string | number; render?: (v: string | number) => ReactNode }) {
   const draw = render ?? ((v: string | number) => v);
   const [roll, setRoll] = useState<{ value: string | number; from: string | number | null; up: boolean }>({ value, from: null, up: true });
   if (roll.value !== value) {
@@ -574,11 +553,11 @@ export function Roll({ value, className, render }: { value: string | number; cla
     void Promise.all(anims.map((a) => a.finished)).then(() => { if (live) setRoll((r) => ({ ...r, from: null })); }, () => {});
     return () => { live = false; anims.forEach((a) => a.cancel()); };
   }, [roll.from, roll.up]);
-  if (roll.from === null) return <span ref={slot} className={`roll ${className ?? ""}`}><span>{draw(value)}</span></span>;
+  if (roll.from === null) return <span ref={slot} className="roll"><span>{draw(value)}</span></span>;
   const [from, to] = [String(roll.from), String(value)];
   if (render || !NUMBERISH.test(from) || !NUMBERISH.test(to)) {
     return (
-      <span ref={slot} className={`roll ${className ?? ""}`}>
+      <span ref={slot} className="roll">
         <span className="roll" data-roll><span aria-hidden>{draw(roll.from)}</span><span>{draw(value)}</span></span>
       </span>
     );
@@ -587,7 +566,7 @@ export function Roll({ value, className, render }: { value: string | number; cla
   const n = Math.max(from.length, to.length);
   const at = (t: string, i: number) => t[i - (n - t.length)] ?? "";
   return (
-    <span ref={slot} className={`roll-digits ${className ?? ""}`}>
+    <span ref={slot} className="roll-digits">
       {Array.from({ length: n }, (_, i) => {
         const [a, b] = [at(from, i), at(to, i)];
         return a === b ? <span key={i}>{b}</span> : <span key={i} className="roll" data-roll><span aria-hidden>{a}</span><span>{b}</span></span>;

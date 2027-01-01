@@ -154,6 +154,7 @@ pub fn routine(e: &Employee, id: &str, label: &str, cron: &str) -> Schedule {
         condition: None,
         set_by_manager: false,
         unattended: false,
+        work: None,
         condition_log: None,
         next_fire: None,
     }

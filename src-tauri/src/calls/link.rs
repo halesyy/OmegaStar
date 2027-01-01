@@ -3,7 +3,7 @@
 
 use super::room::{self, Opened, Sound, ToPhone};
 use crate::log::log;
-use crate::remote::{connect, send, until, wire, Backoff, Peer, Sink, Target, Ws, PING_EVERY, PONG_WITHIN, REPLACED_CODE};
+use crate::remote::{connect, peer_changed, send, until, wire, Backoff, Sink, Target, Ws, PING_EVERY, PONG_WITHIN, REPLACED_CODE};
 use futures_util::StreamExt;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -175,7 +175,7 @@ impl Task {
     async fn frame(&mut self, msg: Message, tx: &mut Sink) -> bool {
         let bytes = match msg {
             Message::Text(text) => {
-                if serde_json::from_str::<Peer>(&text).is_ok_and(|p| p.t == "peer" && (p.state == "left" || p.state == "joined")) {
+                if peer_changed(&text) {
                     self.lost();
                 }
                 return true;

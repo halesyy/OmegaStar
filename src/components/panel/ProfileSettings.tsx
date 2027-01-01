@@ -28,7 +28,7 @@ export function ProfileSettings({ e, save, onGone }: { e: EmployeeView; save: Sa
   const name = firstName(e.name);
   const freedom = freedoms(harness, e.workspaces.length > 0);
   return (
-    <div className="pf-sets">
+    <div>
       <ReportsTo e={e} save={save} />
       <Project e={e} save={save} />
       <Setting label="Freedom" note={freedom.find((f) => f.value === e.clearance)?.note}>

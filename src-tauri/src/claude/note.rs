@@ -262,6 +262,10 @@ pub fn work_line(v: &WorkView, tz: &chrono_tz::Tz) -> String {
     if !waiting.is_empty() {
         line += &format!(" Colleagues waiting: {}.", waiting.join(", "));
     }
+    let routines: Vec<&str> = v.routines.iter().filter(|r| r.enabled).map(|r| r.label.as_str()).collect();
+    if !routines.is_empty() {
+        line += &format!(" Kept going by routine: {}.", routines.join(", "));
+    }
     let mut waits: Vec<String> = v
         .checks
         .iter()
@@ -304,6 +308,14 @@ pub fn work_state(v: &WorkView, lead: &str, tz: &chrono_tz::Tz) -> String {
         })
         .collect();
     let checks = capped(checks, CHECK_LINES);
+    let routines = v
+        .routines
+        .iter()
+        .map(|r| {
+            let off = if r.enabled { "" } else { ", off" };
+            format!("{}: {} (routine id `{}`{off})", r.label, crate::schedule::description(&r.cron).trim_end_matches('.'), r.id)
+        })
+        .collect();
     let cards = v
         .cards
         .iter()
@@ -330,6 +342,7 @@ pub fn work_state(v: &WorkView, lead: &str, tz: &chrono_tz::Tz) -> String {
     let parts = render(vec![
         ("Hand-offs, newest first:".into(), capped(steps, STEP_LINES)),
         ("Open checks and waits:".into(), checks),
+        ("Routines that keep it going:".into(), routines),
         ("Cards not answered yet:".into(), capped(cards, WORK_CARD_LINES)),
         ("Last reports, newest first:".into(), reports),
         ("Colleagues told when it closes:".into(), capped(waiters, WAITER_LINES)),
@@ -368,6 +381,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
             let said = match a.how {
                 AnswerHow::Typed => format!("\"{said}\""),
                 AnswerHow::Dismissed => format!("{ceo} pressed Not now without doing it, so it is closed and will not come back. Raise it again only if you still need it."),
+                AnswerHow::Settled => format!("{ceo} settled the chat you were discussing it in, which closed the card. That is neither a yes nor a no: nothing was approved and nothing was turned down. What you agreed there stands, so keep every wait and check you set. Raise it again when something new makes it a decision."),
                 _ => said,
             };
             format!("Your card \"{}\": {said}", clip(&one_line(&c.message), 300))
@@ -411,7 +425,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
         waiting.push(format!("Card to {ceo} since {}, not answered yet{key}: {}", office_time(*at, tz), clip(&one_line(&c.message), 300)));
     }
     if cards.iter().any(|(_, c)| !matches!(c.ask, CardAsk::Chore { .. })) {
-        waiting.push(format!("A card settled without {ceo} gets `close_ask(key, reason)`; one still needed stays as it is: do not ask it again."));
+        waiting.push(format!("A card settled without {ceo} gets `close_ask(key, reason)`, and one their words in its chat answer gets `close_ask(key, words)`; one still needed stays as it is: do not ask it again."));
     }
     for (r, who) in o.waiting_on.iter().filter(|(r, _)| new(r.created_at)) {
         let kind = r.kind.as_str();
@@ -547,7 +561,7 @@ mod tests {
             .into();
         let mut chore = Card::new("Sign in to the bank?", None, None, CardAsk::Chore { subject: "sign-in:bank".into(), url: None });
         chore.answer = Some(CardAnswer { at: now - chrono::Duration::minutes(120), how: AnswerHow::Dismissed, text: String::new(), held: false });
-        let answers = vec![answered("Book the bigger room?", AnswerHow::Tapped, "Chose: Book.", 30), answered("Which caterer?", AnswerHow::Typed, "The one on\nMain Street.", 90), chore];
+        let answers = vec![answered("Book the bigger room?", AnswerHow::Tapped, "Chose: Book.", 30), answered("Which caterer?", AnswerHow::Typed, "The one on\nMain Street.", 90), chore, answered("Hire a band?", AnswerHow::Settled, "", 150)];
         s.opening = Some(Opening { now, answers, ..Opening::default() });
         let text = first_message(&s, &run(RunKind::Manual));
         assert!(
@@ -561,7 +575,8 @@ mod tests {
         assert!(
             text.contains(
                 "\n\nPat's answers to your cards in the last 7 days, newest first:\n- Your card \"Book the bigger room?\": Chose: Book.\n- Your card \"Which caterer?\": \"The one on Main Street.\"\n\
-- Your card \"Sign in to the bank?\": Pat pressed Not now without doing it, so it is closed and will not come back. Raise it again only if you still need it."
+- Your card \"Sign in to the bank?\": Pat pressed Not now without doing it, so it is closed and will not come back. Raise it again only if you still need it.\n\
+- Your card \"Hire a band?\": Pat settled the chat you were discussing it in, which closed the card. That is neither a yes nor a no: nothing was approved and nothing was turned down. What you agreed there stands, so keep every wait and check you set. Raise it again when something new makes it a decision."
             ),
             "{text}"
         );
@@ -645,20 +660,15 @@ Decides alone: Pay a timesheet up to 40 hours for Zoë.\n\nAsks first: A new pay
         let now = chrono::Utc::now();
         let work = Work {
             id: "w1".into(),
-            title: "Café menu".into(),
-            owner: "e2".into(),
             state: WorkState::Done,
-            created_at: now,
-            run_id: "r1".into(),
             closed_at: Some(now),
             result: Some(format!("Printed. {}", "é".repeat(400))),
-            closed_in: None,
-            still_told: None,
+            ..Work::new("Café menu".into(), "e2", "r1", now)
         };
         let steps = (0..10).map(|i| Step { who: "Bo".into(), asked: format!("Price dish {i}."), state: StepState::of(RunState::Running) }).collect();
         let cards = (0..9).map(|i| Card::new(&format!("Approve dish {i}?"), None, Some(format!("dish-{i}")), CardAsk::Question)).collect();
         let reports = (0..5).map(|i| ("Bo".to_string(), now, format!("Report {i}."))).collect();
-        let v = WorkView { work, owner: "Ada".into(), mine: false, steps, checks: vec![], cards, reports, waiters: vec![], touched: now };
+        let v = WorkView { work, owner: "Ada".into(), mine: false, steps, checks: vec![], routines: vec![], cards, reports, waiters: vec![], touched: now };
         let tz = chrono_tz::UTC;
         let text = work_state(&v, "This run is part of the work", &tz);
         let head = text.lines().next().unwrap();

@@ -1,7 +1,7 @@
 //! Parsing Claude Code's stream-json output into run events.
 
 use super::*;
-use crate::harness::{display_path, tool_brief, Update as Parsed};
+use crate::harness::{display_path, tool_brief, tool_call, Update};
 #[cfg(test)]
 use crate::harness::{merge_outcome, recover_attempt, replay, transcript_outcome, omega_line, last_total, office_calls, run_cost, steered, unheard};
 use std::borrow::Cow;
@@ -265,22 +265,21 @@ pub fn result_text(content: &Value) -> String {
 }
 
 /// Parses one stream-json line. `home` is the employee directory, used to shorten file paths.
-pub fn parse_line(line: &str, home: &Path) -> Parsed {
-    let mut p = Parsed::default();
+pub fn parse_line(line: &str, home: &Path) -> Update {
+    let mut p = Update::default();
     let Ok(v) = serde_json::from_str::<Value>(line) else { return p };
-    let str_at = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-    // Subagent traffic (parent_tool_use_id set) stays in the raw transcript only.
-    let nested = crate::harness::is_nested(&v);
-    if nested && v["type"] != "stream_event" {
+    let kind = v["type"].as_str().unwrap_or_default();
+    // Subagent messages stay in the raw transcript. Partial deltas are never stored, even for subagents.
+    p.partial = kind == "stream_event";
+    if crate::harness::is_nested(&v) {
         return p;
     }
-    p.active = !nested && (matches!(v["type"].as_str(), Some("assistant" | "user"))
-        || (v["type"] == "system" && v["subtype"] == "init"));
-    match v.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+    let str_at = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    p.active = matches!(kind, "assistant" | "user") || (kind == "system" && v["subtype"] == "init");
+    match kind {
         "stream_event" => {
-            p.partial = true;
             let ev = &v["event"];
-            if !nested && ev["type"] == "content_block_delta" && ev["delta"]["type"] == "text_delta" {
+            if ev["type"] == "content_block_delta" && ev["delta"]["type"] == "text_delta" {
                 p.events.push(RunEvent::TextDelta { text: str_at(&ev["delta"], "text") });
             }
         }
@@ -345,7 +344,7 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
                 duration_ms: u["duration_ms"].as_u64().unwrap_or(0),
             });
         }
-        "assistant" if !nested => {
+        "assistant" => {
             // After a usage limit Claude Code writes a `<synthetic>` message with zero usage: it is not
             // the context's size.
             let m = &v["message"];
@@ -358,21 +357,21 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
             // What Claude Code writes when a limit turns the request away is not the employee's words: a failed
             // result carries them.
             let turned_away = m["model"] == "<synthetic>" && p.throttled;
-            for b in v["message"]["content"].as_array().into_iter().flatten() {
+            for b in m["content"].as_array().into_iter().flatten() {
                 match b["type"].as_str() {
-                    Some("text") if !turned_away && !str_at(b, "text").trim().is_empty() => p.events.push(RunEvent::Text { text: str_at(b, "text") }),
-                    Some("tool_use") => p.events.push(RunEvent::ToolCall {
-                        id: str_at(b, "id"),
-                        tool: str_at(b, "name"),
-                        brief: tool_brief(&b["input"], home),
-                    }),
+                    Some("text") if !turned_away => {
+                        if let Some(text) = b["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                            p.events.push(RunEvent::Text { text: text.into() });
+                        }
+                    }
+                    Some("tool_use") => p.events.push(tool_call(b, home)),
                     _ => {}
                 }
             }
         }
         "user" if v["isReplay"] == true => p.replayed = Some(str_at(&v, "uuid")),
-        "user" if !nested && v["hook_feedback"]["event"] == "Stop" => p.events.push(RunEvent::HeldBack),
-        "user" if !nested => {
+        "user" if v["hook_feedback"]["event"] == "Stop" => p.events.push(RunEvent::HeldBack),
+        "user" => {
             for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
                 p.events.push(RunEvent::ToolResult {
                     id: str_at(b, "tool_use_id"),
@@ -383,7 +382,7 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
         }
         "result" => {
             let ok = !v["is_error"].as_bool().unwrap_or(false) && v["subtype"] == "success";
-            let o = Outcome {
+            p.record_outcome(Outcome {
                 ok,
                 text: str_at(&v, "result"),
                 subtype: str_at(&v, "subtype"),
@@ -401,19 +400,9 @@ pub fn parse_line(line: &str, home: &Path) -> Parsed {
                 limit: limit_of(&v, ok),
                 notice: v["origin"]["kind"] == "task-notification",
                 before_notice: None,
-            };
-            p.events.push(RunEvent::Result {
-                ok: o.ok,
-                text: o.text.clone(),
-                turns: o.turns,
-                duration_ms: o.duration_ms,
-                notice: o.notice,
             });
-            p.outcome = Some(o);
-            if !nested {
-                p.spend = Some(spend_of(&v));
-                p.tokens = tokens_of(&v);
-            }
+            p.spend = Some(spend_of(&v));
+            p.tokens = tokens_of(&v);
         }
         "rate_limit_event" => {
             let info = &v["rate_limit_info"];
@@ -555,12 +544,12 @@ pub struct RunSignals {
     chrome_failing: Option<(Ts, u32)>,
     /// What the run's first init line said: whether Claude in Chrome's tools loaded.
     chrome_loaded: Option<bool>,
-    /// Requests were turned away (`Parsed::throttled`) since the model last answered.
+    /// Requests were turned away (`Update::throttled`) since the model last answered.
     throttled: bool,
 }
 
 impl RunSignals {
-    pub fn observe(&mut self, p: &Parsed) {
+    pub fn observe(&mut self, p: &Update) {
         for ev in &p.events {
             self.seq += 1;
             match ev {
@@ -698,7 +687,7 @@ mod tests {
         Path::new("/tmp/office/employees/tester")
     }
 
-    fn parsed(transcript: &str) -> Vec<Parsed> {
+    fn parsed(transcript: &str) -> Vec<Update> {
         transcript.lines().map(|l| parse_line(l, home())).collect()
     }
 
@@ -796,6 +785,13 @@ mod tests {
         let p = parse_line(line, home());
         assert!(p.events.is_empty());
         assert!(p.context.is_none());
+
+        let mut delta = json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}});
+        let parent = parse_line(&delta.to_string(), home());
+        assert!(parent.partial && matches!(parent.events.as_slice(), [RunEvent::TextDelta { text }] if text == "Hi"));
+        delta["parent_tool_use_id"] = json!("toolu_task1");
+        let child = parse_line(&delta.to_string(), home());
+        assert!(child.partial && child.events.is_empty() && !child.active);
     }
 
     #[test]

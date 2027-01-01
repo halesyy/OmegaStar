@@ -956,7 +956,6 @@ mod tests {
         prune(&dir, 1).unwrap();
         assert!(next.is_file() && other.is_file());
         assert!(!next.with_extension("incomplete.zip").exists());
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -978,8 +977,6 @@ mod tests {
         let saved = Store::open(&file).unwrap().settings().unwrap().unwrap();
         assert_eq!(saved.proxy, ProxySettings { url: settings.proxy.url.clone(), ..Default::default() });
         assert_eq!(db.settings().unwrap().unwrap().proxy, settings.proxy);
-        drop(db);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

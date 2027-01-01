@@ -1,7 +1,7 @@
 //! Schedules and the checks employees set for themselves.
 
 use super::*;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -11,10 +11,9 @@ pub enum Misfire {
     Skip,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+/// Editable fields accepted by the schedule tool. Ownership and history stay on the saved schedule.
+#[derive(Debug, Clone)]
 pub struct ScheduleDraft {
-    #[serde(default)]
     pub id: Option<String>,
     pub employee_id: String,
     pub label: String,
@@ -22,21 +21,15 @@ pub struct ScheduleDraft {
     pub instruction: String,
     pub enabled: bool,
     /// Quiet routines reach the Inbox only when the run calls `notify` or does not succeed.
-    #[serde(default)]
     pub quiet: bool,
     /// The model and effort the routine runs on; `None` = the employee's own.
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub effort: Option<Effort>,
     /// Only during business hours: a slot outside them is skipped.
-    #[serde(default)]
     pub active_hours: bool,
     /// Its runs may start past the limit on runs at once (`Schedule::urgent`).
-    #[serde(default)]
     pub urgent: bool,
     /// A command OmegaStar runs before each run (`Schedule::condition`); empty or `None` removes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
 }
 
@@ -86,6 +79,10 @@ pub struct Schedule {
     /// Never in a draft, like `review`, so a save keeps it as it was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub office: bool,
+    /// The piece of work it keeps going (`Work::id`): its runs join it, and while it is on the piece is not standing still.
+    /// Set by the `schedule` tool from the run that set it, never in a draft, so a save keeps it as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
     /// Computed on read, never stored.
     #[serde(default)]
     pub next_fire: Option<Ts>,
@@ -165,6 +162,7 @@ impl Schedule {
             condition: None,
             set_by_manager: false,
             unattended: false,
+            work: None,
             condition_log: None,
             next_fire: None,
         }
@@ -185,24 +183,6 @@ impl Schedule {
             urgent: self.urgent,
             condition: self.condition.clone(),
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum CronPreview {
-    Ok { description: String, next: Vec<Ts> },
-    Err { error: String },
-}
-
-impl Serialize for CronPreview {
-    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        let v = match self {
-            CronPreview::Ok { description, next } => {
-                serde_json::json!({ "ok": true, "description": description, "next": next })
-            }
-            CronPreview::Err { error } => serde_json::json!({ "ok": false, "error": error }),
-        };
-        v.serialize(s)
     }
 }
 

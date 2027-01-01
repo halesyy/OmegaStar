@@ -29,7 +29,7 @@ export function latestFinished(t: Thread): Run {
  *  from `run` on. A reply that asks again holds the card itself, so it is its own first question. */
 export const askedAbout = (t: Thread, run: Run): Run[] => t.replies.filter((r) => r.aboutCard && r.createdAt >= run.createdAt);
 
-/** The end of the line Rust `asked_about` writes before your question, naming the card, or the cards, it is about. */
+/** Match the prefix from Rust `ask_about_card` and the plural form saved by older builds. */
 const ASKED = /", which (?:stays open until I answer it|stay open until I answer them):\n\n/g;
 
 /** What you typed in a question about a run's cards: its prompt from after that line on. A reply that could not resume
@@ -92,6 +92,30 @@ export type OpenCard = { run: Run; index: number; card: Card };
  *  `Card::is_open`. */
 export const isOpen = (c: Card): boolean => !c.answer && c.ask.type !== "news";
 
+/** A reply in the chat can settle it: an employee's own decision or question. A chore or a to-do is settled by doing it,
+ *  and a proposal by its button. Mirrors Rust `Card::takes_words`. */
+const takesWords = (c: Card): boolean => !c.proposal && !!c.key?.startsWith("ask:") && ["choices", "items", "question"].includes(c.ask.type);
+
+/** Something you wrote in the thread after `asked` is with this turn, queued or working. A reply that was already waiting
+ *  its turn by then answers nothing. Mirrors Rust `Run::has_your_words_since`. */
+const hasYourWords = (r: Run, asked: string | null): boolean => isLive(r) && (r.steered ||
+  (r.kind.type === "reply" && !r.omegaWrote && !r.aboutCard && !!asked && Date.parse(r.createdAt) > Date.parse(asked)));
+
+/** You wrote in the chat after `run` asked the open card, and its employee is on it: they record your answer on the card
+ *  if you gave one. `turns` are the thread's. Mirrors Rust `threads::with_them`. */
+export const repliedTo = (turns: Run[], run: Run, c: Card): boolean => isOpen(c) && takesWords(c) && turns.some((r) => r.id !== run.id && hasYourWords(r, c.askedAt ?? run.endedAt));
+
+/** An open card that waits on its employee for now: you wrote in its chat, asked about it, or are talking it over, and
+ *  they are on it. It waits on you again once they have replied. It can be answered all along. */
+export const withThem = (t: Thread, { run, card }: OpenCard): boolean =>
+  repliedTo([t.root, ...t.replies], run, card) ||
+  (isOpen(card) && threadBusy(t) && (!!card.discussing || t.replies.some((r) => !!r.aboutCard && isLive(r))));
+
+/** OmegaStar asks it, not an employee: whether to carry on with a piece of work (`work:<id>`), or to finish what a run's
+ *  stopped helpers left. Nobody picked an answer. */
+export const aboutWork = (c: Card): boolean => c.ask.type === "choices" && !!c.key?.startsWith("work:");
+export const fromOffice = (c: Card): boolean => aboutWork(c) || c.proposal?.type === "resume";
+
 /** The card an entry leads with: its first open card that is not a to-do (its to-dos sit under it), else its first
  *  open card, else its first card. */
 export function leadOf(cards: OpenCard[]): OpenCard {
@@ -107,6 +131,9 @@ export const openCards = (t: Thread): OpenCard[] =>
 export const isChat = (t: Thread): boolean => !t.root.archivedAt && (isTask(t) || !!t.root.steered ||
   t.replies.some((r) => r.aboutCard || (!r.omegaWrote && r.kind.type === "reply")) ||
   openCards(t).some((c) => c.card.discussing));
+
+/** The question a chat waits on you to answer, or null: none is asked, it is settled, or its employee is on it. */
+export const waitsOnReply = (t: Thread): string | null => (isChat(t) && !threadBusy(t) ? chatQuestion([t.root, ...t.replies]) : null);
 
 // Older clients sent discussion-only messages with this prefix.
 const LEGACY_NOTE = "Shared note (for discussion only)\n";
@@ -129,15 +156,20 @@ export function chatQuestion(runs: Run[]): string | null {
 const talking = (t: Thread): boolean =>
   !t.root.archivedAt && t.replies.length > 0 && (isTask(t) || t.replies.some((r) => !r.omegaWrote && !r.aboutCard));
 
-/** A card waiting on you holds up Archive on `thread`, a thread of the Inbox row `row`: a card in the thread itself, or
- *  in another member Archive would file with it. Another conversation you are in goes on by itself, so a card
- *  there does not, and news never does. Mirrors Rust `Office::set_archived`. */
-export const doneHeld = (thread: Thread, row: Thread): boolean =>
-  openCards(thread).some((c) => isOpen(c.card))
-  || rowThreads(row).some((x) => x.root.id !== thread.root.id && !talking(x) && openCards(x).some((c) => isOpen(c.card)));
+/** A card that `holds` is in `thread`, a thread of the Inbox row `row`, or in another member Archive would file with it.
+ *  Another conversation you are in goes on by itself, so a card there does not count, and news never does. */
+const heldBy = (thread: Thread, row: Thread, holds: (c: Card) => boolean): boolean =>
+  rowThreads(row).filter((x) => x.root.id !== thread.root.id && !talking(x)).concat(thread)
+    .some((x) => openCards(x).some((c) => isOpen(c.card) && holds(c.card)));
 
-/** Archive can file `thread`, a thread of the Inbox row `row`, now: it is not working and no card holds it up. */
-export const archivable = (thread: Thread, row: Thread): boolean => !threadBusy(thread) && !doneHeld(thread, row);
+/** A card to answer holds up settling `thread`. One you are talking over does not: it closes with the chat, neither a
+ *  yes nor a no. Mirrors Rust `Office::settle_chat`. */
+export const settleHeld = (thread: Thread, row: Thread): boolean => heldBy(thread, row, (c) => !c.discussing);
+
+/** Archive in the Inbox can file `thread`, a thread of its row `row`, now: it is not working and no card holds it up. One
+ *  you are talking over holds it too, so only Settle in the chat closes that. Mirrors Rust
+ *  `Office::set_archived`. */
+export const archivable = (thread: Thread, row: Thread): boolean => !threadBusy(thread) && !heldBy(thread, row, () => true);
 
 /** What a card is about, so the same question from anyone is one decision: its key, or for a chore asked
  *  before keys, `chore:<subject>`. Mirrors Rust `Card::topic`. */
@@ -173,6 +205,9 @@ export function blockedNow(t: Thread): boolean {
 
 /** Broke for a reason you can act on: not the usage limit, which OmegaStar waits out and retries itself. */
 export const broken = (r: Run): boolean => (r.state === "failed" || r.state === "lost") && !r.limited;
+
+/** A routine's run started it. */
+export const scheduled = (t: Thread): boolean => t.root.kind.type === "scheduled";
 
 /** A schedule's failures in a row before they need you. Mirrors Rust `threads::STREAK`. */
 export const STREAK = 3;

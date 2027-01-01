@@ -2,8 +2,8 @@
 // office.ts. Loaded by src/api/client.ts only under `npm run dev` outside Tauri, so production never contains it.
 import type { Transport } from "../api/client";
 import type {
-  Alert, AnswerHow, CallVoice, Card, CardReply, CommandName, Commands, Employee, EmployeeView, EventName, Events, HireProposal, HumanRequest, OrgSnapshot,
-  RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, TeamStats, Thread, Work,
+  Alert, AnswerHow, CallVoice, Card, CardReply, ChatWork, CommandName, Commands, Employee, EmployeeView, EventName, Events, HireProposal, HumanRequest, OrgSnapshot,
+  RemoteStatus, Responsibility, Run, RunEvent, RunKind, SidebarAsk, Thread, Work,
 } from "../api/types";
 import { asksBack } from "../lib/cardAnswers";
 import { heldUntil } from "../lib/usage";
@@ -11,9 +11,8 @@ import { unmark } from "../lib/format";
 import { setMark } from "../lib/marks";
 import { COLLAPSE_KEY, NARROW_EXPANDED_KEY } from "../lib/sidebar";
 import { storageSet } from "../lib/storage";
-import { dayKey } from "../lib/teamStats";
 import { setTheme } from "../lib/theme";
-import { activityAt, archiveAt, isLive, isOpen, startedByYou } from "../lib/threads";
+import { activityAt, archiveAt, conversationOf, isLive, isOpen, startedByYou } from "../lib/threads";
 import { toast } from "../lib/toasts";
 import { workTitle } from "../lib/workTitle";
 import {
@@ -22,6 +21,7 @@ import {
   ubuntuOffice, type World,
 } from "./office";
 import { imageUrl, installTauriShim } from "./pages";
+import { routineLines, teamStats, usageWeek } from "./usage";
 import pairQr from "./pair-qr.svg";
 import bars from "./clips/bars.mp4?url";
 import colours from "./clips/colours.mp4?url";
@@ -55,6 +55,27 @@ const THREAD_ERROR = { code: "io", message: "Couldn't load this conversation: it
 const SAVES: CommandName[] = ["save_settings", "set_background", "backup_now"];
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const notFound = (message: string) => ({ code: "notFound", message });
+/** What the chat run `id` is in is about. Mirrors Rust `Office::chat_work`. */
+function chatWork(w: World, { employees, people }: OrgSnapshot, id: string): ChatWork {
+  const run = (x: string) => w.runs.find((r) => r.id === x);
+  const rootOf = (r: Run): string => conversationOf(r) ?? r.id;
+  const root = rootOf(run(id)!);
+  const turns = new Set(w.runs.filter((r) => rootOf(r) === root).map((r) => r.id));
+  const pieces = w.pieces.filter((p) => p.runs.some((x) => turns.has(x)));
+  const inThem = new Set(pieces.flatMap((p) => p.runs));
+  const parent = (r: Run) => (r.kind.type === "delegated" || r.kind.type === "asked" ? r.kind.parentRunId : null);
+  const around = w.runs.filter((r) => !turns.has(r.id) && (inThem.has(r.id) || turns.has(parent(r) ?? "")));
+  const name = (r: Run) => workTitle(r, employees, people);
+  const linked = run(root)?.linked ?? [];
+  const chats = [...new Set([...linked, ...around.filter((r) => conversationOf(r)).map(rootOf)])].flatMap((x) => run(x) ?? []);
+  return {
+    pieces: pieces.map(({ runs: _, ...p }) => p).sort((a, b) => Number(a.state !== "open") - Number(b.state !== "open")),
+    handoffs: around.filter(parent).map((r) => ({ runId: r.id, employeeId: r.employeeId, what: name(r), state: r.state, createdAt: r.createdAt })),
+    checks: w.checks.filter((c) => c.state === "open" && turns.has(c.runId ?? "")),
+    asking: around.filter((r) => r.endedAt && r.cards.some(isOpen)),
+    chats: chats.map((r) => ({ runId: r.id, employeeId: r.employeeId, what: r.title ?? name(r), settled: !!r.archivedAt, linked: linked.includes(r.id) })),
+  };
+}
 const never = <T>() => new Promise<T>(() => {});
 const DAY = 86_400_000;
 /** No phone paired. */
@@ -124,56 +145,6 @@ function worldFor(state: State): World {
       return w;
     }
   }
-}
-
-/** Week-to-week moves before each person's latest one, oldest first, in steps of their number's own size. */
-const WEEKLY_MOVES = [1, -2, 1, 2, -1, 1, 2];
-/** How big one step is for each sample employee's number. */
-const STEP: Record<string, number> = { juniper: 1, otto: 0.01, rafi: 1, mae: 2, theo: 12 };
-/** Who changed their number three weeks ago, and what they counted before. */
-const BEFORE: Record<string, { metric: string; value: number; step: number }> = { mae: { metric: "Tickets closed", value: 58, step: 4 } };
-/** Who has not reported a number here yet: the newest hire. */
-const NO_NUMBER = "ines";
-
-/** When the latest review reported: this Monday at 7:40 am, as reviews run, once that has passed; else at `at`. */
-function thisWeeksReview(at: number): number {
-  const now = new Date(), monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7), 7, 40).getTime();
-  return monday <= now.getTime() ? monday : at;
-}
-
-/**
- * Every weekly number the sample office reported, oldest first: each person's latest review, and before it one report a
- * week (as far back as they were hired a week) that walks back from it. One person's number changed three weeks ago,
- * so their older weeks count something else, and the newest hire has none yet.
- */
-function weeklyNumbers(runs: Run[], employees: Employee[]): TeamStats["numbers"] {
-  const out: TeamStats["numbers"] = [];
-  const show = (template: string, n: number, step: number) =>
-    template.replace(/-?\d[\d,]*(\.\d+)?/, n.toLocaleString("en-US", { maximumFractionDigits: step < 1 ? 2 : 0, useGrouping: false }));
-  const signed = (d: number, step: number) => `${d < 0 ? "-" : "+"}${Math.abs(d).toLocaleString("en-US", { maximumFractionDigits: step < 1 ? 2 : 0 })}`;
-  for (const e of employees) {
-    const review = runs.find((r) => r.employeeId === e.id && r.score);
-    if (!review?.score || e.id === NO_NUMBER) continue;
-    const { metric, value, change } = review.score;
-    const step = STEP[e.id] ?? 1, latest = thisWeeksReview(Date.parse(review.createdAt)), hired = Date.parse(e.hiredAt);
-    const weeks = Math.min(WEEKLY_MOVES.length, Math.floor((latest - hired) / (7 * DAY)) - 1);
-    const before = BEFORE[e.id];
-    let v = Number(value.match(/-?\d[\d.]*/)?.[0] ?? 0), d = Number(change) || 0;
-    const back: TeamStats["numbers"] = [{ employeeId: e.id, at: iso(latest), metric, value, change }];
-    for (let i = 1; i <= weeks; i++) {
-      const at = iso(latest - i * 7 * DAY);
-      if (before && i >= 3) {
-        const old = before.value + before.step * WEEKLY_MOVES[i % WEEKLY_MOVES.length];
-        back.push({ employeeId: e.id, at, metric: before.metric, value: String(old), change: i === weeks ? "first count" : "" });
-        continue;
-      }
-      v = Math.round((v - d) * 100) / 100;
-      d = WEEKLY_MOVES[WEEKLY_MOVES.length - i] * step;
-      back.push({ employeeId: e.id, at, metric, value: show(value, v, step), change: i === weeks || (before && i === 2) ? "first count" : signed(d, step) });
-    }
-    out.push(...back.reverse());
-  }
-  return out.sort((a, b) => a.at.localeCompare(b.at));
 }
 
 /** `at`, set on this browser's clock like every preview time, moved to the same clock time in the office's zone
@@ -295,6 +266,20 @@ export function previewTransport(): Transport {
     const root = need(rootId);
     const replies = w.runs.filter((r) => r.id !== rootId && rootOf(r) === rootId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return { root, replies, related: related ? (w.related[rootId] ?? []).filter(byId).map((id) => threadOf(id, false)) : [] };
+  }
+  /** Files a conversation at `at`, or brings it back when that is null. The cards you are talking over close with it and
+   *  come back with it, as Rust `Office::settle_chat` does it. */
+  function file(root: Run, at: string | null) {
+    const { replies } = threadOf(root.id, false);
+    const was = root.archivedAt;
+    root.archivedAt = at;
+    for (const r of [root, ...replies]) {
+      for (const c of r.cards) {
+        if (at && isOpen(c) && c.discussing) c.answer = { at, how: "settled", text: "", held: false };
+        else if (!at && c.answer?.how === "settled" && c.answer.at === was) c.answer = null;
+      }
+      emitRun(r);
+    }
   }
   // Conversations, the replies to reports and the checks on requests run beside the work an employee is given.
   const workLane = (r: Run) => !["task", "reply", "chat", "answered", "replyCheck", "nudge", "unanswered", "waitLook"].includes(r.kind.type);
@@ -499,7 +484,7 @@ export function previewTransport(): Transport {
 
   // ---------------------------------------------------------------- cards
 
-  function answerOf(c: Card, a: CardReply): { how: AnswerHow; text: string } {
+  function answerOf(c: Card, a: Exclude<CardReply, { type: "ask" | "later" }>): { how: AnswerHow; text: string } {
     switch (a.type) {
       case "choice": return { how: "tapped", text: c.ask.type === "choices" ? c.ask.choices[a.index] ?? "" : "" };
       case "items": {
@@ -511,7 +496,6 @@ export function previewTransport(): Transport {
       case "reject": case "cant": return { how: "rejected", text: a.type === "cant" ? "Can't" : "No" };
       case "text": return { how: "typed", text: a.text };
       case "seen": return { how: "tapped", text: "" };
-      case "ask": case "later": return { how: "typed", text: "" };
     }
   }
 
@@ -521,7 +505,6 @@ export function previewTransport(): Transport {
     if (!c) throw notFound("That card is gone.");
     const root = need(rootOf(r));
     if (answer.type === "ask") return [respond(newRun(r.employeeId, { type: "reply", toRunId: root.id, label: root.title ?? "Report", task: startedByYou(root), card: true }, `About your card "${c.message}", which stays open until I answer it:\n\n${answer.text}`, { aboutCard: true }))];
-    if (c.discussing) throw { code: "conflict", message: "This decision is paused." };
     if (answer.type === "later") {
       Object.assign(c, { backAt: answer.until, parked: c.timesBack > 0 });
       w.inbox = w.inbox.filter((id) => id !== root.id);
@@ -530,15 +513,17 @@ export function previewTransport(): Transport {
     }
     const held = answer.type !== "seen" && r.cards.some((x, i) => i !== card && isOpen(x));
     c.answer = { at: iso(Date.now()), ...answerOf(c, answer), held };
+    c.discussing = false;
     if (!held && answer.type !== "seen") for (const x of r.cards) if (x.answer) x.answer.held = false;
     emitRun(r);
-    // A question in your own words keeps the row in the Inbox for the reply, as the app does.
+    // A written answer that asks a question keeps the conversation in Chats.
     if (asksBack(answer)) {
       root.steered = true;
       emitRun(root);
       return [];
     }
-    if (!threadOf(root.id).replies.concat(root).some((x) => x.cards.some((card) => !card.answer)) && !startedByYou(root) && !root.repliedAt) {
+    const pending = (t: Thread) => t.replies.concat(t.root).some((x) => x.cards.some((card) => !card.answer));
+    if (!pending(threadOf(root.id)) && !startedByYou(root) && !root.repliedAt) {
       root.archivedAt = iso(Date.now());
       w.inbox = w.inbox.filter((id) => id !== root.id);
       emitRun(root);
@@ -547,7 +532,7 @@ export function previewTransport(): Transport {
     const lead = Object.entries(w.related).find(([, ids]) => ids.includes(root.id))?.[0];
     if (lead && w.inbox.includes(lead)) {
       const week = [lead, ...w.related[lead]].map((id) => threadOf(id));
-      if (!week.some((t) => t.replies.concat(t.root).some((x) => x.cards.some((card) => !card.answer)))) {
+      if (!week.some(pending)) {
         const l = need(lead);
         l.archivedAt = iso(Date.now());
         w.inbox = w.inbox.filter((id) => id !== lead);
@@ -555,18 +540,6 @@ export function previewTransport(): Transport {
       }
     }
     return [];
-  }
-
-  /** Your words about every card of a run still asking for your answer, in the line the app writes before them: a
-   *  reply that answers none, like a question about one card. */
-  function askAboutCards({ runId, text }: Commands["ask_about_cards"]["args"]): Run {
-    const r = need(runId);
-    const named = r.cards.filter(isOpen).map((c) => `"${c.message}"`);
-    const last = named.pop();
-    if (!last) throw { code: "conflict", message: "Those cards were already answered." };
-    const line = named.length ? `About your cards ${named.join(", ")} and ${last}, which stay open until I answer them` : `About your card ${last}, which stays open until I answer it`;
-    const root = need(rootOf(r));
-    return respond(newRun(r.employeeId, { type: "reply", toRunId: root.id, label: root.title ?? "Report", task: startedByYou(root), card: false }, `${line}:\n\n${text}`, { aboutCard: true }));
   }
 
   // ---------------------------------------------------------------- requests and people
@@ -740,98 +713,10 @@ export function previewTransport(): Transport {
       const until = heldUntil(provider, w.usage, Date.now());
       return until ? { until, rateLimit: provider === "claude" && w.usage.heldForRateLimit } : null;
     },
-    usage_week: async ({ starts }) => {
-      const [today, week] = await Promise.all([h.run_usage({ since: starts[0] }), h.run_usage({ since: starts[6] })]);
-      const costs = starts.map(() => 0);
-      const current = new Set(w.employees.map((e) => e.id));
-      for (const r of w.runs) {
-        if (!r.endedAt || !current.has(r.employeeId)) continue;
-        const i = starts.findIndex((since) => Date.parse(r.createdAt) >= Date.parse(since));
-        if (i >= 0) costs[i] += r.costUsd ?? 0;
-      }
-      return { today: today.employees, week, costs };
-    },
-    run_usage: ({ since }) => {
-      const done = w.runs.filter((r) => r.endedAt && r.createdAt >= since);
-      const handedOn = (r: Run) => w.runs.filter((x) => (x.kind.type === "delegated" || x.kind.type === "asked") && x.kind.parentRunId === r.id).length;
-      const cost = (rs: Run[]) => Math.round(rs.reduce((s, r) => s + (r.costUsd ?? 0), 0) * 100) / 100;
-      const broke = (r: Run) => r.state === "failed" || r.state === "lost";
-      return {
-        employees: w.employees.flatMap((e) => {
-          const rs = done.filter((r) => r.employeeId === e.id);
-          return rs.length ? [{ employeeId: e.id, runs: rs.length, decisions: rs.reduce((s, r) => s + r.cards.length, 0), handoffs: rs.reduce((s, r) => s + handedOn(r), 0), failed: rs.filter(broke).length, costUsd: cost(rs) }] : [];
-        }),
-        routines: w.schedules.filter((s) => !s.review && !s.office).flatMap((s) => {
-          const rs = done.filter((r) => r.kind.type === "scheduled" && r.kind.scheduleId === s.id);
-          const useful = rs.filter((r) => r.cards.length || r.denials.length || r.skillChanges.length || broke(r) || handedOn(r));
-          return rs.length ? [{ scheduleId: s.id, employeeId: s.employeeId, label: s.label, quiet: s.quiet, runs: rs.length, reached: s.quiet ? useful.length : rs.length, skillChanged: rs.filter((r) => r.skillChanges.length).length, failed: rs.filter(broke).length, useful: useful.length, costUsd: cost(rs) }] : [];
-        }),
-      };
-    },
-    // Each routine's counts since it began: its record before the runs kept here, else counted from those runs.
-    routine_lines: ({ employeeId }) => w.schedules.filter((s) => !s.office && (!employeeId || s.employeeId === employeeId)).flatMap((s) => {
-      const e = w.employees.find((x) => x.id === s.employeeId);
-      if (!e) return [];
-      const rs = w.runs.filter((r) => r.endedAt && r.kind.type === "scheduled" && r.kind.scheduleId === s.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      // The rules the app counts by: a failure the usage limit caused is none, a decision is choices or a list, and a
-      // run reaches you as the Inbox decides it for where the employee sits.
-      const broke = (r: Run) => (r.state === "failed" || r.state === "lost") && !r.limited;
-      const asks = (r: Run) => r.cards.some((c) => c.ask.type === "choices" || c.ask.type === "items");
-      const reaches = (r: Run) => {
-        const quietOk = r.kind.type === "scheduled" && r.kind.quiet && r.state === "succeeded";
-        return r.needsYou.length > 0 || r.denials.length > 0 || r.steered || (!quietOk && (!e.managerId || !!s.review));
-      };
-      const asked = rs.filter(asks).length;
-      const manager = s.setByManager ? w.employees.find((x) => x.id === e.managerId) : undefined;
-      return [{
-        scheduleId: s.id, employeeId: s.employeeId, label: s.label, quiet: s.quiet, enabled: s.enabled, review: !!s.review,
-        createdAt: e.hiredAt, checksFirst: e.clearance === "autonomous" && !!s.condition?.trim(),
-        runs: rs.length, reachedYou: rs.filter(reaches).length,
-        handedOn: rs.filter((r) => w.runs.some((x) => x.kind.type === "delegated" && x.kind.parentRunId === r.id)).length,
-        failed: rs.filter(broke).length, lastFailed: !!rs[0] && broke(rs[0]), asked,
-        ...(rs.length >= 2 && asked === rs.length ? { approvedInARow: 0 } : {}),
-        costUsd: Math.round(rs.reduce((n, r) => n + (r.costUsd ?? 0), 0) * 100) / 100,
-        ...(manager ? { setBy: manager.name } : {}),
-        ...(e.clearance === "autonomous" && s.condition?.trim() && s.conditionLog ? { conditionLog: s.conditionLog } : {}),
-        // A record kept from before says every count it had: what it leaves out never happened.
-        ...(w.routineSince?.[s.id] ? { reachedYou: 0, handedOn: 0, failed: 0, lastFailed: false, asked: 0, approvedInARow: undefined, ...w.routineSince[s.id] } : {}),
-      }];
-    }),
-    // An invented history: each employee works most days from their hire, a little more as weeks pass, and asks you
-    // less as their skills grow, with two asks still waiting on you. Stable from load to load (no randomness).
+    usage_week: ({ starts }) => usageWeek(w, starts),
+    routine_lines: ({ employeeId }) => routineLines(w, employeeId),
     week_reviews: () => w.runs.filter((r) => r.kind.type === "scheduled" && r.kind.review && Date.parse(r.createdAt) > Date.now() - 8 * DAY).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
-    team_stats: ({ includeNumbers }) => {
-      const now = Date.now(), today = new Date();
-      const asks: TeamStats["asks"] = [];
-      const tokens: TeamStats["tokens"] = [];
-      // Tokens were kept for the last three weeks only, as from a build that began keeping them.
-      const keptFrom = today.getTime() - 21 * DAY;
-      let k = 0;
-      w.employees.forEach((e, ei) => {
-        const hired = new Date(e.hiredAt);
-        for (let d = new Date(hired.getFullYear(), hired.getMonth(), hired.getDate()), i = 0; d <= today; d.setDate(d.getDate() + 1), i++) {
-          const wobble = ((ei * 7 + i * 13) % 5) - 2;
-          const weekend = d.getDay() === 0 || d.getDay() === 6;
-          const runs = Math.max(0, Math.round((weekend ? 1 : 4) + i / 12 + wobble));
-          if (!runs) continue;
-          if (d.getTime() >= keptFrom) tokens.push({ day: dayKey(d), employeeId: e.id, tokens: runs * (40_000 + ((ei * 31 + i * 7) % 9) * 15_000) * (ei === 1 ? 6 : 1) });
-          for (let c = Math.round(runs / (2 + i / 10)); c > 0; c--, k++) {
-            const at = d.getTime() + (8 + ((ei * 5 + c * 3) % 11)) * 3_600_000 + ((k * 17) % 60) * 60_000;
-            const wait = k % 23 === 0 ? (26 + (k % 20)) * 3_600_000 : k % 11 === 0 ? 141 * 60_000 : (2 + ((k * 7) % 18)) * 60_000;
-            if (at + wait > now) continue;
-            const replaced = k % 19 === 0;
-            asks.push({ employeeId: e.id, at: iso(at), answeredAt: replaced ? null : iso(at + wait), open: false });
-          }
-        }
-      });
-      for (const [id, ago] of [["mae", 40], ["theo", 190]] as const) asks.push({ employeeId: id, at: iso(now - ago * 60_000), answeredAt: null, open: true });
-      return {
-        staff: w.employees.map((e) => ({ employeeId: e.id, name: e.name, departedAt: null })),
-        asks: asks.sort((a, b) => a.at.localeCompare(b.at)),
-        numbers: includeNumbers === false ? [] : weeklyNumbers(w.runs, w.employees),
-        tokens: tokens.sort((a, b) => a.day.localeCompare(b.day)),
-      };
-    },
+    team_stats: ({ includeNumbers }) => teamStats(w, includeNumbers),
     run_detail: ({ runId }) => {
       const run = need(runId);
       return { run, events: w.events[runId] ?? [], children: w.runs.filter((r) => (r.kind.type === "delegated" || r.kind.type === "asked") && r.kind.parentRunId === runId) };
@@ -852,20 +737,13 @@ export function previewTransport(): Transport {
     set_archived: ({ runId, archived }) => {
       const root = rootOf(need(runId));
       const ids = [root, ...(w.related[root] ?? [])];
-      for (const id of ids) {
-        const r = need(id);
-        r.archivedAt = archived ? iso(Date.now()) : null;
-        emitRun(r);
-      }
+      const at = iso(Date.now());
+      for (const id of ids) file(need(id), archived ? at : null);
       if (!archived && !w.open.includes(root)) w.open.unshift(root);
       return ids;
     },
     unarchive_runs: ({ runIds }) => {
-      for (const id of runIds) {
-        const r = need(id);
-        r.archivedAt = null;
-        emitRun(r);
-      }
+      for (const id of runIds) file(need(id), null);
       return null;
     },
     retry_run: ({ runId }) => {
@@ -881,10 +759,12 @@ export function previewTransport(): Transport {
       const latest = replies[replies.length - 1] ?? root;
       if (latest.state === "running" && !attachments.length) {
         steer(latest, text);
+        latest.steered = true;
+        emitRun(latest);
         return latest;
       }
       root.repliedAt = iso(Date.now());
-      if (archive) root.archivedAt = iso(Date.now());
+      if (archive) file(root, iso(Date.now()));
       if (!w.open.includes(root.id)) w.open.unshift(root.id);
       return respond(newRun(root.employeeId, { type: "reply", toRunId: root.id, label: root.title ?? "Report", task: startedByYou(root), card: false }, text, { attachments: attachments.map((a) => a.name) }));
     },
@@ -908,7 +788,6 @@ export function previewTransport(): Transport {
       return r;
     },
     answer_card: answerCard,
-    ask_about_cards: askAboutCards,
     card_file: ({ runId, card, slot }) => {
       const path = fileAt(need(runId).cards[card], slot ?? "file");
       const text = path ? w.textFiles[path] : undefined;
@@ -950,6 +829,22 @@ export function previewTransport(): Transport {
       throw notFound("The preview plays a card's file from its address.");
     },
     parked_runs: () => w.runs.filter((r) => r.cards.some((c) => c.parked)),
+    chat_work: ({ runId }) => chatWork(w, snapshot(), runId),
+    link_chats: ({ runId, other, linked }) => {
+      const [a, b] = [need(rootOf(need(runId))), need(rootOf(need(other)))];
+      for (const [x, y] of [[a, b], [b, a]]) {
+        x.linked = (x.linked ?? []).filter((id) => id !== y.id).concat(linked ? y.id : []);
+        emitRun(x);
+      }
+      return null;
+    },
+    set_work_state: ({ id, state }) => {
+      const p = w.pieces.find((x) => x.id === id);
+      if (!p) throw notFound("That piece of work is gone.");
+      Object.assign(p, { state, closedAt: state === "open" ? null : iso(Date.now()), result: state === "open" ? null : `${w.company?.ceoName ?? "You"} ${state === "done" ? "marked it done" : "dropped it"}.` });
+      changed();
+      return null;
+    },
     employee_work: ({ employeeId }) => {
       const e = w.employees.find((x) => x.id === employeeId);
       if (!e) throw notFound("employee not found");

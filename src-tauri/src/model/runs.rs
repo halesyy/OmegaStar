@@ -92,14 +92,13 @@ pub enum RunKind {
         #[serde(default)]
         plan: Option<String>,
     },
-    /// A quiet look for a reply on a channel the Office cannot read itself. haiku, low effort, fresh session.
+    /// A quiet, low-effort session to check for a reply on a channel the Office cannot read itself.
     ReplyCheck { request_id: String, person_id: String },
     /// One short reminder on the same thread, in the employee's own model, fresh session. Quiet.
     Nudge { request_id: String, person_id: String },
     /// The give-up: go on without the answer or escalate. Resumes the asking run's session. Reaches the Inbox.
     Unanswered { request_id: String, person_id: String },
-    /// A quiet look for what an open wait (`Check::wait`) is waiting for, where its how says, that OmegaStar starts now
-    /// and then. haiku, low effort, fresh session.
+    /// A quiet, low-effort session to look for the arrival described in an open wait (`Check::wait`).
     WaitLook { check_id: String },
 }
 
@@ -331,18 +330,21 @@ pub struct Run {
     /// name its kind gives it.
     #[serde(default)]
     pub title: Option<String>,
+    /// For a thread's first run: the first runs of the chats you linked to it, as about the same thing. Each names the
+    /// other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<String>,
     /// Shared state posted by this turn. Each earlier version stays with its turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_plan: Option<ChatPlan>,
     /// When you last replied to this report from the Inbox.
     #[serde(default)]
     pub replied_at: Option<Ts>,
-    /// You wrote into it while it worked, or asked about one of its cards. Keep it reachable in Chats.
+    /// You wrote into it while it worked, or asked about one of its cards. On a thread's first run it keeps the thread
+    /// reachable in Chats; on any turn still going it says your words are in it (`Run::has_your_words_since`).
     #[serde(default)]
     pub steered: bool,
-    /// For a reply: your question about one of the thread's cards (`CardReply::Ask`), or about all a run still waits on
-    /// (`Office::ask_about_cards`). Your own words, but it leaves the thread as it was: it never makes it a conversation
-    /// you are in (`threads::talking`), so a later tap still files it.
+    /// A question about a card leaves it open. A later tap can still file the thread.
     #[serde(default)]
     pub about_card: bool,
     /// For an Asked or Delegated run: when its answer or report reached whoever handed it over, through
@@ -466,6 +468,7 @@ impl Run {
             cards: vec![],
             archived_at: None,
             title: None,
+            linked: vec![],
             chat_plan: None,
             replied_at: None,
             steered: false,
@@ -499,6 +502,22 @@ impl Run {
             owed: vec![],
             work: None,
         }
+    }
+
+    /// When this run put its card `c` to you. A card with no time of its own counts from the run's end.
+    pub fn asked_at(&self, c: &Card) -> Option<Ts> {
+        c.asked_at.or(self.ended_at)
+    }
+
+    /// Something you wrote in the thread after `asked` is with this turn, queued or working. A question asked on a card,
+    /// and what OmegaStar or a colleague wrote, is not.
+    pub fn has_your_words_since(&self, asked: Option<Ts>) -> bool {
+        !self.state.is_finished() && (self.steered || (self.your_reply_since(asked) && !self.about_card))
+    }
+
+    /// You started this turn by replying after `asked`. A reply that was already waiting its turn by then answers nothing.
+    pub fn your_reply_since(&self, asked: Option<Ts>) -> bool {
+        matches!(self.kind, RunKind::Reply { .. }) && !self.omega_wrote && asked.is_some_and(|at| self.created_at > at)
     }
 
     /// The cards still waiting on your answer. Unseen news waits on nothing, so it holds back no answer and no Done.
@@ -599,6 +618,20 @@ pub struct Thread {
 impl Thread {
     pub fn new(root: Run, replies: Vec<Run>) -> Thread {
         Thread { root, replies, related: vec![] }
+    }
+
+    /// The first run followed by its replies, oldest first.
+    pub fn turns(&self) -> impl DoubleEndedIterator<Item = &Run> {
+        std::iter::once(&self.root).chain(&self.replies)
+    }
+
+    pub fn into_turns(self) -> impl Iterator<Item = Run> {
+        std::iter::once(self.root).chain(self.replies)
+    }
+
+    /// Every thread in this Inbox or Archive row, with the lead thread first.
+    pub fn with_related(&self) -> impl Iterator<Item = &Thread> {
+        std::iter::once(self).chain(&self.related)
     }
 }
 

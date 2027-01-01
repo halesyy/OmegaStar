@@ -2,7 +2,7 @@
 // fitness studios, run by Maren Holt with six AI employees and three real people. Every name, figure and address
 // here is made up. Times are relative to when the page loaded, so "2h ago" stays "2h ago" from one load to the next.
 import type {
-  AccountUsage, AppSettings, BackupStatus, Card, CardAsk, CardRoutine, Channel, Check, CodexStatus, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
+  AccountUsage, AppSettings, BackupStatus, Card, CardAsk, CardRoutine, Channel, ChatWork, Check, CodexStatus, Company, Employee, EmployeeStatus, HireProposal, HumanRequest,
   OriginalSkill, OwnSkill, Person, Responsibility, Run, RunBuild, RunEvent, RoutineLine, RunKind, Schedule, Score, SetupStatus, SkillInfo,
   SkillRevision, StagedImport, UsageLimits, Watch,
 } from "../api/types";
@@ -72,6 +72,8 @@ export type World = {
   files: Record<string, string>;
   revisions: Record<string, SkillRevision[]>;
   checks: Check[];
+  /** The pieces of work, each with the runs in it. */
+  pieces: (ChatWork["pieces"][number] & { runs: string[] })[];
   staged: Record<string, StagedImport[]>;
   originals: Record<string, OriginalSkill[]>;
   /** What a text file holds, by its full path: a card's file, or a notes file a reply names. */
@@ -187,7 +189,7 @@ export function emptyOffice(): World {
   return {
     setup: setupStatus(company), company, employees: [], people: [], status: {}, schedules: [], runs: [], events: {},
     open: [], inbox: [], archive: [], related: {}, requests: [], proposals: [], catalog: CATALOG, skills: {}, files: {},
-    revisions: {}, checks: [], staged: {}, originals: {}, textFiles: {}, media: {}, companyPage: emptyCompanyPage(company.name),
+    revisions: {}, checks: [], pieces: [], staged: {}, originals: {}, textFiles: {}, media: {}, companyPage: emptyCompanyPage(company.name),
     settings: structuredClone(SETTINGS), usage: emptyUsage(), backup: backupStatus(), update: null,
   };
 }
@@ -741,6 +743,22 @@ export function fullOffice(): World {
     summary: "The draft is written and with Riverbend for their OK. I'll publish it once they say yes.",
     cards: [card("Done: Riverbend case study on the blog", { type: "news" }, { key: "work:w-story", why: "Riverbend approved it this morning and it's live, with their two photos.", saidAt: ago(95) })],
   }));
+  // ---- Theo: a plan agreed in a chat that stopped partway, so OmegaStar asks what to do with it
+  const stopped = new Date(onDay(-2, 15, 5)).toLocaleDateString("en-AU", { day: "numeric", month: "short" });
+  const videos = add(mk("videos-1", "theo", { type: "task", label: "Help centre videos", from: null, context: "" },
+    "Could the help centre use short videos? Plan three and make them.", { end: onDay(-2, 15, 5), mins: 6, title: "Help centre videos",
+    summary: "The first script is done: booking a class, in 40 seconds. Refunds and waitlists come next.",
+    cards: [card(`Help centre videos: nothing done since ${stopped}. What next?`, {
+      type: "choices", choices: ["Pick it up now", "Leave it", "It's done", "Stop it"], recommended: 1,
+      details: [
+        "Theo takes a turn on it now and reports back in this chat.",
+        "Nothing changes. You are asked again only if it fails, or moves and then stops again.",
+        "Closes it as done and tells Theo.",
+        "Closes it and tells Theo to do no more on it.",
+      ],
+    }, { key: "work:w-videos", why: `Nothing is scheduled in it, so OmegaStar is checking with you. Theo last said on ${stopped}: The first script is done: booking a class, in 40 seconds.`, saidAt: ago(70) })],
+  }));
+  videos.chatPlan = { steps: ["Write the three scripts", "Record them", "Put them on the help centre"], completed: 0, evidence: [], question: null };
   add(mk("stats-1", "theo", { type: "manual" }, "Pull October's signup numbers for the board update.", {
     end: ago(410), mins: 2, summary: "I need you to sign in first; the analytics session ran out.",
     cards: [card("Sign in to the analytics dashboard so I can pull October's numbers", { type: "chore", subject: "sign-in:analytics.fernbrook.app", url: "https://analytics.fernbrook.app/login" }, { key: "chore:sign-in:analytics.fernbrook.app" })],
@@ -863,8 +881,8 @@ export function fullOffice(): World {
   w.runs = runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   // ---- where each thread is
-  w.open = ["plan-1", "slow-1", "refund-1", "loose-1", "pg-1", "posts-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-skill-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
-  w.inbox = ["pg-1", "posts-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-skill-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.open = ["plan-1", "slow-1", "refund-1", "videos-1", "loose-1", "pg-1", "posts-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-skill-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
+  w.inbox = ["videos-1", "pg-1", "posts-1", "loose-1", "flaky-1", "triage-1", "summary-1", "mail-1", "news-1", "story-1", "pp-1", "pp-2", "stats-1", "recon-3", "close-1", "tidy-1", "tidy-skill-1", "tidy-2", "board-1", "deploy-1", "widget-1"];
   w.related = { "recon-3": ["recon-2", "recon-1"], "review-juniper": ["review-otto", "review-rafi", "review-mae", "review-theo", "review-ines"] };
   w.archive = ["monday-1", "review-juniper", "certs-1", "welcome-1", "followup-1", "hired-ines"];
 
@@ -1039,6 +1057,17 @@ export function fullOffice(): World {
     { id: "chk-2", employeeId: "otto", what: "Look at Tuesday evening's booking times again", how: "p50 and p95 for 6 to 7 pm", dueAt: nextDow(2, 19), state: "open", createdAt: ago(118), runId: "slow-1", closedAt: null, result: null },
     { id: "chk-3", employeeId: "otto", what: "Re-check the staging certificate", how: "Expiry date after renewal", dueAt: onDay(-3, 7), state: "done", createdAt: onDay(-10, 7), runId: null, closedAt: onDay(-3, 7, 2), result: "Renewed, valid for 89 days." },
   ];
+
+  const piece = (id: string, title: string, owner: string, runs: string[], o: Partial<ChatWork["pieces"][number]> = {}) =>
+    ({ id, title, owner, state: "open" as const, result: null, closedAt: null, parkedUntil: null, routines: [], runs, ...o });
+  w.pieces = [
+    piece("w-price", "March price change", "juniper", ["plan-1", "plan-2", "billing-1", "pp-1"]),
+    piece("w-booking", "Booking page speed", "otto", ["slow-1"]),
+    piece("w-videos", "Help centre videos", "theo", ["videos-1"]),
+    piece("w-story", "Riverbend case study", "theo", ["story-1"], { state: "done", closedAt: ago(95), result: "Riverbend approved it this morning and it's live, with their two photos." }),
+  ];
+  plan.linked = [refundRoot.id];
+  refundRoot.linked = [plan.id];
 
   w.companyPage = COMPANY_PAGE;
   return w;

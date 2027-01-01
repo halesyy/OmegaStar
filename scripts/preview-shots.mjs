@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Screenshots every screen of the browser preview (src/preview) in each of its states, in light and dark, at the
+// Captures the browser preview scenarios in SHOTS below, in light and dark, at the
 // smallest window (980 x 640) and a large one (1600 x 1000), at 2x. File names stay the same from run to run, so two
 // runs pair up as before and after: <area>--<screen>-<state>--<theme>--<w>x<h>.png, with a manifest.json listing each.
 //
@@ -62,24 +62,16 @@ const settingsChange = (label, ms = 0) => async (p) => {
   if (ms) await p.waitForTimeout(ms);
 };
 const scrollTo = (text) => (p) => p.getByText(text, { exact: true }).first().scrollIntoViewIfNeeded();
-/** The Phone section at the top of the page. */
-const phoneSection = (p) => p.locator("#set-phone").evaluate((el) => el.scrollIntoView({ block: "start" }));
 const scrollToEnd = (p) => p.evaluate(() => {
   for (const el of document.querySelectorAll(".content *")) {
     if (el.scrollHeight > el.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(el).overflowY)) el.scrollTop = el.scrollHeight;
   }
 });
 
-/** Asks a question on a card in the Inbox, then waits for its answer under the card, or with `answered` off for the
- *  employee to start on it. */
-const askOnCard = (answered) => async (p) => {
-  await p.locator('[data-row="summary-1:cards"]').click();
-  await p.getByRole("button", { name: "Reply", exact: true }).click();
-  await p.locator("[data-card-reply]").fill("Which studios still had double bookings?");
-  await p.locator('button[data-tip^="Sends it as a question"]').click();
-  const asked = p.locator(".d-asked");
-  await (answered ? asked.locator(".d-report-body") : asked.getByText("is answering")).waitFor();
-  await asked.scrollIntoViewIfNeeded();
+/** Discuss opens the chat a decision came from, with its card there too. */
+const discussCard = async (p) => {
+  await p.getByRole("button", { name: "Discuss", exact: true }).click();
+  await p.locator(".chat-card").first().waitFor();
 };
 
 /** Opens the first notes file a reply names in the reader beside it. */
@@ -174,6 +166,7 @@ const SHOTS = [
   } }),
   S("org", "add-person-sheet", "full", "#/org", { act: (p) => p.locator(".org-foot .btn:not(.btn-primary)").first().click() }),
 
+  S("conversation", "chats", "full", "#/chats"),
   S("conversation", "thread-working", "full", "#/chat/juniper/thread~plan-1"),
   S("conversation", "thread-work-open", "full", "#/chat/juniper/thread~plan-1", { act: (p) => p.locator(".wl-line").last().click() }),
   S("conversation", "thread-menu", "full", "#/chat/otto/thread~slow-1", { act: (p) => p.getByRole("button", { name: "More" }).click() }),
@@ -210,11 +203,20 @@ const SHOTS = [
 
   S("inbox", "inbox", "full", "#/inbox"),
   S("inbox", "inbox-entry-open", "full", "#/inbox", { act: (p) => p.locator(".inbox-list .item-title").first().click() }),
-  S("inbox", "card-asked", "full", "#/inbox", { act: askOnCard(false) }),
-  S("inbox", "card-answered", "full", "#/inbox", { act: askOnCard(true) }),
+  S("inbox", "card-discussion", "full", "#/inbox/inbox/triage-1:cards", { act: discussCard }),
+  S("inbox", "card-own-words", "full", "#/inbox/inbox/pg-1:cards", { act: (p) => p.locator("[data-card-reply]").first().fill("Could it wait until after the price change?") }),
+  S("inbox", "chat-waiting", "full", "#/inbox/inbox/slow-1:chat"),
+  S("inbox", "work-not-moving", "full", "#/inbox/inbox/videos-1:cards"),
+  S("conversation", "thread-link", "full", "#/chat/juniper/thread~plan-1", { act: async (p) => {
+    // The panel opens by itself only where there is room beside the chat.
+    const link = p.getByRole("button", { name: "Link a chat" });
+    if (!await link.isVisible()) await p.getByRole("button", { name: /^Work( \d|$)/ }).click();
+    await link.click();
+  } }),
+  S("conversation", "thread-card", "full", "#/chat/mae/thread~refund-1"),
   S("inbox", "card-skill-rewrite", "full", "#/inbox", { act: (p) => p.locator('[data-row="tidy-skill-1:cards"]').click() }),
   S("inbox", "inbox-keys", "full", "#/inbox", { act: (p) => p.keyboard.press("?") }),
-  S("inbox", "proposal-sheet", "full", "#/inbox", { act: (p) => p.getByRole("button", { name: "Review & hire" }).click() }),
+  S("inbox", "proposal-sheet", "full", "#/inbox/inbox/prop-noor", { act: (p) => p.getByRole("button", { name: "Review & hire" }).click() }),
   S("inbox", "snoozed", "full", "#/inbox/snoozed"),
   S("inbox", "archive", "full", "#/inbox/archive"),
   S("inbox", "inbox", "empty", "#/inbox"),
@@ -237,32 +239,21 @@ const SHOTS = [
   S("settings", "settings-codex", "ubuntu-blocked", "#/settings/codex"),
   S("settings", "settings-codex", "ubuntu-allowed", "#/settings/codex"),
   S("settings", "settings-middle", "full", "#/settings", { act: scrollTo("Replies from people") }),
-  // The proxy is one row and Set up while it is off; Set up opens its fields in place.
-  S("settings", "settings-proxy", "full", "#/settings", { act: async (p) => {
-    await scrollTo("CLI proxy")(p);
-    await p.getByRole("button", { name: "Set up", exact: true }).click();
+  S("settings", "settings-proxy", "full", "#/settings/claude", { act: async (p) => {
+    await p.getByRole("button", { name: "Use a CLI proxy instead" }).click();
     await p.getByLabel("CLI proxy address").click();
   } }),
-  // The phone: not paired, its code blurred after Connect phone, the code once you click it, and paired.
-  S("settings", "settings-phone", "full", "#/settings", { act: phoneSection }),
-  S("settings", "settings-phone-pairing", "full", "#/settings", { act: async (p) => {
-    await phoneSection(p);
-    await p.getByRole("button", { name: "Connect phone" }).click();
-    await p.locator(".set-qr").waitFor();
-    await phoneSection(p);
-  } }),
+  S("settings", "settings-phone", "full", "#/settings/phone"),
   S("settings", "settings-phone-code-shown", "full", "#/settings", { act: async (p) => {
-    await phoneSection(p);
-    await p.getByRole("button", { name: "Connect phone" }).click();
     await p.getByRole("button", { name: "Show the pairing code" }).click();
-    await phoneSection(p);
+    await p.getByAltText(/^Pairing code/).waitFor();
   } }),
-  S("settings", "settings-phone", "phone-paired", "#/settings", { act: phoneSection }),
-  S("settings", "settings-saving", "slow-saves", "#/settings", { act: settingsChange("Pause schedules") }),
-  S("settings", "settings-saved", "slow-saves", "#/settings", { act: settingsChange("Pause schedules", 1600) }),
+  S("settings", "settings-phone", "phone-paired", "#/settings/phone"),
+  S("settings", "settings-saving", "slow-saves", "#/settings/general", { act: settingsChange("Pause schedules") }),
+  S("settings", "settings-saved", "slow-saves", "#/settings/general", { act: settingsChange("Pause schedules", 1600) }),
   // A failure's line fades in after the save answers (0.6 s); the shot waits for it to settle.
-  S("settings", "settings-save-failed", "failed-saves", "#/settings", { act: settingsChange("Pause schedules", 700) }),
-  S("settings", "settings-background-failed", "failed-saves", "#/settings", { act: settingsChange("Run in the background", 700) }),
+  S("settings", "settings-save-failed", "failed-saves", "#/settings/general", { act: settingsChange("Pause schedules", 700) }),
+  S("settings", "settings-background-failed", "failed-saves", "#/settings/general", { act: settingsChange("Run in the background", 700) }),
 ];
 
 // ---------------------------------------------------------------- running

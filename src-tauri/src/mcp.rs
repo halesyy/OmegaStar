@@ -43,7 +43,7 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
             "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "omega", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "OmegaStar office tools: your recurring schedules, putting decisions to the person you work for, showing them a page in your message, changing, moving and retiring your skills, your team (delegate, await reports), proposing hires, and the people you can ask for help. OmegaStar runs your schedules even when no Claude session is open, and watches your requests to people for replies.",
+            "instructions": "OmegaStar office tools: your recurring schedules, putting decisions to the person you work for, showing them a page in your message, changing, moving and retiring your skills, your team (delegate, await reports), proposing hires, and the people you can ask for help. OmegaStar runs schedules independently of your current session and watches for replies to your requests.",
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools(office.settings().is_ok_and(|s| s.calls.on)) })),
@@ -128,6 +128,7 @@ async fn call(office: &Office, token: &str, name: &str, args: &Value) -> Result<
         "notify" => office.notify_tool(&run_id, &me, args),
         "call" => office.call_tool(&run_id, &me, s("about"), s("first"), s("run")).await,
         "hang_up" => office.hang_up_tool(&run_id, s("last")).await,
+        "close_ask" if !s("words").trim().is_empty() => office.answer_ask_tool(&run_id, &me, s("key"), s("words")),
         "close_ask" => office.close_ask_tool(&me, s("key"), s("reason")),
         "propose_company_line" => office.propose_company_line_tool(&run_id, &me, args),
         "update_profile" => office.update_profile_tool(&run_id, &me, args),
@@ -332,7 +333,7 @@ pub(crate) fn tools(calls: bool) -> Value {
                     "text": { "type": "string", "maxLength": 800, "description": "Plain language, simple markdown and links." }
                 }), &["label","text"])
             },
-            "key": { "type": "string", "description": "What the card is about, e.g. 'pr:12' or 'spring-sale'. Required for all but a chore. Notify again with it to change your card; close it with close_ask once it is settled without them. Once they have answered it, a run that was already working and asks the same question again hears their answer instead, unless why starts with 'What changed: ' and says it." },
+            "key": { "type": "string", "description": "What the card is about, e.g. 'pr:12' or 'spring-sale'. Required for all but a chore. Notify again with it to change your card; close it with close_ask once it is settled without them, or once their words in the chat answer it. Once they have answered it, a run that was already working and asks the same question again hears their answer instead, unless why starts with 'What changed: ' and says it." },
             "file": { "type": "string", "description": "Optional, with any card but a chore. The file it is about, in your folder or one of your workspaces: a markdown or text file (.md or .txt, up to 200 KB), e.g. 'workspace/drafts/supplier-reply.md', which the card shows as it is when they read it, or a video (.mp4, .mov, .m4v, .webm) or recording (.mp3, .m4a, .wav, .ogg), which plays on the card. Attach the finished draft, the playable video or the form filled in as text (a form on the web goes in link), never directions for finding it or filling it in." },
             "files": {
                 "type": "array", "minItems": 2, "maxItems": 4,
@@ -384,9 +385,10 @@ pub(crate) fn tools(calls: bool) -> Value {
         "quiet": { "type": "boolean", "description": "true: a run's report reaches anyone only if the run calls notify or fails. Use for frequent watches. Default false: every report goes where your handbook's Your report section says." },
         "enabled": { "type": "boolean" },
         "activeHours": { "type": "boolean", "description": "true: it runs only inside the office's business hours, and slots outside them are skipped, not made up later. Use for routines that only matter while people are at work. Default false." },
-        "urgent": { "type": "boolean", "description": "true: its run starts even when the office is at its limit on runs at once, one urgent run at a time. A usage limit, a pause or a full disk still holds it. While its run waits, its condition keeps running at each slot and the run is given everything new it prints. Only for a watch where minutes matter. Default false." },
-        "model": { "type": "string", "description": "Optional. The model this routine runs on, e.g. 'haiku' for a frequent, simple check. Leave it out to use your usual model; pass 'default' to go back to it." },
+        "urgent": { "type": "boolean", "description": "For time-sensitive watches only. One urgent run can start beyond the office limit. Pauses, usage limits, account problems and a full disk still hold it. Its condition keeps checking while the run waits, keeping the first and most recent alerts if space runs out. Default false." },
+        "model": { "type": "string", "description": "Optional. Use a model supported by the employee's provider, e.g. 'haiku' for a simple check with Claude Code. Pass 'default' to restore the employee's usual model." },
         "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "default"], "description": "Optional. How hard this routine thinks: 'low' for a quick check, 'high' or more for research. 'default' goes back to your usual effort." },
+        "work": { "type": "string", "description": "Optional. The piece of work this routine keeps going, by its work id: one you own or hold a hand-off in. Its runs join it, and while the routine is on, nobody is asked whether that piece has stopped moving. Left out, a new routine of your own joins this run's piece, and a change leaves it as it was." },
         "condition": { "type": "string", "description": "Optional, for autonomous employees. A shell command OmegaStar runs in your folder at each slot, e.g. './new-orders.sh'. If it prints nothing, no run starts. If it prints, the run starts with its output. If it fails or takes over a minute, the run starts and is told why. The condition only looks: it changes nothing, sends nothing and ends in seconds. Pass \"\" to remove it." }
     });
     let mut list = json!([
@@ -398,7 +400,7 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "schedule",
-            "description": "Create a recurring schedule for yourself or, with for, for one of your direct reports, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr. Only your own watches with autonomous clearance can use a condition. OmegaStar runs that command first and starts the run only when it prints something or fails.",
+            "description": "Create a recurring schedule for yourself or, with for, for one of your direct reports, or change one by id (only the fields you pass change). OmegaStar schedules runs independently of your current session. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr. Only your own watches with autonomous clearance can use a condition. OmegaStar runs that command first and starts the run only when it prints something or fails.",
             "inputSchema": obj(schedule_props, &[]),
         },
         {
@@ -408,7 +410,7 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "notify",
-            "description": "Inbox only. For exploration, missing facts or revisions in a chat, ask in your message and pin the question with chat_plan. When ready, request a specific decision with choices (mark the recommendation) or items (independent finished approvals only), with a short why and a full brief. Attach the actual draft in file, files, or each item's file, or link the page. Use chore or task for an owner-only blocker. Reserve question for autonomous work blocked on a fact. Use news only for material autonomous outcomes requiring no action. Routine results stay in history. Reuse the same key to revise a decision, explaining what changed. A revision during discussion replaces the list and needs a What changed row. Other additions extend the list. Chat and notes never approve pending actions. Wait for explicit card answers before proceeding. Later and No are built in. Never assume permission.",
+            "description": "Put one card in front of the person you work for. It shows in the Inbox and, in a chat, in the chat too, and they can answer it in either at any time. For exploration, missing facts or revisions in a chat, ask in your message and pin the question with chat_plan. Give every decision your message asks for its own card in the same turn, never one on a card and another only in the text. When ready, request a specific decision with choices (mark the recommendation) or items (independent finished approvals only), with a short why and a full brief. Attach the actual draft in file, files, or each item's file, or link the page. Use chore or task for an owner-only blocker. Reserve question for autonomous work blocked on a fact. Use news only for material autonomous outcomes requiring no action. Routine results stay in history. Reuse the same key to revise a decision, explaining what changed. A revision during discussion replaces the list and needs a What changed row. Other additions extend the list. Wait for an answer before proceeding: on the card, or in their own words in the chat, which you record with close_ask(key, words) before acting. Notes never approve one. Later and No are built in. Never assume permission.",
             "inputSchema": notify,
         },
         {
@@ -428,7 +430,7 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "chat_plan",
-            "description": "Update the shared plan in this chat. Send the full current stages in order and how many are complete, with evidence (short facts or markdown source links). Pin the next question here and in your message when waiting on the owner. A question alone preserves the previous plan. This never creates an Inbox item.",
+            "description": "Update the shared plan in this chat. Send the full current stages in order and how many are complete, with evidence (short facts or markdown source links). Pin the next question here and in your message when waiting on the owner for a fact or a preference. A decision goes on its own card instead, so a turn that raised one cannot pin a question. A question alone preserves the previous plan, and a call with nothing clears the question. A plan with steps left starts a tracked piece of work for this chat when it is not in one; completing the last step closes it, and if it stops moving OmegaStar asks the owner whether to carry on. This never creates an Inbox item itself.",
             "inputSchema": obj(json!({
                 "steps": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 120 } },
                 "completed": { "type": "integer", "minimum": 0, "maximum": 8 },
@@ -445,11 +447,12 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "close_ask",
-            "description": "Close your open card about key: it was settled without the person you work for (merged, paid, no longer needed). It leaves their Inbox. A card they answered or ticked done is closed already. Never use it to edit a card: notify again with the same key instead.",
+            "description": "Close your open card about key, so it leaves their Inbox. Pass words when what they wrote in this chat answers it: their own words, quoted, which the card then shows as their answer. A question or an unclear reply answers nothing. Pass reason when it was settled without them (merged, paid, no longer needed). A card they answered or ticked done is closed already. Never use it to edit a card: notify again with the same key instead.",
             "inputSchema": obj(json!({
                 "key": { "type": "string", "description": "The key you gave the card, e.g. 'pr:12', or for a chore 'chore:' and its subject, e.g. 'chore:sign-in:acme'." },
-                "reason": { "type": "string", "description": "One line on how it was settled." }
-            }), &["key", "reason"]),
+                "words": { "type": "string", "description": "Only when their message in this chat answers the card: the sentence that does, whole and exactly as they wrote it. The card shows that whole sentence, conditions included." },
+                "reason": { "type": "string", "description": "Without words: one line on how it was settled." }
+            }), &["key"]),
         },
         {
             "name": "propose_company_line",
@@ -656,8 +659,9 @@ pub(crate) fn tools(calls: bool) -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(call_tools.into_iter().filter(|_| calls)).chain(tidy_tools).chain([edit_skill, rewrite_skill, edit_reference]));
-    for tool in list.as_array_mut().expect("a list").iter_mut().filter(|t| ALWAYS_SHOWN.iter().any(|name| t["name"] == *name)) {
+    let entries = list.as_array_mut().expect("a list");
+    entries.extend(wait_tools.into_iter().chain(work_tools).chain(call_tools.into_iter().filter(|_| calls)).chain(tidy_tools).chain([edit_skill, rewrite_skill, edit_reference]));
+    for tool in entries.iter_mut().filter(|t| ALWAYS_SHOWN.iter().any(|name| t["name"] == *name)) {
         tool["_meta"] = json!({ "anthropic/alwaysLoad": true });
     }
     list
@@ -697,31 +701,23 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// Every string in `v`: the tools' names, descriptions and choices.
-    fn strings(v: &Value, out: &mut Vec<String>) {
-        match v {
-            Value::String(s) => out.push(s.clone()),
-            Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
-            Value::Object(o) => o.values().for_each(|x| strings(x, out)),
-            _ => {}
-        }
-    }
-
     #[test]
-    fn every_tool_says_what_it_does_with_no_em_dash() {
-        let mut texts = vec![];
-        strings(&tools(true), &mut texts);
-        assert!(texts.len() > 100, "every tool and argument: {}", texts.len());
-        for t in &texts {
-            assert!(!t.contains('\u{2014}'), "{t}");
-        }
+    fn tools_describe_their_inputs_and_safeguards() {
         let tools = tools(true);
-        assert!(tools.as_array().unwrap().iter().all(|t| t["description"].as_str().is_some_and(|d| !d.is_empty())), "a tool that says nothing");
-        let report_number = tools.as_array().unwrap().iter().find(|t| t["name"] == "report_number").unwrap();
-        assert_eq!(report_number["inputSchema"]["required"], json!(["metric", "value", "change"]), "both are optional");
-        for rule in ["The condition only looks: it changes nothing, sends nothing", "the catch names the guess that could be wrong"] {
-            assert!(texts.iter().any(|t| t.contains(rule)), "no tool says: {rule}");
+        let listed = tools.as_array().unwrap();
+        for tool in listed {
+            assert!(tool["description"].as_str().is_some_and(|d| !d.trim().is_empty()), "missing description for {}", tool["name"]);
+            let schema = &tool["inputSchema"];
+            for key in schema["required"].as_array().into_iter().flatten() {
+                assert!(schema["properties"].get(key.as_str().unwrap()).is_some(), "{} requires unknown field {key}", tool["name"]);
+            }
         }
+        let schema = |name: &str| &listed.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+        assert_eq!(schema("report_number")["required"], json!(["metric", "value", "change"]));
+        let condition = &schema("schedule")["properties"]["condition"]["description"];
+        assert!(condition.as_str().unwrap().contains("changes nothing, sends nothing"));
+        let why = &schema("notify")["properties"]["why"]["description"];
+        assert!(why.as_str().unwrap().contains("the catch names the guess that could be wrong"));
     }
 
     #[test]

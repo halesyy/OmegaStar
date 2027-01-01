@@ -5,7 +5,7 @@ use super::*;
 use crate::cards;
 
 /// Most characters in what came of a piece of work (`work_done`).
-const RESULT_CHARS: usize = 500;
+pub(super) const RESULT_CHARS: usize = 500;
 /// Most characters of a hand-off's ask in a piece of work's full state.
 const ASKED_CHARS: usize = 150;
 /// What `track_work` and `my_work` say when the calling run stays in the piece of work it was already in.
@@ -13,10 +13,11 @@ const STAYS: &str = "This run stays in the piece of work it was already in, so p
 /// What `my_work` and the `work` argument say when the caller names a piece of work that is not theirs to join.
 const NOT_YOURS: &str = "That piece of work is not yours and you hold no hand-off in it: my_work() lists yours.";
 
-/// Whether employee `me` may open or join piece of work `work`: they own it, or hold a hand-off in it still queued or
-/// running.
+/// Whether employee `me` may open or join piece of work `work`: they own it, hold a hand-off in it still queued or
+/// running, or have a conversation of yours in it, as when you linked their chat to its owner's.
 fn may_join(db: &Store, me: &str, work: &Work) -> Result<bool> {
-    Ok(work.owner == me || held(db, me)?.contains(&work.id))
+    let talks = |r: &Run| r.employee_id == me && r.kind.is_conversation();
+    Ok(work.owner == me || held(db, me)?.contains(&work.id) || db.runs_in_work(std::slice::from_ref(&work.id))?.iter().any(talks))
 }
 
 /// The open piece of work `id` names, for a hand-off or a check of employee `me` to join, when it is theirs to join.
@@ -33,9 +34,22 @@ pub(super) fn named_work(db: &Store, me: &str, id: &str) -> Result<Option<String
     }
 }
 
+/// What the answer of a tool that put something in piece of work `id` says of it, after `what` ("Its runs join", "It
+/// belongs to"), so a wrong piece shows straight away. None for no piece.
+pub(super) fn belongs_to(db: &Store, id: Option<&str>, what: &str) -> Result<Option<String>> {
+    let Some(w) = id.map(|id| db.work(id)).transpose()?.flatten() else { return Ok(None) };
+    Ok(Some(format!("{what} the piece of work \"{}\" (work id `{}`). If it is for something else, pass work with that piece's id.", w.title, w.id)))
+}
+
+/// What `belongs_to` says of a routine: its runs join the piece, and while it is on, the piece is not standing still.
+pub(super) const ROUTINE_BELONGS: &str = "While it is on, nobody is asked whether its piece of work has stopped moving, and its runs join";
+
+/// What `belongs_to` says of a check or a wait.
+pub(super) const CHECK_BELONGS: &str = "It belongs to";
+
 /// Puts run `run_id` and the first run of its thread in piece of work `work_id`, so what comes from either joins it.
 /// A run already in a piece of work, open or closed, stays in it, so a closed piece keeps every run it had.
-fn attach(db: &Store, run_id: &str, work_id: &str) -> Result<()> {
+pub(super) fn attach(db: &Store, run_id: &str, work_id: &str) -> Result<()> {
     let root = Office::thread_in(db, run_id)?.root;
     for id in std::iter::once(run_id).chain((root.id != run_id).then_some(root.id.as_str())) {
         if let Some(mut r) = db.run(id)?.map(|r| r.run).filter(|r| r.work.is_none()) {
@@ -66,6 +80,7 @@ pub(super) fn views(db: &Store, employees: &[Employee], me: &str, reader: &str, 
     let ids: Vec<String> = works.iter().map(|w| w.id.clone()).collect();
     let runs: Vec<Run> = db.runs_in_work(&ids)?.into_iter().filter(|r| r.id != reader).collect();
     let checks = db.open_checks_in_work(&ids)?;
+    let routines = db.routines_in_work(&ids)?;
     let waiters = db.waiters(&ids)?;
     let name = |id: &str| employees.iter().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_else(|| "A former colleague".into());
     Ok(works
@@ -96,7 +111,8 @@ pub(super) fn views(db: &Store, employees: &[Employee], me: &str, reader: &str, 
                 checks.iter().filter(|c| c.work.as_deref() == Some(work.id.as_str())).map(|c| (name(&c.employee_id), c.clone())).collect();
             let touched = last_moved(&work, mine.iter().copied(), checks.iter().map(|(_, c)| c));
             let waiters = waiters.iter().filter(|w| w.work_id == work.id).map(|w| (name(&w.employee_id), w.clone())).collect();
-            WorkView { owner: name(&work.owner), mine: work.owner == me, steps, checks, cards, reports, waiters, touched, work }
+            let routines = routines.iter().filter(|r| r.work.as_deref() == Some(work.id.as_str())).cloned().collect();
+            WorkView { owner: name(&work.owner), mine: work.owner == me, steps, checks, routines, cards, reports, waiters, touched, work }
         })
         .collect())
 }
@@ -221,17 +237,11 @@ impl Office {
             if !owner.trim().is_empty() {
                 return Err(AppError::invalid("Start the work first, then pass it on with its id and owner."));
             }
-            let work = Work {
-                id: uuid::Uuid::new_v4().to_string(),
-                title,
-                owner: caller.id.clone(),
-                state: WorkState::Open,
-                created_at: at,
-                run_id: caller_run.to_string(),
-                closed_at: None,
-                result: None,
-                closed_in: None,
-                still_told: None,
+            // The plan shared in this chat started its piece already: this names it, and from now on its owner closes it.
+            let planned = db.default_work(caller_run)?.map(|id| db.work(&id)).transpose()?.flatten().filter(|w| w.from_plan && w.owner == caller.id);
+            let work = match planned {
+                Some(w) => Work { title, from_plan: false, ..w },
+                None => Work::new(title, &caller.id, caller_run, at),
             };
             let (joined, waiters) = db.tx(|| {
                 db.save_work(&work)?;
@@ -1039,18 +1049,7 @@ Last reports, newest first:\n- Bo, {}: The copy is in the shared doc.\n- Ada, {}
         let ada = employee(&o.db, "Ada", None);
         let bo = employee(&o.db, "Bo", None);
         let run = saved_run(&o.db, &ada, RunKind::Manual, "Go.", RunState::Running, 0, None);
-        let old = Work {
-            id: "w-old".into(),
-            title: "Spring menu".into(),
-            owner: ada.id.clone(),
-            state: WorkState::Open,
-            created_at: now(),
-            run_id: run.id.clone(),
-            closed_at: None,
-            result: None,
-            closed_in: None,
-            still_told: None,
-        };
+        let old = Work { id: "w-old".into(), ..Work::new("Spring menu".into(), &ada.id, &run.id, now()) };
         o.db.save_work(&old).unwrap();
         rusqlite::Connection::open(o.dir.join("office.db")).unwrap().execute_batch("DROP TABLE waiters").unwrap();
         let office = held_office(&o).await;

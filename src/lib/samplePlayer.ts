@@ -1,5 +1,5 @@
 /** Plays the voices' samples, one at a time. */
-export type SamplePlayer = {
+type SamplePlayer = {
   /** Plays a voice's sample (a data: URL) from its start, in place of any other. */
   play: (id: string, sample: string) => void;
   stop: () => void;

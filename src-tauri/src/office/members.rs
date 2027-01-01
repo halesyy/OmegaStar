@@ -926,6 +926,7 @@ mod tests {
             set_by_manager: false,
             unattended: false,
             office: false,
+            work: None,
             next_fire: None,
             condition_log: None,
         };

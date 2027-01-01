@@ -4,10 +4,11 @@ import type { Harness } from "../api/types";
 import { useOnReturn, useOrg, useQuery } from "../lib/hooks";
 import { capitalize, LINUX, MOD } from "../lib/format";
 import { HARNESSES, HARNESS_NAME } from "../lib/harness";
+import { useScrollFade } from "../lib/scrollFade";
 import { setTheme, useTheme, type ThemePref } from "../lib/theme";
 import { useUpdateCheck } from "../lib/update";
 import { Icon } from "../components/Icon";
-import { ErrorNote, PageColumn, Switch } from "../components/ui";
+import { ErrorNote, Switch } from "../components/ui";
 import { Row, SaveRows, Stepper, Swap, sentence, useRowSaves, useSettingsSaves } from "./settings/rows";
 import { SettingsLoading, SummaryGroup } from "./settings/frame";
 import { ClaudeCodeRows, claudeNeedsYou, claudeSummary } from "./settings/ClaudeCode";
@@ -36,6 +37,7 @@ function timeZones(current: string): string[] {
 /** Settings: the phone pairing card while no phone is paired, then one line per group saying what it is set to,
  *  each opening its rows in place, one at a time. `group`: the one open as the page opens. */
 export function SettingsScreen({ group = null }: { group?: string | null }) {
+  const scroll = useScrollFade<HTMLDivElement>();
   const status = useQuery(() => call("setup_status"), []);
   // You allow it in a terminal, so coming back asks again, whichever group is open.
   useOnReturn(status.data?.codex.ubuntuAllows === false, status.reload);
@@ -162,7 +164,7 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
         <div className="set-page">
           <div className="set-main">
             {!paired ? <PairCard status={remote} saves={saves} /> : null}
-            <div className="set-groups">
+            <div>
               {groups.map((g) => (
                 <SummaryGroup key={g.id} title={g.title} summary={g.summary} warn={g.warn} open={open === g.id} onToggle={() => setOpen(open === g.id ? null : g.id)} foot={g.foot}>
                   {g.rows}
@@ -176,5 +178,12 @@ export function SettingsScreen({ group = null }: { group?: string | null }) {
       </SaveRows.Provider>
     );
   }
-  return <PageColumn title="Settings" className="set-col">{body}</PageColumn>;
+  return (
+    <div className="pagecol set-col">
+      <h1 className="sr-only">Settings</h1>
+      <div ref={scroll} className="pagecol-scroll scroll-fade">
+        <div className="pagecol-inner">{body}</div>
+      </div>
+    </div>
+  );
 }

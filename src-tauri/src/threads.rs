@@ -45,12 +45,11 @@ fn assemble(roots: Vec<Run>, replies: Vec<Run>) -> Vec<Thread> {
 }
 
 /// When a thread last moved: its newest reply (sent or finished) or line put on it since, else the report itself.
-pub fn activity_at(root: &Run, replies: &[Run]) -> Ts {
-    std::iter::once(root)
-        .chain(replies)
+pub fn activity_at(t: &Thread) -> Ts {
+    t.turns()
         .flat_map(|r| r.cards.iter().filter_map(|c| c.said_at).chain([r.ended_at.unwrap_or(r.created_at)]))
         .max()
-        .unwrap_or(root.created_at)
+        .unwrap_or(t.root.created_at)
 }
 
 /// Runs that continue a conversation rather than start one: your replies, colleagues' asks and their
@@ -97,7 +96,7 @@ pub fn could_need_you(r: &Run) -> bool {
 }
 
 /// The newest run in a thread that has finished: the root, or the last reply that ended.
-pub fn latest_finished(t: &Thread) -> &Run {
+fn latest_finished(t: &Thread) -> &Run {
     t.replies.iter().rev().find(|r| r.ended_at.is_some()).unwrap_or(&t.root)
 }
 
@@ -124,47 +123,46 @@ pub fn keeps_question(r: &Run) -> bool {
 pub fn leaves_question(r: &Run) -> bool {
     let pinned = r.chat_plan.as_ref().is_some_and(|plan| plan.question.is_some());
     let last = r.summary.as_deref().and_then(|s| s.trim().lines().last()).unwrap_or_default();
-    let ends_on_one = || !keeps_question(r) && !r.cards.iter().any(|c| c.is_open() && !c.discussing) && last.trim().ends_with('?');
+    let ends_on_one = || !keeps_question(r) && !r.cards.iter().any(Card::asks_now) && last.trim().ends_with('?');
     r.ended_at.is_some() && (pinned || ends_on_one())
+}
+
+/// The card the turn `asked` raised waits on its employee, not on you: something you wrote in its chat since is
+/// with them, and may settle it. It waits on you again once that turn ends, unless they recorded your answer
+/// (`Office::answer_ask_tool`). Mirrors `repliedTo` in `lib/threads.ts`.
+pub fn with_them(t: &Thread, asked: &Run, c: &Card) -> bool {
+    c.is_open() && c.takes_words() && t.turns().any(|r| r.id != asked.id && r.has_your_words_since(asked.asked_at(c)))
 }
 
 /// Only an actionable request, a failure that reached the owner, or a material update belongs in the Inbox.
 /// A paused request still holds its thread open for revision. Ordinary answers are available in Chats.
 pub fn inbox_entry(row: &Thread, filed: bool) -> bool {
-    std::iter::once(row).chain(&row.related).filter(|t| t.root.archived_at.is_none()).any(|t| {
-        std::iter::once(&t.root).chain(&t.replies).any(|r| r.state.is_finished() && r.cards.iter().any(|c| c.pending() && !c.discussing))
-            || (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
-            || latest_finished(t).flags().next().is_some()
-            || waits_on_tool(t)
+    row.with_related().filter(|t| t.root.archived_at.is_none()).any(|t| {
+        t.turns().any(|r| r.state.is_finished() && r.cards.iter().any(|c| c.pending() && !c.discussing && !with_them(t, r, c)))
+            || needs_review(t)
             || (broken(t) && (filed || !matches!(t.root.kind, RunKind::Scheduled { .. })))
     })
 }
 
-/// The thread asks you something: a card you have not answered or news you have not seen anywhere in it, the changes
-/// a tidy finished by proposing and you have not approved, or its newest finished run flagged something or was blocked
-/// on a tool. A flag on an earlier run was answered by what came after it, and a block is no longer yours once a later
-/// turn (the retry you allowed) is on its way. A proposal is answered only by approving it, so talking it over leaves
-/// it asking. A tidy that did not finish never brought its proposal to you (`Office::review_tidy`).
+/// An unanswered card, unseen news, or something else that needs your attention.
 pub fn asks_you(t: &Thread) -> bool {
-    holds_card(t)
-        || (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
-        || latest_finished(t).flags().next().is_some()
-        || waits_on_tool(t)
+    holds_card(t) || needs_review(t)
+}
+
+/// The Inbox and Active list treat cards differently. Both show a successful tidy's
+/// unapproved proposal, a flag on the latest finished turn, or a tool awaiting permission.
+/// A queued or running retry has already received permission.
+pub fn needs_review(t: &Thread) -> bool {
+    let last = latest_finished(t);
+    let retrying = t.replies.last().is_some_and(|r| r.ended_at.is_none());
+    (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
+        || last.flags().next().is_some()
+        || (blocked(last) && !retrying)
 }
 
 /// Some turn of the thread left a card you have not answered or news you have not seen.
 pub fn holds_card(t: &Thread) -> bool {
-    std::iter::once(&t.root).chain(&t.replies).any(|r| r.has_open_card() || r.has_news())
-}
-
-/// A later turn of the thread is on its way: its newest reply is queued or running, such as the retry you allowed.
-pub fn on_its_way(t: &Thread) -> bool {
-    t.replies.last().is_some_and(|r| r.ended_at.is_none())
-}
-
-/// The thread's newest finished run was blocked on a tool you could allow, and no later turn is on its way.
-pub fn waits_on_tool(t: &Thread) -> bool {
-    blocked(latest_finished(t)) && !on_its_way(t)
+    t.turns().any(|r| r.has_open_card() || r.has_news())
 }
 
 /// The thread's newest finished run broke for a reason you can act on: not the usage limit, which OmegaStar
@@ -203,13 +201,13 @@ pub fn reaches_you(r: &Run, quiet_chain: bool, top: bool) -> bool {
     }
 }
 
-/// The run a conversation run continues: the run a reply answers, the ask an answer brings back, and
-/// the run an ask or delegation came from when that run was itself part of a conversation. An ask a
+/// The run a conversation run continues: the run a reply answers, the thread an answer came back into, else the ask it
+/// brings back, and the run an ask or delegation came from when that run was itself part of a conversation. An ask a
 /// report makes starts a row of its own, so one report's unrelated hand-offs don't share a row, and so does
 /// one made in a conversation you started, which is never filed into a row.
 fn continues_from<'a>(r: &'a Run, conversation: &HashMap<String, Run>) -> Option<&'a str> {
     match &r.kind {
-        RunKind::Reply { to_run_id, .. } => Some(to_run_id),
+        RunKind::Reply { to_run_id, .. } | RunKind::Answered { thread: Some(to_run_id), .. } => Some(to_run_id),
         RunKind::Answered { asked_run_id, .. } => Some(asked_run_id),
         RunKind::Asked { parent_run_id, .. } | RunKind::Delegated { parent_run_id } => conversation
             .get(parent_run_id.as_str())
@@ -275,7 +273,7 @@ pub fn file(starts: &[Run], conversation: Vec<Run>, lookup: impl Fn(&str) -> Opt
         if runs.is_empty() {
             runs.push(s.clone());
         }
-        let (replies, mut roots): (Vec<Run>, Vec<Run>) = runs.into_iter().partition(|r| matches!(r.kind, RunKind::Reply { .. }));
+        let (replies, mut roots): (Vec<Run>, Vec<Run>) = runs.into_iter().partition(|r| r.reply_to().is_some());
         roots.sort_by(|x, y| x.created_at.cmp(&y.created_at).then_with(|| x.id.cmp(&y.id)));
         let members = assemble(roots, replies)
             .into_iter()
@@ -315,19 +313,20 @@ pub fn merge_rows(rows: Vec<Row>, key: impl Fn(&Row) -> Option<String>) -> Vec<R
 
 /// The run in a thread with a card waiting on your answer, newest first.
 pub fn open_card(t: &Thread) -> Option<&Run> {
-    t.replies.iter().rev().chain(std::iter::once(&t.root)).find(|r| r.has_open_card())
+    t.turns().rev().find(|r| r.has_open_card())
 }
 
-/// Any of these threads has a card waiting on your answer.
-pub fn card_open(threads: &[Thread]) -> bool {
-    threads.iter().any(|t| open_card(t).is_some())
+/// Some turn of the thread has a card to answer before you can settle it. One paused while you discuss it is not:
+/// settling closes that with the chat.
+pub fn asks_now(t: &Thread) -> bool {
+    t.turns().any(|r| r.cards.iter().any(Card::asks_now))
 }
 
 /// `chore:<subject>` for a row with a chore waiting on you, so everyone waiting on the same chore shares a row.
 pub fn chore_key(row: &Row) -> Option<String> {
     row.members
         .iter()
-        .flat_map(|(t, _)| std::iter::once(&t.root).chain(&t.replies))
+        .flat_map(|(t, _)| t.turns())
         .flat_map(|r| r.open_cards())
         .find(|c| matches!(c.ask, CardAsk::Chore { .. }))
         .and_then(Card::topic)
@@ -392,9 +391,9 @@ pub fn answered_review_routines(threads: &[Thread], routines: &[Schedule]) -> Ve
 
 /// `review_routines` over the cards `keep` takes.
 fn review_routines_of(threads: &[Thread], routines: &[Schedule], keep: fn(&Card) -> bool) -> Vec<CardRoutine> {
-    let reviews = threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).filter(|t| matches!(t.root.kind, RunKind::Scheduled { review: true, .. }));
+    let reviews = threads.iter().flat_map(Thread::with_related).filter(|t| matches!(t.root.kind, RunKind::Scheduled { review: true, .. }));
     reviews
-        .flat_map(|t| std::iter::once(&t.root).chain(&t.replies))
+        .flat_map(Thread::turns)
         .flat_map(|r| r.cards.iter().enumerate().filter(|(_, c)| keep(c)).map(move |(i, c)| (r, i, c)))
         .filter_map(|(r, card, c)| {
             let s = routine_named(c, &r.employee_id, routines)?;
@@ -443,6 +442,20 @@ pub fn talking(t: &Thread) -> bool {
     going_on(t) && (matches!(t.root.kind, RunKind::Task { .. } | RunKind::Chat) || t.replies.iter().any(|r| !r.omega_wrote && !r.about_card))
 }
 
+/// You had a hand in this thread, settled since or not: you started it, wrote into it, or answered a card in it. What
+/// its turns asked for (a colleague's answer, a hand-off's report, a check that came due) comes back into it.
+pub fn joined(t: &Thread) -> bool {
+    spoke(t) || t.replies.iter().any(|r| matches!(r.kind, RunKind::Reply { .. }))
+}
+
+/// A thread you talk in, settled since or not: you started it, or typed into it. A card you only tapped an answer to, or
+/// asked about in the Inbox, does not make one.
+pub fn spoke(t: &Thread) -> bool {
+    matches!(t.root.kind, RunKind::Task { .. } | RunKind::Chat)
+        || t.root.steered
+        || t.replies.iter().any(|r| matches!(r.kind, RunKind::Reply { .. }) && !r.omega_wrote && !r.about_card)
+}
+
 /// A row as `view` shows it: the thread it is about, with its other threads in `related`, oldest first.
 /// In the Inbox that is the newest open thread that asks you something or broke, else the newest open one;
 /// None unless the row needs you. In the Archive it is the newest thread that reached you, leaving out any
@@ -460,7 +473,7 @@ pub fn present(mut row: Row, view: View) -> Option<Thread> {
             .iter()
             .enumerate()
             .filter(|(_, m)| pick(m))
-            .max_by_key(|(_, (t, _))| activity_at(&t.root, &t.replies))
+            .max_by_key(|(_, (t, _))| activity_at(t))
             .map(|(i, _)| i)
     };
     let lead = match view {
@@ -478,14 +491,9 @@ pub fn present(mut row: Row, view: View) -> Option<Thread> {
     Some(lead)
 }
 
-/// When a row was archived: the latest of its threads.
-fn row_archived_at(t: &Thread) -> Option<Ts> {
-    std::iter::once(t).chain(&t.related).filter_map(|x| x.root.archived_at).max()
-}
-
-/// Where a row sits in the Archive, newest first: the later of when it was archived and when it last moved.
+/// The later of the lead thread's last activity and the latest archive time in the row.
 pub fn archive_at(t: &Thread) -> Ts {
-    row_archived_at(t).into_iter().chain(std::iter::once(activity_at(&t.root, &t.replies))).max().unwrap_or(t.root.created_at)
+    t.with_related().filter_map(|x| x.root.archived_at).fold(activity_at(t), Ts::max)
 }
 
 /// What a report was, as a thread is named: a schedule's label, "Manual run", a task's name, or the kind.
@@ -626,6 +634,7 @@ mod tests {
             condition: None,
             set_by_manager: false,
             unattended: false,
+            work: None,
             condition_log: None,
             next_fire: None,
         }
@@ -705,8 +714,10 @@ mod tests {
         let plain = Thread::new(Run::new("e1", RunKind::Manual, "go".into(), chrono::Utc::now()), vec![]);
         let waiting = Thread::new(chore("e1", "chrome", false), vec![]);
         let answered = Thread::new(chore("e1", "chrome", true), vec![]);
-        assert!(!card_open(&[plain.clone(), answered.clone()]));
-        assert!(card_open(&[plain.clone(), waiting.clone()]));
+        assert!(!asks_now(&plain) && !asks_now(&answered) && asks_now(&waiting));
+        let mut paused = waiting.clone();
+        paused.root.cards[0].discussing = true;
+        assert!(!asks_now(&paused) && open_card(&paused).is_some(), "you can settle it, but it is not answered");
         assert_eq!(open_card(&waiting).map(|r| &r.id), Some(&waiting.root.id));
         let mut reply = chore("e1", "chrome", false);
         reply.kind = RunKind::Reply { to_run_id: plain.root.id.clone(), label: "Manual run".into(), task: false, card: false };

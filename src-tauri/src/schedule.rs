@@ -1,6 +1,6 @@
 //! Cron evaluation. Pure: the clock and the time zone are parameters.
 
-use crate::model::{CronPreview, Ts};
+use crate::model::Ts;
 use chrono::{TimeZone, Utc};
 use croner::Cron;
 use std::str::FromStr;
@@ -21,10 +21,11 @@ pub fn slots_after<Tz: TimeZone>(cron: &Cron, after: Ts, tz: &Tz) -> impl Iterat
     cron.iter_after(after.with_timezone(tz)).map(|t| t.with_timezone(&Utc))
 }
 
-pub fn preview<Tz: TimeZone>(cron: &str, now: Ts, tz: &Tz) -> CronPreview {
+/// The schedule tool's human-readable `when` field.
+pub fn description(cron: &str) -> String {
     match parse(cron) {
-        Ok(c) => CronPreview::Ok { description: twelve_hour(&c.describe()), next: slots_after(&c, now, tz).take(5).collect() },
-        Err(error) => CronPreview::Err { error },
+        Ok(c) => twelve_hour(&c.describe()),
+        Err(error) => error,
     }
 }
 

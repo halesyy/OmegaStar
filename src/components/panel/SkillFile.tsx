@@ -27,7 +27,7 @@ function TimelineItem({ r, run, onOpen }: { r: SkillRevision; run: Run | undefin
   const verb = r.change === "added" ? "Created" : r.change === "removed" ? "Removed" : "Changed";
   const who = r.runId ? changeSource(run) : r.change === "added" ? "Set up" : "Edited by you";
   return (
-    <li className={`tl ${r.runId ? "tl-run" : "tl-ceo"}`}>
+    <li className={r.runId ? "tl" : "tl tl-ceo"}>
       <span className="tl-dot" />
       <button className="tl-body" onClick={onOpen}>
         <span className="tl-top">

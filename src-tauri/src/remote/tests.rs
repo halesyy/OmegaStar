@@ -4,7 +4,7 @@
 use super::fixture::Fixture;
 use super::*;
 use crate::fixtures::{employee_named, saved_run, task};
-use crate::model::{AnswerHow, Card, CardAsk, CardReply, Run, RunKind, RunState, Score};
+use crate::model::{AnswerHow, Card, CardAsk, CardReply, Run, RunKind, RunState, Score, Thread};
 use crate::store::Store;
 use futures_util::stream::{SplitSink, SplitStream};
 use std::collections::HashMap;
@@ -445,8 +445,8 @@ async fn a_week_of_reviews_is_one_row_on_the_phone_and_the_computer_until_its_ca
     bo_review.score = Some(Score { metric: "Pots watered".into(), value: "12".into(), change: "+1".into(), worked: "Watered the café's ferns first.".into(), ..Default::default() });
     assert!(db.insert_run(&bo_review, &bo_review.id).unwrap());
     let both = [f.review.clone(), bo_review.id.clone()];
-    let ids = |t: &crate::model::Thread| -> Vec<String> {
-        let mut ids: Vec<String> = std::iter::once(t).chain(&t.related).map(|t| t.root.id.clone()).collect();
+    let ids = |t: &Thread| -> Vec<String> {
+        let mut ids: Vec<String> = t.with_related().map(|t| t.root.id.clone()).collect();
         ids.sort();
         ids
     };
@@ -493,7 +493,7 @@ async fn the_stop_line_names_the_routine_when_none_of_its_runs_is_in_the_phones_
     let last_night = RunKind::Scheduled { schedule_id: "stock-count-ada".into(), slot: chrono::Utc::now() - chrono::Duration::hours(8), label: "Nightly stock count".into(), quiet: true, model: None, effort: None, review: false, office: false };
     saved_run(&db, &ada, last_night, "Count the stock.", RunState::Succeeded, 480, None);
     let inbox = f.office.inbox().unwrap();
-    let runs = || inbox.threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies));
+    let runs = || inbox.threads.iter().flat_map(Thread::with_related).flat_map(Thread::turns);
     assert!(runs().any(|r| r.id == f.review), "Ada's review is in the phone's Inbox");
     assert!(!runs().any(|r| matches!(&r.kind, RunKind::Scheduled { schedule_id, .. } if schedule_id == "stock-count-ada")), "and no run of the routine it asks to pause");
 
@@ -575,6 +575,18 @@ async fn a_write_that_worked_shows_in_settings_though_its_answer_was_too_large()
     let answer = phone.call("start_task", start, Some("3b5c6d3e-8f1a-4b2c-9d7e-6a5f4e3d2c1b")).await;
     assert_eq!(answer["err"]["code"], "too_large");
     assert_eq!(activity(&remote), ["start_task", "connected"], "the run started, so the computer shows it");
+}
+
+#[tokio::test]
+async fn a_phone_settles_a_chat_with_a_paused_card_by_name_and_never_by_archiving() {
+    let (f, _relay, _remote, mut phone) = linked("remote-settle").await;
+    f.office.set_discussion(&f.carded, true).unwrap();
+    let archive = json!({ "runId": f.carded, "archived": true });
+    assert_eq!(phone.call("set_archived", archive, Some("4b5c6d3e-8f1a-4b2c-9d7e-6a5f4e3d2c1b")).await["ok"], false);
+    assert!(f.office.thread(&f.carded).unwrap().root.cards[0].is_open());
+    let settle = json!({ "runId": f.carded, "archived": true, "settle": true });
+    assert_eq!(phone.call("set_archived", settle, Some("5b5c6d3e-8f1a-4b2c-9d7e-6a5f4e3d2c1b")).await["ok"], true);
+    assert!(!f.office.thread(&f.carded).unwrap().root.cards[0].is_open());
 }
 
 #[tokio::test]

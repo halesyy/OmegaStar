@@ -19,9 +19,9 @@ export function Chats({ chats, employees, loading }: {
   const section = (heading: string, rows: typeof chats) => rows.length ? (
     <section>
       <h2>{heading}</h2>
-      {rows.map(({ employee: e, title, thread, question, paused, status, at }) => {
+      {rows.map(({ employee: e, title, thread, question, status, at }) => {
         const last = thread.replies[thread.replies.length - 1] ?? thread.root;
-        const state = status.state === "working" ? "Working…" : status.state === "queued" ? "Queued" : paused ? "Decision paused" : null;
+        const state = status.state === "working" ? "Working…" : status.state === "queued" ? "Queued" : status.yours ? status.reason : null;
         return <button className="chats-row" key={thread.root.id} onClick={() => openChat(e.id, threadFocus(thread.root.id))}>
           <Avatar name={e.name} hue={e.hue} image={e.image} size={36} />
           <span className="chats-text"><strong>{title}</strong>

@@ -1,5 +1,6 @@
 //! What a paired phone lists above the team: every chat you have not settled, and whatever else anyone is working on.
-//! The sidebar's Active works the same list out for itself (`activeRows` in `lib/active.ts`).
+//! The sidebar works its own out (`activeRows` in `lib/active.ts`) and leaves out finished chats you have read once they
+//! are quiet for a day: only the device you read them on knows which.
 
 use super::*;
 use serde::Serialize;
@@ -10,7 +11,7 @@ use serde::Serialize;
 pub enum ActiveState {
     /// It asks you something.
     Yours,
-    /// A decision in it is paused while you discuss it.
+    /// You are talking a decision in it over.
     Discussing,
     Working,
     /// It starts when a slot frees up.
@@ -32,10 +33,6 @@ pub struct ActiveRow {
     pub settle: bool,
 }
 
-fn turns(t: &Thread) -> impl DoubleEndedIterator<Item = &Run> {
-    std::iter::once(&t.root).chain(&t.replies)
-}
-
 /// A conversation you are in, one you started from a card before the first message included. Mirrors `isChat` in
 /// `lib/threads.ts`.
 fn is_chat(t: &Thread) -> bool {
@@ -46,43 +43,40 @@ fn is_chat(t: &Thread) -> bool {
             || discussing(t))
 }
 
-/// A decision in it is paused while you discuss it.
+/// You are talking a decision in it over.
 fn discussing(t: &Thread) -> bool {
-    turns(t).any(|r| r.cards.iter().any(|c| c.pending() && c.discussing))
+    t.turns().any(|r| r.cards.iter().any(|c| c.pending() && c.discussing))
 }
 
 /// Its last answer leaves you a question, whatever handoffs and checks came after it. Mirrors `chatQuestion` in
 /// `lib/threads.ts`.
 fn has_question(t: &Thread) -> bool {
-    turns(t).rev().find(|r| threads::leaves_question(r) || !threads::keeps_question(r)).is_some_and(threads::leaves_question)
+    t.turns().rev().find(|r| threads::leaves_question(r) || !threads::keeps_question(r)).is_some_and(threads::leaves_question)
 }
 
 /// A chat nobody is working in asks you something. Mirrors `Status.yours` in `lib/status.ts`.
 fn asks_you(t: &Thread) -> bool {
     has_question(t)
-        || turns(t).any(|r| r.cards.iter().any(|c| c.is_open() && !c.discussing))
-        || (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
-        || threads::latest_finished(t).flags().next().is_some()
-        || threads::waits_on_tool(t)
+        || threads::asks_now(t)
+        || threads::needs_review(t)
         || threads::broken(t)
 }
 
-/// A card holds up archiving `t`, a thread of the Inbox row `row`, as `Office::set_archived` has it.
+/// A card holds up settling `t`, a thread of the Inbox row `row`, as `Office::settle_chat` has it.
 fn held(t: &Thread, row: &Thread) -> bool {
-    threads::open_card(t).is_some()
-        || std::iter::once(row).chain(&row.related).any(|m| m.root.id != t.root.id && !threads::talking(m) && threads::open_card(m).is_some())
+    threads::asks_now(t) || row.with_related().any(|m| m.root.id != t.root.id && !threads::talking(m) && threads::asks_now(m))
 }
 
 impl Office {
     /// Active, in order, from the open threads `open`: what waits on you, then work in the order it started, then your
     /// other open chats, newest first. One you put away until later is listed too, since only the device you did that on
-    /// knows. Mirrored by `activeRows` in `lib/active.ts`.
+    /// knows.
     pub(super) fn active(db: &Store, open: &[Thread]) -> Result<Vec<ActiveRow>> {
         let employees = db.employees()?;
         let mut rows: Vec<(Ts, ActiveRow)> = vec![];
-        let chats = open.iter().flat_map(|row| std::iter::once(row).chain(&row.related).map(move |t| (row, t)));
+        let chats = open.iter().flat_map(|row| row.with_related().map(move |t| (row, t)));
         for (row, t) in chats.filter(|(_, t)| is_chat(t) && employees.iter().any(|e| e.id == t.root.employee_id)) {
-            let live = || turns(t).filter(|r| !r.state.is_finished());
+            let live = || t.turns().filter(|r| !r.state.is_finished());
             let since = live().map(|r| r.created_at).min();
             let state = match since {
                 Some(_) if live().all(|r| r.state == RunState::Queued) => ActiveState::Queued,
@@ -93,7 +87,7 @@ impl Office {
             };
             let settle = since.is_none() && state != ActiveState::Yours && !held(t, row);
             let row = ActiveRow { run_id: t.root.id.clone(), employee_id: t.root.employee_id.clone(), what: phone::what(&t.root), state, settle };
-            rows.push((since.unwrap_or_else(|| threads::activity_at(&t.root, &t.replies)), row));
+            rows.push((since.unwrap_or_else(|| threads::activity_at(t)), row));
         }
         let mut seen: HashSet<String> = rows.iter().map(|(_, r)| r.run_id.clone()).collect();
         let mut others = vec![];
@@ -169,7 +163,7 @@ mod tests {
         let lines: Vec<_> = active.iter().map(|r| (r.what.as_str(), r.state, r.settle)).collect();
         assert_eq!(
             lines,
-            [("Talk", Discussing, false), ("Card", Yours, false), ("Asks", Yours, false), ("Inbox sweep", Working, false), ("Busy", Working, false), ("Settled", Working, false), ("Inbox sweep", Queued, false), ("New", Open, true), ("Old", Open, true)]
+            [("Talk", Discussing, true), ("Card", Yours, false), ("Asks", Yours, false), ("Inbox sweep", Working, false), ("Busy", Working, false), ("Settled", Working, false), ("Inbox sweep", Queued, false), ("New", Open, true), ("Old", Open, true)]
         );
         assert_eq!((&active[3].run_id, &active[3].employee_id), (&check.id, &bo.id));
         assert_eq!(active[4].run_id, busy.id);
@@ -196,12 +190,12 @@ mod tests {
         let active = office.inbox().unwrap().active;
         let mut settles: Vec<&str> = active.iter().filter(|r| r.settle).map(|r| r.what.as_str()).collect();
         settles.sort_unstable();
-        assert_eq!(settles, ["Done", "News"]);
+        assert_eq!(settles, ["Done", "News", "Talk"]);
         for r in &active {
-            let held = matches!(r.what.as_str(), "Card" | "Talk" | "Working");
-            assert_eq!(office.set_archived(&r.run_id, true).is_err(), held, "{}", r.what);
+            let held = matches!(r.what.as_str(), "Card" | "Working");
+            assert_eq!(office.settle_chat(&r.run_id).is_err(), held, "{}", r.what);
         }
         let left: Vec<String> = office.inbox().unwrap().active.into_iter().map(|r| r.what).collect();
-        assert_eq!(left, ["Card", "Talk", "Working"]);
+        assert_eq!(left, ["Card", "Working"]);
     }
 }

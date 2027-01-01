@@ -296,6 +296,8 @@ impl Store {
         store.drop_unrecorded_revisions()?;
         store.surface_hidden_cards()?;
         store.mark_upgrades_due()?;
+        store.carry_still_told()?;
+        store.link_routines()?;
         if store.meta::<Ts>("skill_use_counted_since")?.is_none() {
             store.set_meta("skill_use_counted_since", &chrono::Utc::now())?;
         }

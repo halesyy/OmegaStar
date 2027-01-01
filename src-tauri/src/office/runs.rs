@@ -154,12 +154,6 @@ impl Office {
         self.db().search_runs(query, limit.clamp(1, 200))
     }
 
-    /// What each employee's runs and each schedule did and used since `since`, for the Usage page.
-    pub fn run_usage(&self, since: Ts) -> Result<RunUsage> {
-        let db = self.db();
-        Ok(RunUsage { employees: db.employee_usage(since)?, routines: db.routine_counts(None, since)? })
-    }
-
     /// Resolve a queued retry against its captured provider, even if the
     /// employee has changed providers since the original claim.
     pub fn queue_hold(&self, run_id: &str) -> Result<Option<QueueHold>> {
@@ -611,7 +605,7 @@ impl Office {
             vec![]
         } else if let Some(root) = run.reply_to() {
             let thread = Self::thread_in(&db, root)?;
-            std::iter::once(thread.root).chain(thread.replies)
+            thread.into_turns()
                 .take_while(|r| r.id != run.id)
                 .filter(|r| r.employee_id == run.employee_id && r.state.is_finished()).collect()
         } else {
@@ -631,6 +625,7 @@ impl Office {
                 .collect();
             handoffs::catch_up(&db, &employees, run, o)?;
         }
+        let linked = if run.kind.is_conversation() { chat_work::linked_chats(&db, run)? } else { vec![] };
         let chain = match (&run.kind, run.upstream()) {
             (RunKind::Delegated { .. } | RunKind::Asked { .. } | RunKind::Answered { .. }, Some(up)) => Some(handoffs::source_chain(&db, &company.ceo_name, up)?),
             _ => None,
@@ -678,6 +673,7 @@ impl Office {
             resume,
             held,
             earlier,
+            linked,
             session,
             zone: settings.zone(),
         })
@@ -1565,10 +1561,11 @@ struct Ended {
 
 /// What changed in a run while it worked, after the copy its end holds was taken: you wrote into it or replied in
 /// its thread (`reply_to_run`), a repeat hand-off joined it and gave it a key or made its report start a run
-/// (`handoffs::join`), or it joined a piece of work (`track_work`, `my_work`). Kept when its end saves that copy over
+/// (`handoffs::join`), it joined a piece of work (`track_work`, `my_work`), or you linked its chat to another. Kept when its end saves that copy over
 /// `stored`. Pure.
 pub(super) fn keep_yours(run: &mut Run, stored: &Run) {
     run.chat_plan.clone_from(&stored.chat_plan);
+    run.linked.clone_from(&stored.linked);
     run.steered |= stored.steered;
     run.replied_at = run.replied_at.max(stored.replied_at);
     run.quiet &= stored.quiet;
@@ -1786,7 +1783,7 @@ fn replace_older_cards_in(db: &Store, newer: &Run, at: Ts) -> Result<Vec<Run>> {
     }
     // Its own thread stays whatever it replaced: the newer card is asked there.
     let t = Office::thread_in(db, &newer.id)?;
-    let thread: HashSet<String> = std::iter::once(t.root).chain(t.replies).map(|r| r.id).collect();
+    let thread: HashSet<String> = t.into_turns().map(|r| r.id).collect();
     let revisions: Vec<_> = newer.open_cards().filter(|c| c.explains_revision()).filter_map(Card::topic).collect();
     for (r, all) in &mut out {
         // A background routine or an already running agent must not overtake a pause made from the Inbox.
@@ -2317,6 +2314,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_you_write_into_a_later_turn_is_known_to_be_with_it_and_a_question_on_a_card_is_not() {
+        let dir = temp_path("steer-later");
+        let ada = fixtures::employee();
+        let mut root = Run::new(&ada.id, RunKind::Manual, "Count the stock.".into(), now());
+        (root.state, root.ended_at) = (RunState::Succeeded, Some(now()));
+        root.cards.push(Card::new("Order more?", None, Some("ask:order".into()), CardAsk::Question));
+        let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: root.id.clone(), label: "Stock".into(), task: false, card: true }, "Done.".into(), now());
+        (later.state, later.omega_wrote) = (RunState::Running, true);
+        let office = held_office(&dir, &[&ada], &[&root]).await;
+        assert!(office.db().insert_run(&later, &root.id).unwrap());
+        let _heard = working(&office, &later, true);
+
+        office.answer_card(&root.id, 0, CardReply::Ask { text: "How many?".into() }).unwrap();
+        assert!(!office.run(&later.id).unwrap().has_your_words_since(root.ended_at), "a question about the card leaves it waiting on you");
+        assert!(office.reply_to_run(&root.id, "Yes, order ten.", false, vec![]).unwrap().steered);
+        let later = office.run(&later.id).unwrap();
+        assert!(later.has_your_words_since(root.ended_at) && !office.run(&root.id).unwrap().steered);
+        assert!(Run { about_card: true, ..later }.has_your_words_since(root.ended_at), "an answer typed in as they work on your question");
+    }
+
+    #[tokio::test]
     async fn your_reply_passes_a_turn_omegastar_queued_but_never_your_own_earlier_words() {
         let dir = temp_path("steer-past");
         let ada = fixtures::employee();
@@ -2458,13 +2476,12 @@ mod tests {
 
     #[tokio::test]
     async fn your_answer_on_a_card_gets_its_own_turn_when_the_turn_at_work_is_lost_at_start_up() {
-        let dir = temp_path("lost-answer");
+        let dir = temp_dir("lost-answer");
         let ada = fixtures::employee();
         let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), now());
         (report.state, report.ended_at) = (RunState::Succeeded, Some(now()));
         let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), now());
         (later.state, later.started_at, later.crashes) = (RunState::Running, Some(now()), CRASH_RETRIES);
-        fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(RUNNING_MARKER), "").unwrap();
         let folder = dir.join("runs").join(&later.id);
         fs::create_dir_all(&folder).unwrap();
@@ -2627,8 +2644,6 @@ mod tests {
         assert_eq!(hold.until, until);
         let new = queue(&office, &e, RunKind::Manual, None, RunState::Queued);
         assert!(office.queue_hold(&new.id).unwrap().is_none());
-        drop(office);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

@@ -305,6 +305,9 @@ struct ProposalArgs {
 struct ArchiveArgs {
     run_id: String,
     archived: bool,
+    /// Settle in a chat, which closes the cards paused there too. An older phone never sends it.
+    #[serde(default)]
+    settle: bool,
 }
 
 /// `unarchive_runs`'s arguments.
@@ -384,7 +387,7 @@ pub fn call(office: &Office, req: &Request) -> Answer {
         }
         "set_archived" => {
             let a: ArchiveArgs = args(req)?;
-            ok(office.set_archived(&a.run_id, a.archived))
+            ok(if a.archived && a.settle { office.settle_chat(&a.run_id) } else { office.set_archived(&a.run_id, a.archived) })
         }
         "unarchive_runs" => ok(office.unarchive(&args::<RunIdsArgs>(req)?.run_ids)),
         "retry_run" => ok(office.retry_run(&args::<RunArgs>(req)?.run_id)),

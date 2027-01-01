@@ -1,5 +1,5 @@
 // The open conversations with where each stands, shared by the Inbox, its badge and the conversation header: one
-// read of the office, your marks, and a clock that ticks when a snooze ends.
+// read of the office, your marks, and a clock that ticks when a snooze ends and every few minutes.
 import { useEffect, useMemo, useState } from "react";
 import type { EmployeeView, OrgSnapshot, Thread } from "../../api/types";
 import { threadTitle } from "../../lib/format";
@@ -61,14 +61,16 @@ export function conversationFor(e: EmployeeView, items: Item[] | null): string |
   return first ? threadFocus(first) : null;
 }
 
-/** Now, kept current at the next snooze's end. */
+/** How far the clock may fall behind, so a chat leaves Active soon after its day is up. */
+const CLOCK_LAG_MS = 5 * 60 * 1000;
+
+/** Now, kept current at the next snooze's end and every few minutes. */
 function useWakeClock(marks: Marks): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    const cur = Date.now();
-    const at = nextWake(marks, cur);
-    if (at === null) return;
-    const h = window.setTimeout(() => setNow(Date.now()), at - cur + 50);
+    // Counted from the last tick: `marks` changes with every chat you read, which would keep putting the next one off.
+    const due = Math.min((nextWake(marks, now) ?? Infinity) + 50, now + CLOCK_LAG_MS);
+    const h = window.setTimeout(() => setNow(Date.now()), due - Date.now());
     return () => window.clearTimeout(h);
   }, [marks, now]);
   return now;
@@ -98,6 +100,7 @@ export function usePruneMarks() {
   const { data } = useConversations();
   useEffect(() => {
     if (!data) return;
-    pruneMarks(new Set(data.threads.map((t) => t.root.id)));
+    const ids = (threads: Thread[]) => new Set(threads.map((t) => t.root.id));
+    pruneMarks(ids(data.threads), ids(data.threads.flatMap((t) => t.related)));
   }, [data]);
 }

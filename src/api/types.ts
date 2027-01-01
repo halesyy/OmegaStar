@@ -27,7 +27,7 @@ export type Employee = {
   image?: string | null;                    // display image as a data: URL, shown in place of their initials
   voice?: string | null;                    // the voice they have on calls, one of src/lib/voices.json; null: its default
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
-  chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
+  chatSession: string;                      // retained for compatibility with older offices and the phone API
   hiredAt: string;
   starters?: Starter[];                     // at most four, set by them alone; unset: none yet
 };
@@ -237,7 +237,7 @@ export type CardAsk =
   | { type: "task"; steps: string; url: string | null; after: string | null }
   | { type: "question" }                                          // a fact only you know, answered in your own words
   | { type: "news" };                                             // something you should know that needs no decision
-export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replaced" | "withdrawn";   // dismissed: Not now; rejected: No
+export type AnswerHow = "tapped" | "typed" | "dismissed" | "rejected" | "replaced" | "withdrawn" | "settled";   // dismissed: Not now; rejected: No; settled: its chat was settled while you were talking it over
 // held: not sent yet, since its run still asks something else; it goes with the rest once nothing is left open
 export type CardAnswer = { at: string; how: AnswerHow; text: string; held: boolean };   // text: the fixed answer sent, empty when nothing was
 /** What a card proposes to change for everyone: a line for the company page under one of its headings (replaces: the
@@ -266,7 +266,8 @@ export type Proposal =
  *  back; timesBack: how often it has; parked: you put it off again once it came back, so it waits in Later, marked
  *  parked, and never comes back by itself. edited: you changed its file yourself with Edit before answering
  *  (`save_card_file`). saidAt: when OmegaStar put this line on a turn that had
- *  already ended; null on a card its own run raised. */
+ *  already ended; null on a card its own run raised. askedAt: when its run put it to you, or last revised it;
+ *  null or absent on one OmegaStar raised or kept from an older version. */
 export type Card = {
   message: string; why: string | null; key: string | null; file: string | null; files: LabelledFile[]; ask: CardAsk; answer: CardAnswer | null;
   link: string | null; images: string[];
@@ -276,6 +277,7 @@ export type Card = {
   discussing?: boolean;
   edited: boolean;
   saidAt: string | null;
+  askedAt?: string | null;
 };
 /** One of the files a card compares: a short label (Before, After) and its full path. */
 export type LabelledFile = { label: string; path: string };
@@ -313,9 +315,10 @@ export type Run = {
   score: Score | null;         // a weekly review's number, from report_number
   archivedAt: string | null;   // archived reports leave the Inbox for the Archive
   title: string | null;        // a thread's first run: the name the employee gave the thread with name_thread
+  linked?: string[];           // a thread's first run: the first runs of the chats you linked to it
   repliedAt: string | null;    // when you last replied to this report
-  steered: boolean;            // you wrote into it while it worked, so its report waits for you in the Inbox
-  aboutCard?: boolean;         // a question you asked about a run's cards: it does not make the thread a conversation you are in
+  steered: boolean;            // you wrote into it while it worked; on a thread's first run, its report waits for you in the Inbox
+  aboutCard?: boolean;         // a question about a card, which stays open until you answer it
   deliveredAt: string | null;  // asked and delegated runs: when the answer or report reached whoever handed it over
   check: string | null;        // a due check that came back into the conversation it was set in: the check's id
   allowOnce: string[];         // rules you granted this run only ("Allow once", which retries)
@@ -377,6 +380,18 @@ export type Check = {
   wait?: { arrived: { at: string; by: string; found: string } | null };
   work?: string; // the id of the piece of work the run it brings back joins
 };
+/** What a chat is about: the pieces of work it is in (open first), what was handed on for them, what is still to come,
+ *  the runs elsewhere whose cards about them wait on you, and your other chats about them. */
+export type ChatWork = {
+  /** `routines`: those that keep the piece going, on or off, each with when it runs in words. */
+  pieces: { id: string; title: string; owner: string; state: WorkState; result: string | null; closedAt: string | null; parkedUntil: string | null; routines: { id: string; label: string; when: string; enabled: boolean }[] }[];
+  handoffs: { runId: string; employeeId: string; what: string; state: RunState; createdAt: string }[];
+  checks: Check[];
+  asking: Run[];
+  /** `linked`: you linked it, so you can unlink it; the rest share a piece of work. */
+  chats: { runId: string; employeeId: string; what: string; settled: boolean; linked: boolean }[];
+};
+export type WorkState = "open" | "done" | "dropped";
 /** What undoing a run did: files put back, and files left as they are because the place it changed, in them or in a file changed together with them, has changed again since. */
 export type RunUndone = { undone: number; kept: { skill: string; file: string }[] };
 export type SkillRevision = SkillChange & {
@@ -610,11 +625,10 @@ export type Commands = {
   runs: { args: { employeeId: string | null; limit: number }; ret: Run[] };
   /** The newest runs whose instruction, report or a card's question contains `query`, ignoring case. */
   search_runs: { args: { query: string; limit: number }; ret: Run[] };
-  /** What each employee's runs and each routine did and used since `since`. */
-  run_usage: { args: { since: string }; ret: RunUsage };
   /** Each routine of one employee, or with no id everyone's, and what its runs did since it began. */
   routine_lines: { args: { employeeId?: string }; ret: RoutineLine[] };
   queue_hold: { args: { runId: string }; ret: { until: string; rateLimit: boolean } | null };
+  /** Pass seven local midnights, newest first. Daily costs follow the same order. */
   usage_week: { args: { starts: string[] }; ret: { today: EmployeeUsage[]; week: RunUsage; costs: number[] } };
   team_stats: { args: { includeNumbers?: boolean }; ret: TeamStats };
   /** Weekly reviews from the last eight days, oldest first. */
@@ -628,8 +642,9 @@ export type Commands = {
   /** The thread any of its runs belongs to. */
   thread: { args: { runId: string }; ret: Thread };
   /** Archives a thread (any run in it) with the rest of its row, leaving what still needs you, or moves it back.
-   *  Returns the ids of the runs it moved. */
-  set_archived: { args: { runId: string; archived: boolean }; ret: string[] };
+   *  `settle` also closes the cards you are talking over in it, which hold up archiving otherwise. Returns the ids of the runs it
+   *  moved. */
+  set_archived: { args: { runId: string; archived: boolean; settle?: boolean }; ret: string[] };
   /** Moves exactly these runs back out of the Archive: Done's Undo. */
   unarchive_runs: { args: { runIds: string[] }; ret: null };
   /** Tries a run that failed, was lost or was stopped again: a hand-off runs again for whoever handed it over, anything
@@ -641,13 +656,11 @@ export type Commands = {
    *  (a denial's suggestedRule, or `mcp__<server>__*` for an MCP tool). `always` saves them to the employee;
    *  otherwise they apply to the retry only. Archives the blocked report. Returns the retry run. */
   approve_blocked: { args: { runId: string; rules: string[]; always: boolean }; ret: Run };
+  /** You are talking the open cards on a run over in their chat, or no longer. They can be answered all along. */
+  set_discussion: { args: { runId: string; discussing: boolean }; ret: Run };
   /** Your answer on a run's card (`card`: its index in `cards`). It goes to every run asking the same thing. Returns the replies it started.
    *  A question (`ask`) answers nothing: it returns the one reply that carries it. */
-  set_discussion: { args: { runId: string; discussing: boolean }; ret: Run };
   answer_card: { args: { runId: string; card: number; answer: CardReply }; ret: Run[] };
-  /** Your words about every card of a run still asking for your answer, a question or more to go on. Like a question about one card it
-   *  answers nothing and every card stays open. Returns the reply that carries it. */
-  ask_about_cards: { args: { runId: string; text: string }; ret: Run };
   /** The text of the file a run's card shows (`card`: its index in `cards`), as it is now. `slot`: which of its files
    *  (`file`, `files/<n>` or `item/<n>`); `file` when not given. */
   card_file: { args: { runId: string; card: number; slot?: string }; ret: string };
@@ -660,6 +673,12 @@ export type Commands = {
   card_media: { args: { runId: string; card: number; slot: string }; ret: ArrayBuffer };
   /** Runs with a card you parked: put off again after it came back, so it never comes back by itself. */
   parked_runs: { args: Record<string, never>; ret: Run[] };
+  /** What the chat `runId` is in is about (`runId`: any run in it). */
+  chat_work: { args: { runId: string }; ret: ChatWork };
+  /** Links two chats about the same thing, both ways, or unlinks them. */
+  link_chats: { args: { runId: string; other: string; linked: boolean }; ret: null };
+  /** Close a piece of work as done or dropped, or open it again. Dropping it drops its checks too. */
+  set_work_state: { args: { id: string; state: WorkState }; ret: null };
   employee_work: { args: { employeeId: string }; ret: Work };
   employee_skills: { args: { employeeId: string }; ret: OwnSkill[] };
   checks: { args: { employeeId: string }; ret: Check[] };

@@ -3,7 +3,7 @@ import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, Run } from "../api/types";
 import { whenInline } from "./format";
 import { createStore, useStore } from "./store";
-import { asks, isOpen } from "./threads";
+import { aboutWork, asks, isOpen } from "./threads";
 import { toast } from "./toasts";
 
 /** How long an answer waits, with Undo, before it goes. */
@@ -86,9 +86,11 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
   // OmegaStar puts a rewritten skill page in itself, so neither answer to one reaches them.
   const page = card?.proposal?.type === "skill" ? card.proposal : null;
   const said =
-    page && reply.type === "choice" ? `${name}'s new ${page.skill} page is in.`
+    card && aboutWork(card) && reply.type !== "text" && reply.type !== "ask" && reply.type !== "later" ? onWork(card, reply, name)
+    : page && reply.type === "choice" ? `${name}'s new ${page.skill} page is in.`
     : page && reply.type === "reject" ? `${name}'s ${page.skill} page stays as it is.`
     : reply.type === "choice" ? `Sent to ${to}: ${ask?.type === "choices" ? ask.choices[reply.index] : ""}.`
+    : reply.type === "ask" ? `Asked ${name}. The answer comes back in the chat, and the card stays open.`
     : asksBack(reply) ? `Sent to ${to}. The answer will appear in Chats.`
     : reply.type === "items" || reply.type === "text" ? `Sent to ${to}.`
     : reply.type === "done" ? (replies.length > 1 ? `Done. ${replies.length} runs carry on.` : `Done. ${name} carries on.`)
@@ -99,6 +101,18 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
     : `Not now. ${name} brings it back tomorrow.`;
   toast(said, "ok");
   return true;
+}
+
+/** What a press on a card OmegaStar put in a chat about a piece of work does, in a few words, read by the choice's label
+ *  as the backend reads it (`work_lines::decision`), an older card's labels included. A phone's No leaves it as it is. */
+export function onWork(card: Card, reply: CardReply, name: string): string {
+  switch (reply.type === "choice" && card.ask.type === "choices" ? card.ask.choices[reply.index] : "") {
+    case "Pick it up now": case "Carry on": return `${name} picks it up now.`;
+    case "It's done": return "Marked done.";
+    case "Stop it": case "Drop it": return "Stopped.";
+    case "Park it": return "Parked for a week.";
+    default: return "Left as it is.";
+  }
 }
 
 /** The day a card you put off comes back, "Mon, 2 Nov". */

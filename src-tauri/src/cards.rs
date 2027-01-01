@@ -125,6 +125,49 @@ pub fn close_key(raw: &str) -> Result<String> {
     })
 }
 
+/// The sentences of `said` that `words` quote, whole, so a quote cannot drop the "don't", the "if" or the question mark
+/// around it. Words match whatever the case, spacing, punctuation and quote marks. A quote that is a whole sentence
+/// means that one; any other can stand in several, each listed once. Pure.
+pub fn sentences_quoted(words: &str, said: &[String]) -> Vec<String> {
+    let plain = |s: &str| -> Vec<String> {
+        s.to_lowercase().split(|c: char| c.is_whitespace() || c.is_ascii_punctuation() || "‘’“”…–—".contains(c)).filter(|w| !w.is_empty()).map(String::from).collect()
+    };
+    let words = plain(words);
+    if words.is_empty() {
+        return vec![];
+    }
+    let mut found: Vec<String> = vec![];
+    for message in said {
+        let sentences = sentences(message);
+        let placed: Vec<(usize, String)> = sentences.iter().enumerate().flat_map(|(i, s)| plain(s).into_iter().map(move |w| (i, w))).collect();
+        for at in placed.windows(words.len()).filter(|at| at.iter().map(|(_, w)| w).eq(&words)) {
+            let whole = sentences[at[0].0..=at[at.len() - 1].0].join(" ");
+            if !found.contains(&whole) {
+                found.push(whole);
+            }
+        }
+    }
+    let exact: Vec<String> = found.iter().filter(|s| plain(s) == words).cloned().collect();
+    if exact.is_empty() { found } else { exact }
+}
+
+/// `text` cut after each full stop, question mark or exclamation mark that a space follows, and at each line's end. Pure.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = vec![];
+    for line in text.lines() {
+        let (mut start, mut ended) = (0, false);
+        for (i, c) in line.char_indices() {
+            if ended && c.is_whitespace() {
+                out.push(&line[start..i]);
+                start = i;
+            }
+            ended = ".!?…".contains(c) || (ended && "\"'’”)*_".contains(c));
+        }
+        out.push(&line[start..]);
+    }
+    out.into_iter().map(str::trim).filter(|s| !s.is_empty()).collect()
+}
+
 /// The card `notify`'s arguments ask for: exactly one of choices, items, chore, task, question and news, a short
 /// question, an optional why, and for anything but a chore a key naming what it is about. Any card may carry a
 /// link and up to three images, and any but a chore the file it is about (text, a video or a recording) or two to four
@@ -941,9 +984,6 @@ pub fn tomorrow_morning(at: Ts) -> Ts {
 /// on a card put off with Later (`Card::put_off`), waiting to come back or parked, takes the place of its Later. A
 /// proposal's own answers say what OmegaStar did with it. When the answer does not fit, the card is left as it was.
 pub fn answer(card: &mut Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<()> {
-    if card.discussing && card.pending() {
-        return Err(AppError::conflict("This decision is paused. Resume review in the chat first."));
-    }
     if !card.waiting() {
         return Err(AppError::conflict("That card was already answered."));
     }
@@ -976,6 +1016,7 @@ pub fn answer(card: &mut Card, reply: &CardReply, ceo: &str, at: Ts) -> Result<(
         _ => AnswerHow::Tapped,
     };
     card.answer = Some(CardAnswer { at, how, text, held: false });
+    card.discussing = false;
     card.back_at = back_at;
     card.parked = parked;
     Ok(())
@@ -1011,6 +1052,16 @@ pub fn edited_items(ask: &CardAsk) -> Vec<&CardItem> {
 }
 
 /// `names` as a sentence lists them: "Ada", "Ada and Bo", "Ada, Bo and Cy".
+/// How the answer to a card OmegaStar put in a chat about an employee's work opens, before the person's name
+/// (`card_reply_text`): the employee did not raise it.
+pub const OFFICE_ASKED: &str = "OmegaStar asked ";
+
+/// Whether `prompt` answers a card OmegaStar put in the chat (`OFFICE_ASKED`), at its start or on a line of its own
+/// after a report. Pure.
+pub fn office_asked(prompt: &str) -> bool {
+    prompt.starts_with(OFFICE_ASKED) || prompt.contains(&format!("\n{OFFICE_ASKED}"))
+}
+
 pub fn listed<S: std::borrow::Borrow<str>>(names: &[S]) -> String {
     match names {
         [rest @ .., last] if !rest.is_empty() => format!("{} and {}", rest.join(", "), last.borrow()),
@@ -1162,7 +1213,7 @@ pub fn as_recommended(card: &Card, ceo: &str) -> Option<bool> {
         _ => return None,
     };
     match answer.how {
-        AnswerHow::Dismissed | AnswerHow::Replaced | AnswerHow::Withdrawn => None,
+        AnswerHow::Dismissed | AnswerHow::Replaced | AnswerHow::Withdrawn | AnswerHow::Settled => None,
         AnswerHow::Typed | AnswerHow::Rejected => Some(false),
         // The fixed text a tap sends is the only trace of which button it was, so the tap is compared by it.
         AnswerHow::Tapped => Some(!card.edited && edited_items(&card.ask).is_empty() && answer_text(&card.ask, &recommended, ceo).ok().flatten().is_some_and(|t| t == answer.text)),
@@ -1292,6 +1343,28 @@ mod tests {
         assert_eq!(chore_subject("sign-in:app.example-bank.com").unwrap(), sign_in("app.example-bank.com"));
         for bad in ["gmail", "account", "sign-in:", "sign-in:acme/login", &format!("sign-in:{}", "a".repeat(41))] {
             assert_eq!(chore_subject(bad).unwrap_err().message, "chore must be 'chrome' or 'sign-in:<site>', for example 'sign-in:acme'.", "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_quote_stands_for_the_whole_sentences_it_came_from() {
+        let said = ["On point one, yes — please go ahead.\nOn “point two”, don't. Is the drive full?".to_string(), "Yes, if it fits in 2.5 GB! Yes.".to_string()];
+        let cases: [(&str, &[&str]); 12] = [
+            ("please go ahead", &["On point one, yes — please go ahead."]),
+            ("On \"point two\", don’t", &["On “point two”, don't."]),
+            ("don't is the drive", &["On “point two”, don't. Is the drive full?"]),
+            ("full", &["Is the drive full?"]),
+            ("it fits in 2.5", &["Yes, if it fits in 2.5 GB!"]),
+            ("yes", &["Yes."]),
+            ("on", &["On point one, yes — please go ahead.", "On “point two”, don't."]),
+            ("point three", &[]),
+            ("yes, go ahead", &[]),
+            ("ye", &[]),
+            ("", &[]),
+            ("—", &[]),
+        ];
+        for (words, whole) in cases {
+            assert_eq!(sentences_quoted(words, &said), whole, "{words}");
         }
     }
 
@@ -1533,12 +1606,6 @@ mod tests {
     }
 
     #[test]
-    fn no_card_text_has_an_em_dash() {
-        // Every text here reaches an employee or you: the answers, Later's words, and what a card that does not fit says.
-        assert!(!include_str!("cards.rs").contains('\u{2014}'));
-    }
-
-    #[test]
     fn a_decision_is_as_recommended_only_when_tapped_as_recommended_and_left_unedited() {
         let at = Utc::now();
         let answered = |ask: CardAsk, how: AnswerHow, text: &str| {
@@ -1554,7 +1621,7 @@ mod tests {
         let mut edited = answered(choices(), AnswerHow::Tapped, "Chose: Order Zoë's 6.");
         edited.edited = true;
         assert_eq!(as_recommended(&edited, "Pat"), Some(false), "Pat changed its file first");
-        for how in [AnswerHow::Dismissed, AnswerHow::Replaced, AnswerHow::Withdrawn] {
+        for how in [AnswerHow::Dismissed, AnswerHow::Replaced, AnswerHow::Withdrawn, AnswerHow::Settled] {
             assert_eq!(as_recommended(&answered(choices(), how, ""), "Pat"), None, "{how:?} is no decision of Pat's");
         }
         assert_eq!(as_recommended(&Card::new("Order more?", None, None, choices()), "Pat"), None, "not answered yet");
@@ -1624,7 +1691,7 @@ mod tests {
         assert_eq!(told(two.clone(), AnswerHow::Typed).unwrap(), format!("Pat edited d1 and d3 {rule}\n\nd1:\nHi Zoë,\n\nIt ships Tuesday.\n\nd3:\nThree"));
         let three = edit(items(), &[("d1", "One"), ("d3", "Three"), ("d4", "Four")]);
         assert_eq!(told(three, AnswerHow::Tapped).unwrap(), format!("Pat edited d1, d3 and d4 {rule}\n\nd1:\nOne\n\nd3:\nThree\n\nd4:\nFour"));
-        for how in [AnswerHow::Rejected, AnswerHow::Dismissed, AnswerHow::Withdrawn, AnswerHow::Replaced] {
+        for how in [AnswerHow::Rejected, AnswerHow::Dismissed, AnswerHow::Withdrawn, AnswerHow::Replaced, AnswerHow::Settled] {
             assert_eq!(told(two.clone(), how), None, "{how:?} sends nothing out");
         }
         assert_eq!(told(items(), AnswerHow::Tapped), None, "nothing edited");

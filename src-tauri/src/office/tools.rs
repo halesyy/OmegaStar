@@ -2,7 +2,7 @@
 
 use super::*;
 use super::handoffs::{day_start, TASKS_PER_DAY};
-use super::inbox::asks_back;
+use super::inbox::{asks_back, Filing};
 use crate::cards;
 use crate::own_page;
 
@@ -308,30 +308,21 @@ impl Office {
     /// of each direct report (`yourReports`), marked with whether the caller set it (`setByYou`).
     pub fn my_schedules(&self, caller: &Employee) -> Result<Value> {
         let tz = self.settings()?.zone();
-        let shown = |s: Schedule, setter: Option<Employee>| -> Result<Value> {
-            let mut v = super::schedules::for_agent(&s, &tz)?;
-            if let Some(o) = v.as_object_mut() {
-                o.remove("setByManager");
-                o.remove("unattended");
-                if let Some(m) = setter {
-                    o.insert("setBy".into(), m.name.into());
-                }
-            }
-            Ok(v)
-        };
         let mut mine = vec![];
         for s in self.schedules(&caller.id)? {
-            let setter = routine_setter(&self.db(), &s)?;
-            mine.push(shown(s, setter)?);
+            let mut shown = super::schedules::for_agent(&s, &tz)?;
+            if let Some(manager) = routine_setter(&self.db(), &s)? {
+                shown["setBy"] = manager.name.into();
+            }
+            mine.push(shown);
         }
         let reports: Vec<Employee> = self.db().employees()?.into_iter().filter(|e| e.reports_to(&caller.id)).collect();
         let mut theirs = vec![];
         for r in &reports {
             for s in self.schedules(&r.id)? {
-                let by_you = s.set_by_manager;
-                let mut v = shown(s, None)?;
+                let mut v = super::schedules::for_agent(&s, &tz)?;
                 v["for"] = r.name.clone().into();
-                v["setByYou"] = by_you.into();
+                v["setByYou"] = s.set_by_manager.into();
                 theirs.push(v);
             }
         }
@@ -445,21 +436,26 @@ impl Office {
         if let Some(report) = told.as_ref().filter(|_| d.enabled && fires_more) {
             self.within_routine_limit(report, before.as_ref().map(|(s, _)| s.id.as_str()), &d.cron)?;
         }
+        // The piece of work it keeps going: the one named, else for a new routine of the caller's own the piece this run is
+        // in. None leaves it as it was.
+        let work = match text("work").map(str::trim).filter(|w| !w.is_empty()) {
+            Some(id) => Some(super::work::named_work(&self.db(), &caller.id, id)?),
+            None if before.is_none() && !managed => Some(self.db().default_work(caller_run)?),
+            None => None,
+        };
         let mut s = self.save_schedule(d)?;
         // A routine set for a report stays its manager's, and one its employee changes is theirs from then on, whoever
         // manages them later. Set or made to fire more with nobody watching, it keeps to the daily limit when it runs
         // (`routine_cap_reached`); any change with you watching is yours to judge.
         let unattended = managed && told.is_some() && (fires_more || s.unattended);
-        if (s.set_by_manager, s.unattended) != (managed, unattended) {
-            (s.set_by_manager, s.unattended) = (managed, unattended);
+        let work = work.unwrap_or_else(|| s.work.clone());
+        if (s.set_by_manager, s.unattended, &s.work) != (managed, unattended, &work) {
+            (s.set_by_manager, s.unattended, s.work) = (managed, unattended, work);
             let last = self.db().schedule(&s.id)?.map_or_else(now, |(_, last)| last);
             self.db().save_schedule(&s, last)?;
         }
         let tz = self.settings()?.zone();
-        let when = match schedule::preview(&s.cron, now(), &tz) {
-            CronPreview::Ok { description, .. } => description,
-            CronPreview::Err { error } => error,
-        };
+        let when = schedule::description(&s.cron);
         if let Some(report) = told {
             let message = match before {
                 None => format!("{} set a schedule for {}: '{}'", caller.name, report.name, s.label),
@@ -479,12 +475,11 @@ impl Office {
             }
         }
         let mut out = json!({ "schedule": super::schedules::for_agent(&s, &tz)?, "when": when });
-        if let Some(o) = out["schedule"].as_object_mut() {
-            o.remove("setByManager");
-            o.remove("unattended");
-        }
         if let Some(tip) = super::schedules::light_model_tip(&s, &tz) {
             out["tip"] = tip.into();
+        }
+        if let Some(belongs) = super::work::belongs_to(&self.db(), s.work.as_deref(), super::work::ROUTINE_BELONGS)? {
+            out["work"] = belongs.into();
         }
         Ok(out)
     }
@@ -534,7 +529,8 @@ impl Office {
     }
 
     /// Check whether a chat is ready for a decision. Return true only for a revision of a decision
-    /// paused in this thread. A routine cannot revise a decision being discussed elsewhere.
+    /// paused in this thread: any other key is a decision of its own. A routine cannot revise a decision being
+    /// discussed elsewhere.
     fn validate_chat_card(&self, run: &Run, card: &Card) -> Result<bool> {
         if !run.kind.is_conversation() {
             return Ok(false);
@@ -545,30 +541,18 @@ impl Office {
             _ => return Ok(false),
         }
         if run.chat_plan.as_ref().is_some_and(|p| p.question.is_some()) {
-            return Err(AppError::invalid("The plan still has a question. Wait for a chat reply before requesting approval."));
+            return Err(AppError::invalid("The plan still has a question. If it is a fact you need first, wait for the reply before requesting approval. If it is a decision too, call chat_plan without the question and put it on its own card beside this one."));
         }
         if card.brief.is_empty() {
             return Err(AppError::invalid("If the action is ready, include a brief with scope, recommendation, evidence and trade-off. Otherwise continue in chat."));
         }
         let thread = Self::thread_in(&self.db(), &run.id)?;
-        let turns = std::iter::once(&thread.root).chain(&thread.replies);
-        let earlier = turns.clone().rev().filter(|r| r.id != run.id && r.state.is_finished());
+        let earlier = thread.turns().rev().filter(|r| r.id != run.id && r.state.is_finished());
         if threads::keeps_question(run) && threads::chat_question(earlier).is_some() {
             return Err(AppError::invalid("The chat still has an open question. Wait for the owner to answer in chat."));
         }
-        let paused: Vec<_> = turns
-            .flat_map(Run::open_cards)
-            .filter(|c| c.discussing)
-            .filter_map(|c| c.key.as_deref()?.strip_prefix(ASK))
-            .collect();
-        if paused.is_empty() {
-            return Ok(false);
-        }
-        let key = card.key.as_deref().and_then(|k| k.strip_prefix(ASK));
-        if !key.is_some_and(|key| paused.contains(&key)) {
-            return Err(AppError::invalid(format!("A decision is under discussion. Revise the original key ({}) when ready.", paused.join(", "))));
-        }
-        Ok(true)
+        let revises = thread.turns().flat_map(Run::open_cards).any(|c| c.discussing && c.key == card.key);
+        Ok(revises)
     }
 
     /// Puts something in front of you as a card on the calling run: an item in your Inbox with the answer built in, and a
@@ -610,7 +594,7 @@ impl Office {
         let revising = mine.iter().any(|old| old.discussing);
         if revising {
             if !paused_here {
-                return Err(AppError::invalid("This decision is paused. Leave it for the discussion in the original chat."));
+                return Err(AppError::invalid(format!("{ceo} is talking this decision over in the chat it came from. Leave it there.")));
             }
             if !card.explains_revision() {
                 return Err(AppError::invalid("For this revision include a brief row labelled What changed. If still discussing, reply in chat instead."));
@@ -823,15 +807,11 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         })
     }
 
-    /// Whether run `run_id` is a turn of a conversation you sent a message in within LIVE of `at`, where its cards show
-    /// anyway.
+    /// Whether run `run_id` is a turn of a chat you sent a message in within LIVE of `at`, where its cards show anyway.
     pub(super) fn in_live_conversation(&self, run_id: &str, at: chrono::DateTime<chrono::Utc>) -> Result<bool> {
         let db = self.db();
-        let root = db.run(run_id)?.and_then(|r| r.run.conversation_root().map(String::from));
-        Ok(match root.map(|id| db.run(&id)).transpose()?.flatten() {
-            Some(root) => root.run.replied_at.into_iter().chain([root.run.created_at]).max().is_some_and(|t| at - t < LIVE),
-            None => false,
-        })
+        let Some(t) = Self::thread_if_kept(&db, run_id)?.filter(threads::spoke) else { return Ok(false) };
+        Ok(t.root.replied_at.into_iter().chain([t.root.created_at]).max().is_some_and(|said| at - said < LIVE))
     }
 
     /// Raises `card` on `who`'s run `run_id` (`raise_card`) with a desktop notification, unless someone already asked you
@@ -839,8 +819,9 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     /// within QUIET_AFTER_CLOSE of their closing one about the same thing, or a turn of a conversation you sent a message
     /// in within LIVE, where it shows anyway. Returns whether this is the first time you are asked, and whether you were
     /// notified.
-    pub(super) fn ask_card(&self, run_id: &str, who: &Employee, card: Card, edit: bool) -> Result<(bool, bool)> {
+    pub(super) fn ask_card(&self, run_id: &str, who: &Employee, mut card: Card, edit: bool) -> Result<(bool, bool)> {
         let at = now();
+        card.asked_at = Some(at);
         let topic = card.topic();
         let since = at - QUIET_AFTER_CLOSE;
         let closed = |c: &Card| c.topic() == topic && c.answer.as_ref().is_some_and(|a| a.how == AnswerHow::Withdrawn && a.at > since);
@@ -1020,6 +1001,9 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     /// a key they never used is refused, with the keys they can close.
     pub fn close_ask_tool(&self, caller: &Employee, key: &str, reason: &str) -> Result<Value> {
         let topic = cards::close_key(key)?;
+        if reason.trim().is_empty() {
+            return Err(AppError::invalid("Give words, what they wrote in this chat that answers the card, or reason, how it was settled without them."));
+        }
         let closed = self.withdraw(caller, &topic, AnswerHow::Withdrawn, &claude::clip(&claude::one_line(reason), 300), None)?;
         if closed == 0 && !self.own_cards(caller, &topic)?.is_empty() {
             return Ok(json!({ "closed": 0, "note": "That card was closed already, so there is nothing to do." }));
@@ -1033,11 +1017,53 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         Ok(json!({ "closed": closed }))
     }
 
+    /// Records on the caller's card about `key` what you answered in your own words in its chat (`close_ask`), so it stops
+    /// asking while they act on it. `words` quote what you wrote in this chat after the card last asked, and the card
+    /// shows the whole sentence they came from (`cards::sentences_quoted`). A sentence that asks something, a colleague's answer
+    /// and the employee's own wording settle nothing.
+    pub fn answer_ask_tool(&self, caller_run: &str, caller: &Employee, key: &str, words: &str) -> Result<Value> {
+        let topic = cards::close_key(key)?;
+        let (thread, ceo) = {
+            let db = self.db();
+            (Self::thread_in(&db, caller_run)?, ceo_of(&db)?)
+        };
+        let turns: Vec<&Run> = thread.turns().collect();
+        let asks_it = |(i, r): (usize, &&Run)| {
+            let live = lock(&self.0.active).get(&r.id).map(|a| a.cards.clone());
+            let card = live.as_ref().unwrap_or(&r.cards).iter().rfind(|c| c.waiting() && c.takes_words() && c.topic().as_ref() == Some(&topic))?;
+            (r.employee_id == caller.id).then(|| (i, r.asked_at(card)))
+        };
+        let Some((asked, at)) = turns.iter().enumerate().rev().find_map(asks_it) else {
+            return Err(AppError::invalid(format!("This chat has no open decision under '{key}' that words can settle. One already answered stays answered; a chore, a to-do or a proposal is settled on its card.")));
+        };
+        let written = |r: &&Run| -> Vec<String> {
+            let wrote = r.your_reply_since(at) && !threads::keeps_question(r);
+            let typed = harness::typed_since(&fs::read_to_string(self.transcript_path(&r.id)).unwrap_or_default(), "mcp__omega__notify", |input| {
+                input["news"] != true && input["key"].as_str().is_some_and(|k| cards::close_key(k).is_ok_and(|k| k == topic))
+            });
+            // A session that could not be resumed has the thread quoted above your words (`reply_with`).
+            let own = |p: &str| p.rsplit_once(&format!("{ceo}'s reply:\n\n")).map_or(p, |(_, own)| own).to_string();
+            wrote.then(|| own(&r.prompt)).into_iter().chain(typed).collect()
+        };
+        let said: Vec<String> = turns[asked..].iter().flat_map(written).filter(|m| !m.starts_with(super::inbox::ABOUT_CARD)).collect();
+        let answers = cards::sentences_quoted(words, &said);
+        if answers.iter().any(|s| super::inbox::asks(s)) {
+            return Err(AppError::invalid(format!("That asks you something, so it settles nothing. Answer it in your reply: the card stays with {ceo}. If another sentence of theirs decides it, quote that one.")));
+        }
+        let answer = match &answers[..] {
+            [answer] => answer,
+            [] => return Err(AppError::invalid(format!("Those are not {ceo}'s words in this chat since the card went up. Quote the part of their message that answers it, as they wrote it. If nothing does, leave the card open."))),
+            _ => return Err(AppError::invalid(format!("{ceo} wrote that in more than one sentence. Quote the whole sentence that answers this card."))),
+        };
+        let answered = self.withdraw(caller, &topic, AnswerHow::Typed, answer, None)?;
+        Ok(json!({ "answered": answered, "note": format!("The card shows this as {ceo}'s answer and has left their Inbox: \"{answer}\" Do only what it covers, and meet any condition in it first. A further decision is a new card with its own key, once it is ready.") }))
+    }
+
     /// Closes the caller's cards about `topic` still waiting on you (`close_ask_tool`) as `how`, with `reason`, but those
-    /// on run `keep`. Returns how many.
+    /// on run `keep`, and as `Typed` only those your words can settle. Returns how many.
     pub(super) fn withdraw(&self, caller: &Employee, topic: &str, how: AnswerHow, reason: &str, keep: Option<&str>) -> Result<usize> {
         let answer = CardAnswer { at: now(), how, text: reason.to_string(), held: false };
-        let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic);
+        let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic) && (how != AnswerHow::Typed || c.takes_words());
         let close = |c: &mut Card| {
             c.answer = Some(answer.clone());
             (c.back_at, c.parked) = (None, false);
@@ -1046,10 +1072,10 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         let (runs, said) = {
             let db = self.db();
             let ceo = super::ceo_of(&db)?;
-            let mine = |r: &Run| r.employee_id == caller.id && keep != Some(r.id.as_str());
+            let mine = |r: &Run| r.employee_id == caller.id && keep != Some(r.id.as_str()) && r.cards.iter().any(about);
             let mut runs: Vec<Run> = db.open_topic_runs(topic)?.into_iter().filter(mine).collect();
             for r in db.parked_runs()? {
-                if mine(&r) && r.cards.iter().any(about) && !runs.iter().any(|x| x.id == r.id) {
+                if mine(&r) && !runs.iter().any(|x| x.id == r.id) {
                     runs.push(r);
                 }
             }
@@ -1084,7 +1110,7 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
             self.sink().run_updated(r);
             if r.state.is_finished() {
                 // As a tap files it, so news nobody has seen keeps its row.
-                match self.archive_row(&r.id, true, true) {
+                match self.archive_row(&r.id, Filing::Tap) {
                     Err(e) if e.code != crate::error::ErrorCode::Conflict => log!("archiving run {} after closing its card failed: {e}", r.id),
                     _ => {}
                 }
@@ -1298,20 +1324,32 @@ you as a new run. Never create the hire any other way."
         Ok(json!({ "withdrawn": p.id }))
     }
 
-    /// Publish the current stages and next question on this turn, independently of Inbox decisions.
+    /// Publish the current stages and next question on this turn, independently of Inbox decisions. A turn that put a
+    /// decision on a card asks every other one on a card too, so none is left only in the text.
     pub fn chat_plan_tool(&self, caller_run: &str, args: &Value) -> Result<Value> {
+        const USAGE: &str = "Give up to eight short steps and their completed count, six sources and one question. Omit unused fields.";
         let mut plan: ChatPlan = serde_json::from_value(args.clone()).map_err(|_| AppError::invalid("Give steps, completed, evidence and a question if waiting."))?;
         let valid = |line: &str, limit| !line.trim().is_empty() && line.chars().count() <= limit;
         if plan.steps.len() > 8 || plan.completed > plan.steps.len() || plan.steps.iter().any(|s| !valid(s, 120))
             || plan.evidence.len() > 6 || plan.evidence.iter().any(|s| !valid(s, 400)) || plan.question.as_ref().is_some_and(|s| !valid(s, 400))
-            || (plan.steps.is_empty() && plan.question.is_none() && plan.evidence.is_empty()) {
-            return Err(AppError::invalid("Give up to eight short steps and their completed count, six sources and one question. Omit unused fields."));
+        {
+            return Err(AppError::invalid(USAGE));
         }
+        let raised = lock(&self.0.active).get(caller_run).map(|a| a.cards.clone());
         let run = {
             let db = self.db();
             let mut run = db.run(caller_run)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
             if !run.kind.is_conversation() || run.kind.lane() == Lane::Chat {
                 return Err(AppError::invalid("Only use chat_plan in a conversation with the owner."));
+            }
+            let empty = |p: &ChatPlan| p.steps.is_empty() && p.question.is_none() && p.evidence.is_empty();
+            if empty(&plan) && run.chat_plan.is_none() {
+                return Err(AppError::invalid(USAGE));
+            }
+            let decision = |c: &&Card| c.is_open() && matches!(c.ask, CardAsk::Choices { .. } | CardAsk::Items { .. });
+            if let Some(c) = raised.as_ref().unwrap_or(&run.cards).iter().find(decision).filter(|_| plan.question.is_some()) {
+                let key = c.key.as_deref().map_or("no key", cards::key_label);
+                return Err(AppError::invalid(format!("This turn already asks a decision on a card ({key}), so a question pinned beside it would be missing from the Inbox. If it is a decision, give it its own card with notify. If it is a fact that could change that card, close the card and ask for the fact first.")));
             }
             if let Some(old) = &run.chat_plan {
                 if plan.steps.is_empty() {
@@ -1322,9 +1360,13 @@ you as a new run. Never create the hire any other way."
                     plan.evidence.clone_from(&old.evidence);
                 }
             }
-            run.chat_plan = Some(plan);
-            db.save_run(&run)?;
-            run
+            run.chat_plan = Some(plan).filter(|p| !empty(p));
+            db.tx(|| {
+                db.save_run(&run)?;
+                chat_work::plan_started(&db, &run, now())
+            })?;
+            // It may have joined the piece its plan started.
+            db.run(caller_run)?.map_or(run, |r| r.run)
         };
         self.sink().run_updated(&run);
         Ok(json!({ "updated": true }))
@@ -1345,6 +1387,11 @@ you as a new run. Never create the hire any other way."
             let mut root = Self::thread_in(&db, caller_run)?.root;
             root.title = Some(title.clone());
             db.save_run(&root)?;
+            // The piece its plan started is called what the chat is.
+            if let Some(mut work) = db.default_work(caller_run)?.map(|id| db.work(&id)).transpose()?.flatten().filter(|w| w.from_plan) {
+                work.title = chat_work::cut_title(&title);
+                db.save_work(&work)?;
+            }
             root
         };
         if let Some(a) = lock(&self.0.active).get_mut(&root.id) {
@@ -1892,17 +1939,133 @@ mod tests {
         office.notify_tool(id, &ada, &decision).unwrap();
         office.set_discussion(id, true).unwrap();
         assert!(office.notify_tool(id, &ada, &decision).unwrap_err().message.contains("What changed"));
-        decision["key"] = json!("another-draft");
-        assert!(office.notify_tool(id, &ada, &decision).unwrap_err().message.contains("original key"));
-        decision["key"] = json!("release");
         decision["brief"] = json!([{"label":"What changed", "text":"Limited to the pilot."}]);
         let other = saved_run(&o.db, &ada, task("Another chat"), "Another project.", RunState::Succeeded, 2, None);
-        assert!(office.notify_tool(&other.id, &ada, &decision).unwrap_err().message.contains("original chat"));
+        assert!(office.notify_tool(&other.id, &ada, &decision).unwrap_err().message.contains("the chat it came from"));
         office.notify_tool(id, &ada, &decision).unwrap();
         let cards = office.run(id).unwrap().cards;
         assert_eq!(cards.len(), 1);
         assert!(!cards[0].discussing);
         assert_eq!(cards[0].brief[0].text, "Limited to the pilot.");
+    }
+
+    #[tokio::test]
+    async fn a_turn_asks_every_decision_on_a_card_whichever_it_raises_first() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let talk = saved_run(&o.db, &ada, task("Tidy the archive"), "Free up the drive.", RunState::Succeeded, 5, None);
+        let office = held_office(&o).await;
+        let card = |key: &str, message: &str| json!({
+            "key": key, "message": message, "choices": [{"label":"Go ahead","recommended":true}], "brief": [{"label":"Scope","text":"The old files."}]
+        });
+        office.notify_tool(&talk.id, &ada, &card("films", "Move the old films to the Bin?")).unwrap();
+        let pin = json!({"steps":["Measure","Clear"], "completed":1, "question":"Shall I back up the photos first?"});
+        let refused = office.chat_plan_tool(&talk.id, &pin).unwrap_err().message;
+        assert!(refused.contains("films") && refused.contains("its own card"), "{refused}");
+        assert!(office.run(&talk.id).unwrap().chat_plan.is_none(), "a refused call changes nothing");
+        office.chat_plan_tool(&talk.id, &json!({"steps":["Measure","Clear"], "completed":1})).unwrap();
+        office.notify_tool(&talk.id, &ada, &card("photos", "Back up the photos first?")).unwrap();
+        let keys: Vec<_> = office.run(&talk.id).unwrap().cards.into_iter().filter_map(|c| c.key).collect();
+        assert_eq!(keys, ["ask:films", "ask:photos"]);
+    }
+
+    #[tokio::test]
+    async fn your_own_words_in_the_chat_answer_a_card_and_nothing_else_does() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", None);
+        let talk = saved_run(&o.db, &ada, task("Tidy the archive"), "Yes, tidy the archive.", RunState::Succeeded, 30, None);
+        let office = held_office(&o).await;
+        let card = |key: &str, message: &str| json!({
+            "key": key, "message": message, "choices": [{"label":"Go ahead","recommended":true}], "brief": [{"label":"Scope","text":"The old files."}]
+        });
+        for (key, message) in [("films", "Move the old films to the Bin?"), ("photos", "Back up the photos first?"), ("maps", "Scan the maps?")] {
+            office.notify_tool(&talk.id, &ada, &card(key, message)).unwrap();
+        }
+        // The cards went up 25 minutes ago, and the turn that asked took 20 more to finish.
+        let mut asking = office.run(&talk.id).unwrap();
+        for c in &mut asking.cards {
+            assert!(c.asked_at.is_some());
+            c.asked_at = Some(now() - chrono::Duration::minutes(25));
+        }
+        asking.ended_at = Some(now() - chrono::Duration::minutes(5));
+        o.db.save_run(&asking).unwrap();
+        let turn = |prompt: &str, mins: i64, state: RunState, set: fn(&mut Run)| {
+            let mut r = saved_run(&o.db, &ada, RunKind::Reply { to_run_id: talk.id.clone(), label: "Tidy the archive".into(), task: true, card: false }, prompt, state, mins, None);
+            set(&mut r);
+            o.db.save_run(&r).unwrap();
+            r
+        };
+        turn("About your card \"Scan the maps?\", which stays open until I answer it:\n\nIt needs a big scanner", 20, RunState::Succeeded, |r| r.about_card = true);
+        turn("Bo says go ahead with the maps.", 15, RunState::Succeeded, |r| r.omega_wrote = true);
+        // Sent before the cards went up, and still waiting its turn.
+        turn("Yes to whatever you find.", 28, RunState::Queued, |_| {});
+        let inbox = || threads::inbox_entry(&office.thread(&talk.id).unwrap(), false);
+        assert!(inbox(), "words from before the cards do not hide them");
+        let reply = turn("On point one, yes, please go ahead. Photos: is there room? Don't scan the maps if the big scanner is busy.", 10, RunState::Running, |_| {});
+        assert!(!inbox(), "your reply is with them");
+        let answer = |who: &Employee, key: &str, words: &str| office.answer_ask_tool(&reply.id, who, key, words);
+        let card_at = |i: usize| office.run(&talk.id).unwrap().cards[i].clone();
+
+        // A question, the employee's own wording, someone else's, and words from before the card all settle nothing.
+        for (key, words, why) in [
+            ("photos", "Photos: is there room?", "settles nothing"),
+            ("photos", "there room", "settles nothing"),
+            ("photos", "yes to the photos", "Quote the part"),
+            ("maps", "It needs a big scanner", "Quote the part"),
+            ("maps", "go ahead with the maps", "Quote the part"),
+            ("films", "Yes, tidy the archive", "Quote the part"),
+            ("films", "yes to whatever you find", "Quote the part"),
+            ("films", " ", "Quote the part"),
+            ("slides", "yes", "no open decision"),
+        ] {
+            let refused = answer(&ada, key, words).unwrap_err().message;
+            assert!(refused.contains(why), "{key}, {words}: {refused}");
+        }
+        assert!((0..3).all(|i| card_at(i).is_open()));
+        assert!(answer(&bo, "films", "yes, please go ahead").is_err(), "a colleague cannot answer it");
+
+        // Each card takes its own words, and the ones you did not settle stay yours.
+        // It shows the whole sentence, so a condition or a "don't" left out of the quote is on the card, and a to-do under
+        // the same name in another chat still waits on Done.
+        let other = saved_run(&o.db, &ada, RunKind::Manual, "Empty the shelves.", RunState::Succeeded, 25, None);
+        office.notify_tool(&other.id, &ada, &json!({ "key": "films", "message": "Unplug the film drive", "task": { "steps": "Pull the plug." } })).unwrap();
+        // The turn that asked may be back in the queue, waiting out a usage limit.
+        (asking.state, asking.ended_at) = (RunState::Queued, None);
+        o.db.save_run(&asking).unwrap();
+        let heard = answer(&ada, "films", "please go ahead").unwrap();
+        assert!(heard["answered"] == 1 && heard["note"].as_str().unwrap().contains("\"On point one, yes, please go ahead.\""), "{heard}");
+        let films = card_at(0).answer.unwrap();
+        assert_eq!((films.how, films.text.as_str(), films.held), (AnswerHow::Typed, "On point one, yes, please go ahead.", false));
+        assert!(card_at(1).is_open() && card_at(2).is_open() && office.run(&other.id).unwrap().cards[0].is_open());
+        assert!(answer(&ada, "films", "yes").is_err(), "answered once");
+
+        // Words typed in as they work count too, but not a tap's text or a question asked on the card.
+        let dir = office.run_dir(&reply.id);
+        fs::create_dir_all(&dir).unwrap();
+        let said = |text: &str| harness::omega_line(&RunEvent::User { text: text.into(), id: None });
+        let asked = said("About your card \"Back up the photos first?\", which stays open until I answer it:\n\nonly the large ones");
+        let call = |id: &str, input: Value| json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": id, "name": "mcp__omega__notify", "input": input }] } }).to_string();
+        let refused = json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t3", "is_error": true, "content": "Add a brief." }] } }).to_string();
+        // An update under the same name, or a card that was refused, does not make your words too old.
+        let lines = [
+            said("Use the big drive."), call("t1", json!({ "key": "photos" })), asked, said("There is room, back them up."),
+            call("t2", json!({ "key": "photos", "news": true })), call("t3", json!({ "key": "photos" })), refused,
+        ];
+        fs::write(dir.join(TRANSCRIPT), lines.join("\n") + "\n").unwrap();
+        assert!(answer(&ada, "photos", "use the big drive").is_err(), "written before the card last asked");
+        assert!(answer(&ada, "photos", "only the large ones").is_err());
+        answer(&ada, "photos", "back them up").unwrap();
+        answer(&ada, "maps", "scan the maps").unwrap();
+        assert_eq!(card_at(2).answer.unwrap().text, "Don't scan the maps if the big scanner is busy.");
+
+        // A later stage asks on a card of its own, which the earlier words do not answer.
+        let mut ended = office.run(&reply.id).unwrap();
+        (ended.state, ended.ended_at) = (RunState::Succeeded, Some(now()));
+        o.db.save_run(&ended).unwrap();
+        office.notify_tool(&reply.id, &ada, &card("empty-bin", "Empty the Bin?")).unwrap();
+        assert!(answer(&ada, "empty-bin", "yes, please go ahead").is_err());
+        assert!(office.run(&reply.id).unwrap().cards[0].is_open());
     }
 
     #[tokio::test]
@@ -2597,6 +2760,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn urgency_is_opt_in_and_survives_other_schedule_edits() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let office = held_office(&o).await;
+        let set = |args: Value| office.schedule_tool("r0", &ada, &args).unwrap()["schedule"].clone();
+        let routine = set(json!({ "label": "Power", "cron": "*/5 * * * *", "instruction": "Check the power." }));
+        let id = &routine["id"];
+        assert!(routine.get("urgent").is_none());
+        assert_eq!(set(json!({ "id": id, "urgent": true }))["urgent"], true);
+        assert_eq!(set(json!({ "id": id, "label": "Battery" }))["urgent"], true);
+        assert!(set(json!({ "id": id, "urgent": false })).get("urgent").is_none());
+        assert!(!o.db.schedule(id.as_str().unwrap()).unwrap().unwrap().0.urgent);
+    }
+
+    #[tokio::test]
     async fn a_schedule_takes_a_condition_only_from_an_autonomous_employee() {
         let o = office();
         let ada = Employee { clearance: Clearance::Autonomous, ..employee(&o.db, "Ada", None) };
@@ -2804,6 +2982,8 @@ mod tests {
         let (o, [ada, bo, ..]) = managers_office();
         let alone = saved_run(&o.db, &ada, standup("s0"), "Stand-up.", RunState::Succeeded, 5, None);
         let talk = saved_run(&o.db, &ada, task("Set Bo up"), "Set it up.", RunState::Succeeded, 3, None);
+        // This test needs exactly one slot per day, even when the host clock is near a daylight saving transition.
+        o.db.set_settings(&AppSettings { time_zone: Some("UTC".into()), ..o.db.settings().unwrap().unwrap_or_default() }).unwrap();
         let office = held_office(&o).await;
         let tz = office_zone(&o.db).unwrap();
         // A slot a minute from now, and a scheduler pass a minute after it.
@@ -2821,9 +3001,9 @@ mod tests {
             (r.state, r.ended_at) = (RunState::Succeeded, Some(t));
             assert!(o.db.insert_run(&r, &r.id.clone()).unwrap());
         }
-        office.schedule_tool(&alone.id, &ada, &json!({ "id": id, "cron": cron })).unwrap();
+        office.schedule_tool(&alone.id, &ada, &json!({ "id": id, "cron": cron, "urgent": true })).unwrap();
         office.tick(at).unwrap();
-        assert!(!queued(&id), "retimed to later today, it starts no fifth run");
+        assert!(!queued(&id), "even an urgent routine retimed to later today starts no fifth run");
 
         office.unschedule_tool(&ada, &id).unwrap();
         let again = id_of(office.schedule_tool(&alone.id, &ada, &drafts(&cron)).unwrap());
@@ -2938,7 +3118,7 @@ mod tests {
         let at = now();
         let review = Schedule {
             id: "r1".into(), employee_id: ada.id.clone(), label: "Weekly review".into(), cron: "0 16 * * 5".into(), instruction: String::new(), enabled: true,
-            created_at: None, misfire: Default::default(), quiet: false, model: None, effort: None, review: true, office: false, active_hours: false, urgent: false, condition: None, set_by_manager: false, unattended: false, condition_log: None, next_fire: None,
+            created_at: None, misfire: Default::default(), quiet: false, model: None, effort: None, review: true, office: false, active_hours: false, urgent: false, condition: None, set_by_manager: false, unattended: false, work: None, condition_log: None, next_fire: None,
         };
         o.db.save_schedule(&review, at).unwrap();
         let week = |slot: Ts| RunKind::Scheduled { schedule_id: "r1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };

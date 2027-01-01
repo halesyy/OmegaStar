@@ -374,11 +374,14 @@ struct PairArgs {
     device_name: String,
 }
 
-/// A relay control frame.
-#[derive(Deserialize)]
-pub(crate) struct Peer {
-    pub t: String,
-    pub state: String,
+/// Both rooms discard the current session when the relay reports a peer joining or leaving.
+pub(crate) fn peer_changed(text: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Peer {
+        t: String,
+        state: String,
+    }
+    serde_json::from_str::<Peer>(text).is_ok_and(|p| p.t == "peer" && matches!(p.state.as_str(), "left" | "joined"))
 }
 
 impl Actor {
@@ -555,10 +558,8 @@ impl Actor {
     async fn frame(&mut self, msg: Message, tx: &mut Sink, target: &Target) -> bool {
         let bytes = match msg {
             Message::Text(text) => {
-                if let Ok(peer) = serde_json::from_str::<Peer>(&text) {
-                    if peer.t == "peer" && (peer.state == "left" || peer.state == "joined") {
-                        self.end_session();
-                    }
+                if peer_changed(&text) {
+                    self.end_session();
                 }
                 return true;
             }

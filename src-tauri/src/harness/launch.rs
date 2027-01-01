@@ -1,5 +1,6 @@
 //! Inputs shared by provider adapters.
 use crate::model::*;
+use crate::office::LinkedChat;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -105,6 +106,8 @@ pub struct Snapshot {
     /// The session's earlier turns, oldest first, when this run cannot resume them: they ran on the other harness, or
     /// the harness no longer holds them. Empty otherwise.
     pub earlier: Vec<Run>,
+    /// The chats you linked to the one this run is a turn of.
+    pub linked: Vec<LinkedChat>,
     /// For follow-up runs, reply checks, nudges and give-ups: the person the request went to.
     pub replier: Option<String>,
     /// For reply checks, nudges and give-ups: the request they are about.

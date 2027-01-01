@@ -271,7 +271,7 @@ fn the_work_lookups_use_their_indexes_and_a_bad_row_never_stops_the_store_openin
     for whole in [&needs_you, &tasks, &replies, &linked] {
         assert!(!whole.lines().any(|step| step.trim() == "SCAN runs" || step.trim() == "SCAN r"), "{whole}");
     }
-    let quiet = plan(&db, work::QUIET_WORK, 3);
+    let quiet = plan(&db, work::QUIET_WORK, 1);
     assert_eq!(quiet.matches("USING INDEX runs_by_work").count(), 2, "{quiet}");
     let w = vec!["w1".to_string(), "w2".to_string()];
     assert_eq!(ids(&db.runs_in_work(&w).unwrap()), ids(&[joined]));
@@ -460,6 +460,7 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
         card("Print menus?", choices(), AnswerHow::Dismissed, 5, false),
         card("Move chairs?", choices(), AnswerHow::Replaced, 5, false),
         card("Hang the sign?", choices(), AnswerHow::Withdrawn, 5, false),
+        card("Hire a band?", choices(), AnswerHow::Settled, 4, false),
         card("Count the till?", choices(), AnswerHow::Tapped, 2, true),
         card("Sign in?", CardAsk::Chore { subject: "sign-in:example.com".into(), url: None }, AnswerHow::Tapped, 2, false),
         card("Sign in to the bank?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Dismissed, 3, false),
@@ -475,23 +476,32 @@ fn answered_cards_are_your_decisions_this_session_has_not_heard() {
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
     assert_eq!(
         found,
-        ["Sign in to the bank?", "Order lunch?", "Which caterer?", "Book the room?"],
-        "your taps, words and noes this week, newest first, and each chore you said Not now to, once"
+        ["Sign in to the bank?", "Hire a band?", "Order lunch?", "Which caterer?", "Book the room?"],
+        "your taps, words and noes this week and what settling a chat closed, newest first, and each chore you said Not now to, once"
     );
     assert!(!found.contains(&"Which florist?".to_string()), "words typed before this build may be an older build's reply put on every card");
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s1").unwrap().into_iter().map(|c| c.message).collect();
-    assert_eq!(found, ["Sign in to the bank?"], "the session they came back to heard the rest, but a Not now on a chore sends it nothing");
+    assert_eq!(found, ["Sign in to the bank?", "Hire a band?"], "the session they came back to heard the rest, but a Not now on a chore and settling a chat send it nothing");
     // Raising the same chore again settles the old Not now, however the new one went, even in a run made before it.
     let mut again = card("Sign in to the bank, please?", CardAsk::Chore { subject: "sign-in:bank".into(), url: None }, AnswerHow::Tapped, 1, false);
     other.cards.push(again.clone());
     db.save_run(&other).unwrap();
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
-    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "done since: {found:?}");
+    assert_eq!(found, ["Hire a band?", "Order lunch?", "Which caterer?", "Book the room?"], "done since: {found:?}");
     again.answer = None;
     other.cards[1] = again;
     db.save_run(&other).unwrap();
     let found: Vec<String> = db.answered_cards(&ada.id, week, "s2").unwrap().into_iter().map(|c| c.message).collect();
-    assert_eq!(found, ["Order lunch?", "Which caterer?", "Book the room?"], "still waiting: {found:?}");
+    assert_eq!(found, ["Hire a band?", "Order lunch?", "Which caterer?", "Book the room?"], "still waiting: {found:?}");
+    // Answering the same question later is the answer: what settling said of it no longer holds, even for a session that
+    // heard the new one.
+    let mut band = card("Hire the band?", choices(), AnswerHow::Tapped, 0, false);
+    band.key = Some("ask:Hire a band?".into());
+    other.cards.push(band);
+    db.save_run(&other).unwrap();
+    for session in ["s1", "s2"] {
+        assert!(!db.answered_cards(&ada.id, week, session).unwrap().iter().any(|c| c.message == "Hire a band?"), "{session}");
+    }
     assert!(db.answered_cards(&employee("Bo", None).id, week, "s2").unwrap().is_empty());
 }
 
@@ -1216,8 +1226,6 @@ fn usage_week_respects_local_days_and_latest_routine_metadata() {
     db.depart_employee(&ada.id, at).unwrap();
     assert_eq!(db.usage_week(starts).unwrap().costs, [0.; 7]);
     assert!(db.usage_week([at; 7]).is_err());
-    drop(db);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -1743,4 +1751,57 @@ fn a_deleted_routine_is_named_as_its_newest_run_had_it() {
     insert(RunKind::Scheduled { schedule_id: "old-office".into(), slot: slot(2), label: "Office review".into(), quiet: false, model: None, effort: None, review: false, office: true }, 2);
     let named: Vec<(String, String, String)> = db.former_routines().unwrap().into_iter().map(|s| (s.id, s.employee_id, s.label)).collect();
     assert_eq!(named, [("gone".to_string(), ada.id.clone(), "Café orders".to_string())], "only the deleted routine, by its newest name; a live one, either review and a check are not");
+}
+
+#[test]
+fn an_office_from_before_links_its_routines_and_does_not_ask_again_what_it_was_told() {
+    let dir = temp_dir("store");
+    let db = Store::open(&dir.join("office.db")).unwrap();
+    let (ada, bo) = (employee("Ada", None), employee("Bo", None));
+    let at = Utc::now() - chrono::Duration::days(10);
+    let at_work = |e: &Employee, work: Option<&str>| {
+        let mut r = run(e, fixtures::task("The listing"), RunState::Succeeded);
+        (r.created_at, r.started_at, r.ended_at, r.work) = (at - chrono::Duration::minutes(5), Some(at - chrono::Duration::minutes(5)), Some(at + chrono::Duration::minutes(5)), work.map(String::from));
+        assert!(db.insert_run(&r, &r.id).unwrap());
+        r
+    };
+    let piece = |e: &Employee, r: &Run| {
+        let w = Work::new("Android store listing".into(), &e.id, &r.id, at);
+        db.save_work(&w).unwrap();
+        w.id
+    };
+    let routine = |id: &str, e: &Employee, created: Ts| {
+        let s = Schedule { id: id.into(), employee_id: e.id.clone(), label: "Listing watch".into(), cron: "0 9 * * 1".into(), instruction: "Look.".into(), created_at: Some(created), ..Schedule::former(id.into(), e.id.clone(), String::new()) };
+        db.save_schedule(&Schedule { enabled: true, ..s }, created).unwrap();
+    };
+    // Ada set one routine in the run that was in her piece, and another a day later, when nothing of hers was at work.
+    let first = at_work(&ada, None);
+    let ada_piece = piece(&ada, &first);
+    routine("s1", &ada, at);
+    routine("s2", &ada, at + chrono::Duration::days(1));
+    // Bo had two runs at work, one of them in no piece: which one set his routine is not known.
+    let bos = at_work(&bo, None);
+    piece(&bo, &bos);
+    at_work(&bo, None);
+    routine("s3", &bo, at);
+    // A piece an older build told you had stood still.
+    let told = Work::new("Help centre videos".into(), &ada.id, "r-gone", at);
+    db.save_work(&told).unwrap();
+    let told_at = "2026-12-20T09:00:00Z";
+    db.conn.execute("UPDATE work SET data = json_set(data, '$.stillTold', ?1) WHERE id = ?2", params![told_at, told.id]).unwrap();
+    db.conn.execute("DELETE FROM meta WHERE key IN ('routines_linked', 'still_told_carried')", []).unwrap();
+
+    db.carry_still_told().unwrap();
+    db.link_routines().unwrap();
+    let work_of = |id: &str| db.schedule(id).unwrap().unwrap().0.work;
+    assert_eq!((work_of("s1"), work_of("s2"), work_of("s3")), (Some(ada_piece), None, None));
+    let carried = db.work(&told.id).unwrap().unwrap();
+    assert_eq!(carried.asked_at, Some(told_at.parse().unwrap()));
+    let raw: String = db.conn.query_row("SELECT data FROM work WHERE id = ?", [&told.id], |r| r.get(0)).unwrap();
+    assert!(!raw.contains("stillTold"), "{raw}");
+    // Once: a routine unlinked since stays so.
+    let (s1, last) = db.schedule("s1").unwrap().unwrap();
+    db.save_schedule(&Schedule { work: None, ..s1 }, last).unwrap();
+    db.link_routines().unwrap();
+    assert_eq!(work_of("s1"), None);
 }

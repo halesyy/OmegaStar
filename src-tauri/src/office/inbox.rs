@@ -19,6 +19,19 @@ pub(super) enum ReplyBy {
     Card,
 }
 
+/// What moves an Inbox row in `Office::archive_row`.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Filing {
+    /// Out of the Archive again.
+    Back,
+    /// Archive, which any open card holds up.
+    Archive,
+    /// Settle in a chat, which closes the cards you are talking over there instead.
+    Settle,
+    /// A tap on a card, which answers only that card.
+    Tap,
+}
+
 impl Office {
     /// Weekly reviews from the last eight days, oldest first, for the Usage page.
     pub fn week_reviews(&self) -> Result<Vec<Run>> {
@@ -101,7 +114,7 @@ impl Office {
             out.sort_by_key(|t| std::cmp::Reverse(threads::archive_at(t)));
             out.truncate(ARCHIVE_ROWS as usize);
         } else {
-            out.sort_by_key(|t| std::cmp::Reverse(threads::activity_at(&t.root, &t.replies)));
+            out.sort_by_key(|t| std::cmp::Reverse(threads::activity_at(t)));
         }
         Ok(out)
     }
@@ -157,22 +170,33 @@ impl Office {
         Ok(Thread::new(root, replies))
     }
 
+    /// `thread_in`, or None once `run_id` or its thread's first run is gone.
+    pub(super) fn thread_if_kept(db: &Store, run_id: &str) -> Result<Option<Thread>> {
+        match Self::thread_in(db, run_id) {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if e.code == crate::error::ErrorCode::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn thread(&self, run_id: &str) -> Result<Thread> {
         self.read_snapshot(|db| Self::thread_in(db, run_id))
     }
 
-    /// A reply that lands on an archived thread brings it back only when it needs you: settling a chat or "Send & done"
-    /// meant you did not want the answer back, unless the answer raises something or leaves you a question.
+    /// A turn that lands on an archived thread brings it back when it needs you: it raises something, broke or leaves you
+    /// a question. One that brings what the chat was waiting for (`brings_result`) brings back a chat you settled too, so
+    /// a result never lands where you would not see it. "Send & done" meant you did not want the answer back.
     pub(super) fn surface_thread(&self, reply: &Run) -> Result<()> {
         let Some(root_id) = reply.reply_to() else { return Ok(()) };
         let needs_you = !reply.needs_you.is_empty() || !reply.denials.is_empty() || threads::broke(reply) || threads::leaves_question(reply);
-        if !needs_you {
-            return Ok(());
-        }
         let root = {
             let db = self.db();
             let Some(mut root) = db.run(root_id)?.map(|r| r.run) else { return Ok(()) };
             if root.archived_at.is_none() {
+                return Ok(());
+            }
+            let sent_away = root.archived_at == root.replied_at;
+            if !needs_you && (sent_away || !brings_result(&db, reply)? || !threads::spoke(&Self::thread_in(&db, root_id)?)) {
                 return Ok(());
             }
             root.archived_at = None;
@@ -188,11 +212,23 @@ impl Office {
     /// you are in in the row (`threads::talking`), cards and all, and any other thread in it that broke or
     /// still asks you something. `run_id` may be any run in the row. Returns the ids of the runs it moved, for Undo.
     pub fn set_archived(&self, run_id: &str, archived: bool) -> Result<Vec<String>> {
-        Ok(self.archive_row(run_id, archived, false)?.into_iter().map(|r| r.id).collect())
+        let moved = self.archive_row(run_id, if archived { Filing::Archive } else { Filing::Back })?;
+        Ok(moved.into_iter().map(|r| r.id).collect())
+    }
+
+    /// Archives the chat `run_id` is in because you are finished with it. Unlike `set_archived`, it also closes the cards
+    /// you are talking over there, neither a yes nor a no (`AnswerHow::Settled`), and sends the answers held back for
+    /// them.
+    pub fn settle_chat(&self, run_id: &str) -> Result<Vec<String>> {
+        let moved = self.archive_row(run_id, Filing::Settle)?;
+        for r in &moved {
+            self.send_held(&r.id)?;
+        }
+        Ok(moved.into_iter().map(|r| r.id).collect())
     }
 
     /// Moves exactly these runs back out of the Archive: Done's Undo, so what you archived before stays there. News that
-    /// archiving counted as seen is unseen again.
+    /// archiving counted as seen is unseen again, and a card that settling closed is open again, still being talked over.
     pub fn unarchive(&self, run_ids: &[String]) -> Result<()> {
         let changed = {
             let db = self.db();
@@ -204,7 +240,7 @@ impl Office {
                         continue;
                     }
                     let turns = Self::thread_in(&db, id)?.replies;
-                    changed.extend(file_news(&db, &mut r, &turns, false, now())?);
+                    changed.extend(file_cards(&db, &mut r, &turns, false, now())?);
                     r.archived_at = None;
                     db.save_run(&r)?;
                     changed.push(r);
@@ -218,27 +254,29 @@ impl Office {
         Ok(())
     }
 
-    /// `set_archived`, but when `spare_own` (a tap on a card) and `run_id`'s thread is a conversation you are in
+    /// Moves `run_id`'s Inbox row as `filing` says. On a tap, when `run_id`'s thread is a conversation you are in
     /// (`yours`), it is left going and only the rest of its row is archived: what a typed reply leaves alone, a tap
     /// there does too. A tap answers only its card, so a thread that still asks you something else stays too, news you
     /// have not seen included. Unseen news never holds up Done: archiving a thread counts as seeing it.
     /// Returns the runs it moved.
-    pub(super) fn archive_row(&self, run_id: &str, archived: bool, spare_own: bool) -> Result<Vec<Run>> {
+    pub(super) fn archive_row(&self, run_id: &str, filing: Filing) -> Result<Vec<Run>> {
+        let (archived, tap) = (filing != Filing::Back, filing == Filing::Tap);
         let (changed, turns) = {
             let db = self.db();
             let t = Self::thread_in(&db, run_id)?;
             if !t.root.state.is_finished() {
                 return Err(AppError::conflict("it is still working, so it cannot be archived yet"));
             }
-            let own = archived && !(spare_own && yours(&t));
+            let own = archived && !(tap && yours(&t));
             // Done ends only this conversation: another one you are in goes on by itself, so neither it
             // nor a card in it is Done's to settle. `t` holds every turn, answers that came back into it too.
             let row: Vec<Thread> = Self::row_of(&db, &t.root)?.into_iter().filter(|m| !archived || (m.root.id != t.root.id && !threads::talking(m))).collect();
-            if archived && ((own && threads::open_card(&t).is_some()) || threads::card_open(&row)) {
+            let held = |m: &Thread| if filing == Filing::Settle { threads::asks_now(m) } else { threads::open_card(m).is_some() };
+            if archived && ((own && held(&t)) || row.iter().any(held)) {
                 return Err(AppError::conflict("Answer the card first, or dismiss it."));
             }
             // A tap answers only its card, so its thread stays while it asks you something else.
-            let own = own && !(spare_own && threads::asks_you(&t));
+            let own = own && !(tap && threads::asks_you(&t));
             // Nor does the rest of the row go while it needs you: a thread that asks you something, or broke, unless it
             // is another of the same routine's failures in a row, which you dealt with as one.
             let routine = |m: &Thread| matches!((&m.root.kind, &t.root.kind), (RunKind::Scheduled { schedule_id: a, .. }, RunKind::Scheduled { schedule_id: b, .. }) if a == b);
@@ -251,7 +289,7 @@ impl Office {
                 if !root.state.is_finished() || root.archived_at.is_some() == archived {
                     continue;
                 }
-                turns.extend(file_news(&db, &mut root, &m.replies, archived, at)?);
+                turns.extend(file_cards(&db, &mut root, &m.replies, archived, at)?);
                 root.archived_at = archived.then_some(at);
                 db.save_run(&root)?;
                 changed.push(root);
@@ -270,6 +308,32 @@ impl Office {
             return Err(AppError::conflict("Answer the card first, or dismiss it."));
         }
         self.reply_with(run_id, text.trim(), archive, vec![], attachments, ReplyBy::Ceo)
+    }
+
+    /// Sends the answers a thread still holds back for a card that settling it closed. The thread stays settled.
+    fn send_held(&self, run_id: &str) -> Result<()> {
+        let sends = {
+            let db = self.db();
+            let ceo = ceo_of(&db)?;
+            let t = Self::thread_in(&db, run_id)?;
+            db.tx(|| {
+                let mut sends = vec![];
+                for r in t.turns().filter(|r| r.state.is_finished()) {
+                    let mut r = r.clone();
+                    if let Some(said) = take_held(&mut r, &ceo) {
+                        db.save_run(&r)?;
+                        sends.push((r.id, said));
+                    }
+                }
+                Ok(sends)
+            })?
+        };
+        for (id, said) in sends {
+            if let Err(e) = self.reply_with(&id, &said, true, vec![], vec![], ReplyBy::Card) {
+                log!("sending the answers run {id} held back failed: {e}");
+            }
+        }
+        Ok(())
     }
 
     /// A run's pending actions are reviewed together. Leave news, deferred and held answers alone.
@@ -463,7 +527,7 @@ impl Office {
             return Ok(vec![self.ask_about_card(run_id, index, text)?]);
         }
         let at = now();
-        let (card, ceo, targets, page_before, stale, told, topic) = {
+        let (card, ceo, targets, page_before, stale, told, topic, settle, carries_on, stops) = {
             let _files = if matches!(reply, CardReply::Choice { .. }) { self.hold_rewrite(run_id, index)? } else { vec![] };
             let db = self.db();
             let mut run = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
@@ -501,14 +565,43 @@ impl Office {
             if let Some(topic) = topic.as_deref() {
                 targets.extend(db.open_topic_runs(topic)?.into_iter().filter(|r| r.id != run_id));
             }
-            let given = Given { reply: &reply, ceo: &ceo, at, told: told.as_deref(), topic: topic.clone() };
-            let said = db.tx(|| answer_cards(&db, &mut targets, Some(index), &card, &given))?;
-            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before, stale, told, topic)
+            let decided = work_lines::decided(&card, &reply);
+            let told = match told {
+                Some(t) => Some(t),
+                None => decided.as_ref().map(|d| d.told(&db, &ceo)).transpose()?,
+            };
+            let stops = decided.as_ref().is_some_and(|d| d.stops());
+            let quiet = work_lines::needs_no_run(&card, &reply);
+            let given = Given { reply: &reply, ceo: &ceo, at, told: told.as_deref(), topic: topic.clone(), quiet };
+            let carries_on = decided.as_ref().and_then(|d| d.carries_on()).map(String::from);
+            let (said, settle) = db.tx(|| {
+                let said = answer_cards(&db, &mut targets, Some(index), &card, &given)?;
+                Ok((said, decided.map(|d| d.carry_out(&db, &ceo, at)).transpose()?.flatten()))
+            })?;
+            (card, ceo, targets.into_iter().zip(said).collect::<Vec<_>>(), page_before, stale, told, topic, settle, carries_on, stops)
         };
-        if matches!(card.proposal, Some(Proposal::Profile(_) | Proposal::Responsibility { .. })) && matches!(reply, CardReply::Choice { .. }) {
+        // Stopping a piece of work turns its routines off.
+        if stops || matches!(card.proposal, Some(Proposal::Profile(_) | Proposal::Responsibility { .. })) && matches!(reply, CardReply::Choice { .. }) {
             self.sink().org_changed();
         }
         let mut replies = self.send_card_answers(&targets);
+        if let Some(work) = carries_on {
+            // The chat may be in another piece by now.
+            let db = self.db();
+            for r in &replies {
+                if let Some(mut r) = db.run(&r.id)?.map(|r| r.run).filter(|r| r.work.as_ref() != Some(&work)) {
+                    r.work = Some(work.clone());
+                    db.save_run(&r)?;
+                }
+            }
+        }
+        if let Some(run) = settle {
+            // Something else in it may need you since: then it stays.
+            match self.archive_row(&run, Filing::Archive) {
+                Err(e) if e.code != crate::error::ErrorCode::Conflict => log!("settling the chat of run {run} again failed: {e}"),
+                _ => {}
+            }
+        }
         if let Some(topic) = topic {
             // Runs still working on the same thing hear it now, in the turn they are in, where it fits their card. Told
             // and marked under one lock, so a run ending meanwhile either keeps the answer or is found by the read below.
@@ -538,7 +631,7 @@ impl Office {
                 let db = self.db();
                 db.open_topic_runs(&topic).and_then(|mut late| {
                     late.retain(|r| !targets.iter().any(|(t, _)| t.id == r.id));
-                    let given = Given { reply: &reply, ceo: &ceo, at, told: told.as_deref(), topic: Some(topic.clone()) };
+                    let given = Given { reply: &reply, ceo: &ceo, at, told: told.as_deref(), topic: Some(topic.clone()), quiet: false };
                     let said = db.tx(|| answer_cards(&db, &mut late, None, &card, &given))?;
                     Ok(late.into_iter().zip(said).collect::<Vec<_>>())
                 })
@@ -615,27 +708,15 @@ impl Office {
         if text.is_empty() {
             return Err(AppError::invalid("Type your question first."));
         }
-        let card = self.run(run_id)?.cards.get(index).cloned().ok_or_else(|| AppError::invalid("That run has no such card."))?;
+        let run = self.run(run_id)?;
+        let card = run.cards.get(index).ok_or_else(|| AppError::invalid("That run has no such card."))?;
         if !card.waiting() {
             return Err(AppError::conflict("That card was already answered."));
         }
-        self.reply_with(run_id, &asked_about(std::slice::from_ref(&card), text), false, vec![], vec![], ReplyBy::Question)
-    }
-
-    /// Your words about every card of a run still asking for your answer, sent now as your reply in its thread: a
-    /// question, or more for it to go on. Like a question about one card (`ask_about_card`), it answers nothing: every
-    /// card stays open and the answers the run holds back stay held. News and a card you put off are not asking now, so
-    /// they are not named. Returns the reply.
-    pub fn ask_about_cards(&self, run_id: &str, text: &str) -> Result<Run> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(AppError::invalid("Type your question first."));
-        }
-        let cards: Vec<Card> = self.run(run_id)?.cards.into_iter().filter(Card::is_open).collect();
-        if cards.is_empty() {
-            return Err(AppError::conflict("Those cards were already answered."));
-        }
-        self.reply_with(run_id, &asked_about(&cards, text), false, vec![], vec![], ReplyBy::Question)
+        // `askedText` in src/lib/threads.ts uses this line ending to find the original question.
+        let message = claude::clip(&card.message, 300);
+        let prompt = format!("{ABOUT_CARD}{message}\", which stays open until I answer it:\n\n{text}");
+        self.reply_with(run_id, &prompt, false, vec![], vec![], ReplyBy::Question)
     }
 
     /// Sends each run what it no longer holds back (`said`: its answers, each under its own card, from `take_held`)
@@ -660,7 +741,7 @@ impl Office {
                 }
             }
             // A tap in a conversation you are in answers the card, and the conversation goes on.
-            match self.archive_row(&t.id, true, true) {
+            match self.archive_row(&t.id, Filing::Tap) {
                 Err(e) if e.code != crate::error::ErrorCode::Conflict => log!("archiving run {} after its card failed: {e}", t.id),
                 _ => {}
             }
@@ -676,7 +757,7 @@ impl Office {
             let db = self.db();
             let original = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
             let t = Self::thread_in(&db, run_id)?;
-            let stays = yours(&t) || std::iter::once(&t.root).chain(&t.replies).any(|r| r.has_open_card() || r.has_news());
+            let stays = yours(&t) || threads::holds_card(&t);
             if original.denials.is_empty() {
                 return Err(AppError::conflict("nothing was blocked in that run"));
             }
@@ -743,19 +824,26 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             let t = Self::thread_in(&db, run_id)?;
             let mut root = t.root.clone();
             let e = db.employee(&root.employee_id)?.ok_or_else(|| AppError::not_found("that employee no longer works here"))?;
-            let at_work = speaks_to(&t).clone();
-            // Sending and archiving counts as seeing the thread's news.
+            let mut at_work = speaks_to(&t).clone();
+            // Sending and archiving counts as seeing the thread's news. One archived already keeps its time, which Undo
+            // knows what archiving closed by.
             let at = now();
-            let turns = if archive { file_news(&db, &mut root, &t.replies, true, at)? } else { vec![] };
+            let filed = archive.then(|| root.archived_at.unwrap_or(at));
+            let turns = filed.map_or(Ok(vec![]), |at| file_cards(&db, &mut root, &t.replies, true, at))?;
             let sent = if by == ReplyBy::Card { Sent::Answers } else { Sent::Typed };
             if plain && at_work.state == RunState::Running && self.steer(&at_work.id, text, sent) {
                 root.replied_at = Some(at);
-                root.archived_at = archive.then_some(at);
+                root.archived_at = filed;
                 // A report you wrote into as it worked waits for you like a reply, unless you sent it away.
                 root.steered |= !archive && at_work.id == root.id;
                 db.save_run(&root)?;
+                let later = at_work.id != root.id && by == ReplyBy::Ceo;
+                if later {
+                    at_work.steered = true;
+                    db.save_run(&at_work)?;
+                }
                 drop(db);
-                for r in std::iter::once(&root).chain(&turns) {
+                for r in std::iter::once(&root).chain(&turns).chain(later.then_some(&at_work)) {
                     self.sink().run_updated(r);
                 }
                 return Ok(at_work);
@@ -791,7 +879,7 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             reply.about_card = by == ReplyBy::Question;
             let session = if session.is_empty() { reply.id.clone() } else { session };
             root.replied_at = Some(at);
-            root.archived_at = archive.then_some(at);
+            root.archived_at = filed;
             db.save_run(&root)?;
             (root, reply, session, turns)
         };
@@ -815,16 +903,17 @@ fn speaks_to(t: &Thread) -> &Run {
     t.replies.iter().rev().find(|r| !added(r)).unwrap_or(&t.root)
 }
 
-/// Archiving a thread (`archived`, at `at`) counts as seeing its news, and moving it back out of the Archive unsees
-/// what archiving it marked (at the root's `archived_at`). Marks `root`, which the caller saves, and the finished
-/// `turns`, saved here. Call before changing the root's `archived_at`. Returns the turns it changed.
-fn file_news(db: &Store, root: &mut Run, turns: &[Run], archived: bool, at: Ts) -> Result<Vec<Run>> {
+/// Archiving a thread (`archived`, at `at`) counts as seeing its news and closes the cards you are talking over, and
+/// moving it back out of the Archive undoes what archiving it marked (at the root's `archived_at`). Marks `root`, which
+/// the caller saves, and the finished `turns`, saved here. Call before changing the root's `archived_at`. Returns the
+/// turns it changed.
+fn file_cards(db: &Store, root: &mut Run, turns: &[Run], archived: bool, at: Ts) -> Result<Vec<Run>> {
     let Some(stamp) = (if archived { Some(at) } else { root.archived_at }) else { return Ok(vec![]) };
-    see_news(root, archived, stamp);
+    close_filed(root, archived, stamp);
     let mut changed = vec![];
     for t in turns.iter().filter(|t| t.state.is_finished()) {
         let mut t = t.clone();
-        if see_news(&mut t, archived, stamp) {
+        if close_filed(&mut t, archived, stamp) {
             db.save_run(&t)?;
             changed.push(t);
         }
@@ -832,21 +921,38 @@ fn file_news(db: &Store, root: &mut Run, turns: &[Run], archived: bool, at: Ts) 
     Ok(changed)
 }
 
-/// Marks `r`'s unseen news seen at `at`, or with `seen` false unsees the news marked seen at exactly `at` by archiving.
-/// Returns whether anything changed.
-fn see_news(r: &mut Run, seen: bool, at: Ts) -> bool {
+/// Marks `r`'s unseen news seen and the cards you are talking over settled at `at`, or with `archived` false reopens the ones marked at
+/// exactly `at` by archiving. Returns whether anything changed.
+fn close_filed(r: &mut Run, archived: bool, at: Ts) -> bool {
     let mut changed = false;
-    for c in r.cards.iter_mut().filter(|c| c.ask == CardAsk::News) {
-        let by_archiving = c.answer.as_ref().is_some_and(|a| a.at == at && a.how == AnswerHow::Tapped && a.text.is_empty());
-        if seen && c.answer.is_none() {
-            c.answer = Some(CardAnswer { at, how: AnswerHow::Tapped, text: String::new(), held: false });
+    for c in &mut r.cards {
+        let how = match c.ask {
+            CardAsk::News => AnswerHow::Tapped,
+            _ if c.discussing => AnswerHow::Settled,
+            _ => continue,
+        };
+        let by_archiving = c.answer.as_ref().is_some_and(|a| a.at == at && a.how == how && a.text.is_empty());
+        if archived && c.answer.is_none() {
+            c.answer = Some(CardAnswer { at, how, text: String::new(), held: false });
             changed = true;
-        } else if !seen && by_archiving {
+        } else if !archived && by_archiving {
             c.answer = None;
             changed = true;
         }
     }
     changed
+}
+
+/// Whether `turn` finished bringing something its chat waited for: a colleague's answer or report, or a check that is
+/// closed now. A check that only moved its date has nothing to tell you yet.
+fn brings_result(db: &Store, turn: &Run) -> Result<bool> {
+    if turn.state != RunState::Succeeded {
+        return Ok(false);
+    }
+    let Some(check) = turn.check_id() else { return Ok(matches!(turn.kind, RunKind::Answered { .. })) };
+    let Some(c) = db.check(check)?.filter(|c| c.state != CheckState::Open) else { return Ok(false) };
+    let set_again = db.checks(&c.employee_id, Some(CheckState::Open))?.iter().any(|n| n.run_id.as_deref() == Some(turn.id.as_str()));
+    Ok(!set_again)
 }
 
 /// A conversation you are in: one you started (an older build's chat message an answer came back into too), a
@@ -919,7 +1025,7 @@ fn replace_file(path: &Path, text: &str) -> Result<()> {
 /// still asking something else holds it back. A question in your own words keeps its thread in Chats for the answer
 /// (`wait_for_reply`). Returns, in the runs' order, what each now sends (`take_held`). Call inside a transaction.
 fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card, given: &Given) -> Result<Vec<Option<String>>> {
-    let Given { reply, ceo, at, told, ref topic } = *given;
+    let Given { reply, ceo, at, told, ref topic, quiet } = *given;
     let topic = topic.clone();
     let mut said = vec![];
     for (n, r) in runs.iter_mut().enumerate() {
@@ -939,7 +1045,7 @@ fn answer_cards(db: &Store, runs: &mut [Run], index: Option<usize>, card: &Card,
                 continue;
             }
             if let Some(a) = c.answer.as_mut() {
-                a.held = finished && !a.text.is_empty();
+                a.held = finished && !quiet && !a.text.is_empty();
                 asked |= asks_back(a);
             }
         }
@@ -961,13 +1067,16 @@ struct Given<'a> {
     told: Option<&'a str>,
     /// The cards about the same thing it answers too, wherever they wait (`Card::topic`); None answers only its card.
     topic: Option<String>,
+    /// It starts no run: OmegaStar does what it asks for itself (`work_lines::needs_no_run`).
+    quiet: bool,
 }
 
 /// Puts `reply` on `c` (`cards::answer`). A proposal its proposer hears `told` about, when given, says that instead: it
-/// was combined with changes since, or not used.
+/// was combined with changes since, or not used. So does a card that asks about a piece of work.
 fn answered(c: &mut Card, reply: &CardReply, ceo: &str, at: Ts, told: Option<&str>) -> Result<()> {
     cards::answer(c, reply, ceo, at)?;
-    if let (Some(t), Some(a), Some(_)) = (told, c.answer.as_mut(), &c.proposal) {
+    let carried_out = c.proposal.is_some() || work_lines::asks_about(c).is_some();
+    if let (Some(t), Some(a), true) = (told, c.answer.as_mut(), carried_out) {
         a.text = t.to_string();
     }
     Ok(())
@@ -993,7 +1102,9 @@ pub(super) fn take_held(run: &mut Run, ceo: &str) -> Option<String> {
 
 /// What your answer on `card` says to the run that raised it: a chore's Done as it is, anything else under the
 /// question it answers. Your own words are quoted, and since they close the card even when they decide nothing ("I'll
-/// look later"), the employee hears that it has left your Inbox, or after a question, that the thread waits there.
+/// look later"), the employee hears that it has left your Inbox, or after a question, that the thread waits there. A
+/// card OmegaStar put in the chat about the employee's work is said to be OmegaStar's question (`cards::OFFICE_ASKED`),
+/// never theirs.
 fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
     let typed = answer.how == AnswerHow::Typed;
     let note = if asks_back(answer) { TYPED_ASKS } else { TYPED_CLOSES };
@@ -1003,9 +1114,13 @@ fn card_reply_text(card: &Card, answer: &CardAnswer, ceo: &str) -> String {
     }
     match card.ask {
         CardAsk::Chore { .. } if !typed => said,
+        _ if work_lines::asks_about(card).is_some() => format!("{}{ceo} on a card in this chat: \"{}\"\n{said}", cards::OFFICE_ASKED, claude::clip(&card.message, 300)),
         _ => format!("{YOUR_CARD}{}\"\n{said}", claude::clip(&card.message, 300)),
     }
 }
+
+/// How a question about a card opens, up to the card's own question.
+pub(super) const ABOUT_CARD: &str = "About your card \"";
 
 /// How `card_reply_text` opens, up to the question.
 const YOUR_CARD: &str = "Your card: \"";
@@ -1033,7 +1148,7 @@ pub(super) fn asks_back(answer: &CardAnswer) -> bool {
 /// `text` has a question mark that is not inside a link. One that ends a link may be yours, so it counts. A word reads
 /// as a link when it names a protocol, or a dot in it runs straight on into more, as in `example.com`. Mirrored by
 /// `asks` in `threads.ts`. Pure.
-fn asks(text: &str) -> bool {
+pub(super) fn asks(text: &str) -> bool {
     let in_word = |c: char| c.is_alphanumeric();
     let is_link = |s: &str| s.contains("://") || s.split('.').skip(1).any(|p| p.starts_with(in_word));
     text.split_whitespace().any(|w| match (w.split_once('?'), w.rsplit_once('?')) {
@@ -1056,19 +1171,6 @@ pub(super) fn wait_for_reply(db: &Store, run: &mut Run) -> Result<()> {
     Ok(())
 }
 
-/// Your question about `cards` (one or more of a run's), as its run reads it: a line naming each card and saying it
-/// stays open, then your words. The Inbox reads your words back out after that line to show them under the cards
-/// (`askedText` in `src/lib/threads.ts`), so the line's end changes there too.
-fn asked_about(cards: &[Card], text: &str) -> String {
-    let mut named: Vec<String> = cards.iter().map(|c| format!("\"{}\"", claude::clip(&c.message, 300))).collect();
-    let last = named.pop().unwrap_or_default();
-    if named.is_empty() {
-        format!("About your card {last}, which stays open until I answer it:\n\n{text}")
-    } else {
-        format!("About your cards {} and {last}, which stay open until I answer them:\n\n{text}", named.join(", "))
-    }
-}
-
 /// A run by id while walking threads. A store error is logged and the run treated as missing, since
 /// the thread walkers take a plain lookup.
 pub(super) fn run_of(db: &Store, id: &str) -> Option<Run> {
@@ -1084,7 +1186,12 @@ pub(super) fn run_of(db: &Store, id: &str) -> Option<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{employee_named, open_office, task, temp_dir, temp_path};
+    use crate::fixtures::{employee_named, open_office, task, temp_dir};
+    use crate::office::fixtures::held as held_office;
+
+    fn row_ids(t: &Thread) -> HashSet<String> {
+        t.with_related().map(|x| x.root.id.clone()).collect()
+    }
 
     /// A finished report of `e` asking a decision with a card.
     fn carded(e: &Employee) -> Run {
@@ -1130,15 +1237,14 @@ mod tests {
         d.cards = vec![Card::new("Open Chrome.", None, None, CardAsk::Chore { subject: "chrome".into(), url: None })];
         db.save_run(&d).unwrap();
 
-        let ids = |t: &Thread| -> HashSet<String> { std::iter::once(t).chain(&t.related).map(|x| x.root.id.clone()).collect() };
         let week: HashSet<String> = [&a, &b, &c].iter().map(|r| r.id.clone()).collect();
         let rows = Office::rows(&db, View::Inbox).unwrap();
         assert_eq!(
-            rows.iter().map(ids).collect::<Vec<_>>(),
+            rows.iter().map(row_ids).collect::<Vec<_>>(),
             vec![HashSet::from([d.id.clone()])],
             "only the review waiting on a chore needs you: plain reviews are in the Archive, and one failure is not a streak"
         );
-        assert!(!rows.iter().any(|t| ids(t).contains(&later.id)));
+        assert!(!rows.iter().any(|t| row_ids(t).contains(&later.id)));
         let chored = Office::row_of(&db, &d).unwrap();
         assert_eq!(chored.iter().map(|t| t.root.id.clone()).collect::<Vec<_>>(), vec![d.id.clone()], "answering the chore leaves the week alone");
 
@@ -1150,12 +1256,10 @@ mod tests {
             db.save_run(&r).unwrap();
         }
         let rows = Office::rows(&db, View::Inbox).unwrap();
-        assert_eq!(rows.iter().map(ids).collect::<Vec<_>>(), vec![HashSet::from([d.id.clone()])]);
-        let archived: Vec<HashSet<String>> = Office::rows(&db, View::Archive).unwrap().iter().map(ids).collect();
+        assert_eq!(rows.iter().map(row_ids).collect::<Vec<_>>(), vec![HashSet::from([d.id.clone()])]);
+        let archived: Vec<HashSet<String>> = Office::rows(&db, View::Archive).unwrap().iter().map(row_ids).collect();
         assert_eq!(archived.len(), 2, "the week you archived, and next week's review, which needs nothing");
         assert!(archived.contains(&week) && archived.contains(&HashSet::from([later.id.clone()])));
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1178,12 +1282,9 @@ mod tests {
             r.id
         };
         let week: HashSet<String> = [review("ada", false), review("bo", true), review("cy", false)].into();
-        let ids = |t: &Thread| -> HashSet<String> { std::iter::once(t).chain(&t.related).map(|x| x.root.id.clone()).collect() };
-        let inbox: Vec<HashSet<String>> = Office::rows(&db, View::Inbox).unwrap().iter().map(ids).collect();
+        let inbox: Vec<HashSet<String>> = Office::rows(&db, View::Inbox).unwrap().iter().map(row_ids).collect();
         assert_eq!(inbox, vec![week], "the reviews that need nothing come along with the one that does");
         assert!(Office::rows(&db, View::Archive).unwrap().is_empty(), "so none of them is lost between the two");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A week of plain reviews by `slugs`, reporting to you, at noon UTC on a Wednesday of one ISO week.
@@ -1238,8 +1339,6 @@ mod tests {
         assert!(archived(&week[0]), "Done ends the conversation you pressed it on");
         assert!(!archived(&week[1]), "another conversation on the week goes on");
         assert!(archived(&week[2]), "the rest of the week goes with it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1266,8 +1365,6 @@ mod tests {
         office.unarchive(&filed).unwrap();
         assert!(!archived(&week[0]) && !archived(&week[4]), "Undo brings back what Done filed");
         assert!(archived(&week[3]), "and leaves what you archived before");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1285,8 +1382,6 @@ mod tests {
         let runs = [failed(30), failed(20), failed(10)];
         let office = held_office(&dir, &e, &runs.iter().collect::<Vec<_>>()).await;
         assert_eq!(office.set_archived(&runs[2].id, true).unwrap().len(), 3, "one routine's failures in a row are one thing you dealt with");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1314,8 +1409,6 @@ mod tests {
         assert!(archived(&week[0]), "it needs nothing more");
         assert!(!archived(&week[1]), "a failure stays");
         assert!(!archived(&week[2]), "the tap answered only the card, and the flag still needs you");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1344,8 +1437,6 @@ mod tests {
         assert_eq!(office.retry_run(&broke.id).unwrap_err().message, "It already carried on in a later turn.");
         let again = office.retry_run(&stopped.id).unwrap();
         assert!(again.prompt.ends_with("Your last attempt was stopped before it finished.\n\nCarry on from where you left off and finish."), "{}", again.prompt);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1380,8 +1471,6 @@ mod tests {
         office.db().save_run(&done).unwrap();
         let due = super::super::handoffs::due_answers(&office.db(), &done).unwrap();
         assert!(matches!(&due[..], [(r, _)] if r.employee_id == ada.id && matches!(&r.kind, RunKind::Answered { asked_run_id, .. } if *asked_run_id == again.id)), "{due:?}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1403,8 +1492,6 @@ mod tests {
         let (_look, work) = (check("c1", 5), check("c2", 45));
         let archive: Vec<String> = Office::rows(&db, View::Archive).unwrap().into_iter().map(|t| t.root.id).collect();
         assert_eq!(archive, vec![work.id.clone()], "a quick look stays quiet");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A card on `run` with no answer yet.
@@ -1432,8 +1519,6 @@ mod tests {
         assert!(!archived(&week[0]), "the week still waits on the other card");
         office.answer_card(&week[1].id, 0, CardReply::Choice { index: 1 }).unwrap();
         assert!(archived(&week[0]) && archived(&week[1]), "the answer to a tap is no conversation of yours, so the whole week goes");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1453,8 +1538,6 @@ mod tests {
         let archived = |r: &Run| office.db().run(&r.id).unwrap().unwrap().run.archived_at.is_some();
         assert!(archived(&week[0]) && !archived(&week[1]), "the card waits in its own conversation");
         assert_eq!(office.set_archived(&week[1].id, true).unwrap_err().message, "Answer the card first, or dismiss it.");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1472,8 +1555,6 @@ mod tests {
         let office = held_office(&dir, &e, &[&task, &answer]).await;
         assert_eq!(office.set_archived(&task.id, true).unwrap_err().message, "Answer the card first, or dismiss it.");
         assert!(office.db().run(&task.id).unwrap().unwrap().run.archived_at.is_none());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1495,8 +1576,6 @@ mod tests {
         assert!(!archived(&carded), "the answer goes on in the conversation, as a typed one does");
         office.approve_blocked(&blocked.id, vec!["Bash(npm publish)".into()], false).unwrap();
         assert!(!archived(&blocked), "the retry goes on in the conversation");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1539,8 +1618,6 @@ mod tests {
         assert!(first.contains("The codeword is MANGO.") && first.ends_with("And now?"));
         assert!(first.contains("Still there?") && first.contains("What was the codeword?"));
         assert_eq!(session_of(&back), back.id);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1559,8 +1636,6 @@ mod tests {
         let reply = office.reply_to_run(&message.id, "Thanks, book it.", false, vec![]).unwrap();
         assert_eq!(reply.kind, RunKind::Reply { to_run_id: message.id.clone(), label: "Check the rota with Bo".into(), task: true, card: false });
         assert!(reply.prompt.starts_with("Your manager started this conversation (Check the rota with Bo)"), "{}", reply.prompt);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1579,8 +1654,6 @@ mod tests {
         assert_eq!(office.answer_card(&answer.id, 0, CardReply::Choice { index: 1 }).unwrap().len(), 1);
         assert!(office.db().run(&message.id).unwrap().unwrap().run.archived_at.is_none(), "the answer goes on in the conversation");
         assert!(office.conversations().unwrap().threads.iter().any(|t| t.root.id == message.id), "and it stays open");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1600,8 +1673,6 @@ mod tests {
         assert_eq!(stored(&done), RunKind::Chat, "a finished turn stays as it was");
         let work: HashSet<String> = office.db().work_runs(&e.id, 10).unwrap().into_iter().map(|r| r.id).collect();
         assert_eq!(work, HashSet::from([message.id.clone(), answer.id.clone()]));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1629,8 +1700,6 @@ mod tests {
         let open = office.conversations().unwrap().threads;
         let chat = open.iter().find(|t| t.root.id == message.id).expect("the chat message is a conversation to follow");
         assert_eq!(chat.replies.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![answer.id.clone()], "even though Cy reports to Ana");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1639,11 +1708,8 @@ mod tests {
         let db = Store::open(&dir.join("office.db")).unwrap();
         let week = plain_week(&db, &["ada", "bo", "cy"]);
         talk_about(&db, &week[0]);
-        let ids = |t: &Thread| -> HashSet<String> { std::iter::once(t).chain(&t.related).map(|x| x.root.id.clone()).collect() };
-        let archived: Vec<HashSet<String>> = Office::rows(&db, View::Archive).unwrap().iter().map(ids).collect();
+        let archived: Vec<HashSet<String>> = Office::rows(&db, View::Archive).unwrap().iter().map(row_ids).collect();
         assert_eq!(archived, vec![HashSet::from([week[1].id.clone(), week[2].id.clone()])], "the conversation stays open, the rest of the week is here");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1658,14 +1724,11 @@ mod tests {
             db.save_run(&r).unwrap();
         }
         db.depart_employee(&week[1].employee_id, now()).unwrap();
-        let ids = |t: &Thread| -> HashSet<String> { std::iter::once(t).chain(&t.related).map(|x| x.root.id.clone()).collect() };
         let inbox = Office::rows(&db, View::Inbox).unwrap();
-        assert_eq!(inbox.iter().map(ids).collect::<Vec<_>>(), vec![HashSet::from([week[0].id.clone()])]);
+        assert_eq!(inbox.iter().map(row_ids).collect::<Vec<_>>(), vec![HashSet::from([week[0].id.clone()])]);
         assert_eq!(inbox[0].root.id, week[0].id, "a current employee's decision leads the row");
         let row = Office::row_of(&db, &week[0]).unwrap();
         assert_eq!(row.iter().map(|t| t.root.id.clone()).collect::<Vec<_>>(), vec![week[0].id.clone()], "Done reaches only what the row shows");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1727,8 +1790,6 @@ mod tests {
         assert!(!roots(&archive).contains(&talking.id) && !roots(&archive).contains(&going.id), "those are open conversations");
         let inbox = Office::rows(&db, View::Inbox).unwrap();
         assert_eq!(roots(&inbox), vec![carded.id.clone(), broken.id.clone()], "the usage limit is never yours to fix");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1757,8 +1818,6 @@ mod tests {
         db.save_run(&done).unwrap();
         assert!(roots(View::Inbox).is_empty());
         assert_eq!(roots(View::Archive), vec![watched.id.clone()]);
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1789,21 +1848,24 @@ mod tests {
         // A retry of a run you wrote into goes on with you, not to the Archive.
         office.retry_run(&broke.id).unwrap();
         assert!(office.run(&broke.id).unwrap().archived_at.is_none());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
-    async fn a_settled_chat_comes_back_only_when_an_answer_needs_you() {
+    async fn a_settled_chat_comes_back_when_an_answer_needs_you_or_brings_a_result() {
         let dir = temp_dir("settled-question");
         let e = employee_named("Cy");
         let mut chat = Run::new(&e.id, task("Menu"), "Plan the menu.".into(), now());
         chat.state = RunState::Succeeded;
         chat.ended_at = Some(now());
         let office = held_office(&dir, &e, &[&chat]).await;
-        // Settles the chat, then has a turn of `kind` land on it that ends `state`, says `summary` and pins `pinned`.
-        let comes_back = |kind: RunKind, state: RunState, summary: &str, pinned: Option<&str>| {
+        // Settles the chat, or sends it away with "Send & done" (`away`), then has a turn of `kind` land on it that ends
+        // `state`, says `summary` and pins `pinned`.
+        let lands = |away: bool, kind: RunKind, state: RunState, summary: &str, pinned: Option<&str>| {
             office.set_archived(&chat.id, true).unwrap();
+            if away {
+                let root = office.run(&chat.id).unwrap();
+                office.db().save_run(&Run { replied_at: root.archived_at, ..root }).unwrap();
+            }
             let mut turn = Run::new(&e.id, kind, "Go on.".into(), now());
             turn.state = state;
             turn.ended_at = Some(now());
@@ -1813,15 +1875,15 @@ mod tests {
             office.surface_thread(&turn).unwrap();
             office.run(&chat.id).unwrap().archived_at.is_none()
         };
+        let comes_back = |kind, state, summary: &str, pinned| lands(false, kind, state, summary, pinned);
         let reply = || RunKind::Reply { to_run_id: chat.id.clone(), label: "Menu".into(), task: true, card: false };
         let handoff = || RunKind::Answered { asked_run_id: "asked".into(), from: e.id.clone(), task: true, chat: false, thread: Some(chat.id.clone()) };
         assert!(!comes_back(reply(), RunState::Succeeded, "Want prices too? I left them out.", None), "an answer that does not end on a question");
         assert!(comes_back(reply(), RunState::Succeeded, "Two drafts are ready.\nWhich one?", None));
         assert!(comes_back(reply(), RunState::Failed, "I ran out of time.", None));
-        assert!(!comes_back(handoff(), RunState::Succeeded, "Passed it on.\nAnything else?", None), "a handoff asks only by pinning a question");
-        assert!(comes_back(handoff(), RunState::Succeeded, "The supplier wrote back.", Some("Which supplier?")));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+        assert!(comes_back(handoff(), RunState::Succeeded, "The supplier confirmed the order.", None), "what you were waiting for came back");
+        assert!(!lands(true, handoff(), RunState::Succeeded, "Passed it on.\nAnything else?", None), "you sent it away, and a handoff asks only by pinning a question");
+        assert!(lands(true, handoff(), RunState::Succeeded, "The supplier wrote back.", Some("Which supplier?")));
     }
 
     #[tokio::test]
@@ -1841,8 +1903,6 @@ mod tests {
         let unreadable = vec![NewAttachment { name: "notes.txt".into(), data: "not base64!".into() }];
         assert_eq!(office.reply_to_run(&report.id, "Not now.", false, unreadable).unwrap_err().message, "notes.txt could not be read");
         assert!(office.db().run(&report.id).unwrap().unwrap().run.has_open_card(), "a reply that did not go leaves the card open");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A finished run of `e` waiting on the Chrome chore, in `state`.
@@ -1853,19 +1913,6 @@ mod tests {
         r.needs_you = vec!["Open Chrome.".into()];
         r.cards = vec![Card::new("Open Chrome.", None, None, CardAsk::Chore { subject: cards::CHROME.into(), url: None })];
         r
-    }
-
-    /// An office on `dir` whose work is held for the usage limit, so nothing it queues starts.
-    async fn held_office(dir: &Path, e: &Employee, runs: &[&Run]) -> Office {
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            for r in runs {
-                assert!(db.insert_run(r, &r.id).unwrap());
-            }
-        }
-        open_office(dir).await
     }
 
     #[tokio::test]
@@ -1906,8 +1953,6 @@ mod tests {
         let c = stored(&c);
         assert_eq!(c.cards[0].answer.as_ref().map(|x| (x.how, x.text.as_str())), Some((AnswerHow::Withdrawn, "Merged by hand.")));
         assert!(c.archived_at.is_some());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A finished report of `e` asking two decisions at once: boost the post (Not now / Go), and post the recap.
@@ -1935,12 +1980,10 @@ mod tests {
         let s = stored();
         assert!(s.cards.iter().all(|c| c.answer.as_ref().is_some_and(|a| !a.held)));
         assert!(s.archived_at.is_some(), "nothing left to ask, so it leaves the Inbox");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
-    async fn discussion_pauses_actions_and_chat_never_sends_held_answers() {
+    async fn a_card_you_discuss_still_takes_an_answer_and_chat_never_sends_held_answers() {
         let dir = temp_dir("card-typed");
         let e = employee_named("Cy");
         let report = two_cards(&e);
@@ -1949,18 +1992,116 @@ mod tests {
         assert_eq!(office.reply_to_run(&report.id, "Thanks.", true, vec![]).unwrap_err().message, "Answer the card first, or dismiss it.");
         assert!(office.thread(&report.id).unwrap().replies.is_empty(), "Send & done sent nothing while a card is open");
         office.set_discussion(&report.id, true).unwrap();
-        assert!(office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).is_err());
         let reply = office.reply_to_run(&report.id, "What does a boost cost?", false, vec![]).unwrap();
         assert!(!reply.prompt.contains("Chose:"), "{}", reply.prompt);
         let s = office.db().run(&report.id).unwrap().unwrap().run;
         assert!(s.cards[0].is_open() && s.cards[0].discussing);
         assert!(s.cards[1].answer.as_ref().is_some_and(|a| a.held));
         assert!(s.archived_at.is_none());
-        office.set_discussion(&report.id, false).unwrap();
         let replies = office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).unwrap();
-        assert!(replies[0].prompt.contains("Chose: Go.") && replies[0].prompt.contains("Chose: Post."));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+        assert!(replies[0].prompt.contains("Chose: Go.") && replies[0].prompt.contains("Chose: Post."), "its card takes an answer while you discuss it");
+        assert!(!office.db().run(&report.id).unwrap().unwrap().run.cards[0].discussing);
+    }
+
+    #[tokio::test]
+    async fn settling_a_chat_closes_the_card_you_discuss_as_neither_yes_nor_no_and_undo_reopens_it() {
+        let dir = temp_dir("settle-paused");
+        let e = employee_named("Cy");
+        let report = with_news(&e, true);
+        let turn = Run { kind: RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, ..carded(&e) };
+        let office = held_office(&dir, &e, &[&report, &turn]).await;
+        let stored = |id: &str| office.db().run(id).unwrap().unwrap().run;
+        let heard = || office.db().answered_cards(&e.id, now() - chrono::Duration::days(1), "another").unwrap().iter().filter(|c| c.ask != CardAsk::News).count();
+        office.set_discussion(&report.id, true).unwrap();
+        assert_eq!(office.settle_chat(&report.id).unwrap_err().message, "Answer the card first, or dismiss it.", "the later turn's card is not being discussed");
+        office.set_discussion(&turn.id, true).unwrap();
+
+        for reopen in [|o: &Office, ids: &[String]| o.unarchive(ids).unwrap(), |o: &Office, ids: &[String]| drop(o.set_archived(&ids[0], false).unwrap())] {
+            let moved = office.settle_chat(&report.id).unwrap();
+            assert_eq!(moved, std::slice::from_ref(&report.id));
+            let at = stored(&report.id).archived_at.unwrap();
+            for id in [&report.id, &turn.id] {
+                let c = stored(id).cards.remove(0);
+                assert_eq!(c.answer.map(|a| (a.at, a.how, a.text)), Some((at, AnswerHow::Settled, String::new())), "never a no");
+            }
+            assert_eq!(office.thread(&report.id).unwrap().replies.len(), 1, "it starts no run");
+            assert_eq!(heard(), 2, "their next run hears it");
+            reopen(&office, &moved);
+            for id in [&report.id, &turn.id] {
+                let r = stored(id);
+                assert!(r.archived_at.is_none() && r.cards[0].is_open() && r.cards[0].discussing, "as it was");
+            }
+            assert!(stored(&report.id).has_news() && heard() == 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_settled_chat_comes_back_when_its_employee_asks_about_the_same_thing_again() {
+        let dir = temp_dir("settle-again");
+        let e = employee_named("Cy");
+        let report = carded(&e);
+        let office = held_office(&dir, &e, &[&report]).await;
+        office.set_discussion(&report.id, true).unwrap();
+        office.settle_chat(&report.id).unwrap();
+        let again = Run { kind: RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, ..carded(&e) };
+        office.db().insert_run(&again, &report.id).unwrap();
+        office.surface_thread(&again).unwrap();
+        let t = office.thread(&report.id).unwrap();
+        assert!(t.root.archived_at.is_none() && t.replies[0].cards[0].asks_now());
+        assert_eq!(t.root.cards[0].answer.as_ref().map(|a| a.how), Some(AnswerHow::Settled), "the old one stays closed");
+    }
+
+    #[tokio::test]
+    async fn settling_sends_the_answers_a_paused_card_held_back_and_keeps_the_chat_settled() {
+        let e = employee_named("Cy");
+        let dir = temp_dir("settle-held");
+        let report = two_cards(&e);
+        let office = held_office(&dir, &e, &[&report]).await;
+        let stored = || office.db().run(&report.id).unwrap().unwrap().run;
+        office.answer_card(&report.id, 1, CardReply::Choice { index: 0 }).unwrap();
+        office.set_discussion(&report.id, true).unwrap();
+        office.settle_chat(&report.id).unwrap();
+        let t = office.thread(&report.id).unwrap();
+        assert_eq!(t.replies.len(), 1);
+        assert!(t.replies[0].prompt.ends_with("Your card: \"Post the recap?\"\nChose: Post."));
+        let s = stored();
+        assert!(s.cards[1].answer.as_ref().is_some_and(|a| !a.held));
+        assert_eq!(s.cards[0].answer.as_ref().map(|a| (a.how, Some(a.at))), Some((AnswerHow::Settled, s.archived_at)));
+        office.unarchive(std::slice::from_ref(&report.id)).unwrap();
+        assert!(stored().cards[0].is_open(), "Undo still finds it");
+    }
+
+    #[tokio::test]
+    async fn only_settling_closes_a_paused_card_whatever_else_in_its_chat_needs_you() {
+        let e = employee_named("Cy");
+        for state in [RunState::Succeeded, RunState::Failed] {
+            let dir = temp_dir("settle-only");
+            let report = carded(&e);
+            let turn = Run { kind: RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, state, cards: vec![], needs_you: vec![], ..carded(&e) };
+            let office = held_office(&dir, &e, &[&report, &turn]).await;
+            office.set_discussion(&report.id, true).unwrap();
+            for id in [&report.id, &turn.id] {
+                assert_eq!(office.set_archived(id, true).unwrap_err().message, "Answer the card first, or dismiss it.");
+                assert_eq!(office.reply_to_run(id, "Thanks.", true, vec![]).unwrap_err().message, "Answer the card first, or dismiss it.");
+            }
+            let t = office.thread(&report.id).unwrap();
+            assert!(t.root.archived_at.is_none() && t.replies.len() == 1 && t.root.cards[0].is_open() && t.root.cards[0].discussing);
+            assert_eq!(office.settle_chat(&turn.id).unwrap(), std::slice::from_ref(&report.id));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tap_on_another_card_never_settles_a_paused_one() {
+        let dir = temp_dir("settle-tap");
+        let e = employee_named("Cy");
+        let report = carded(&e);
+        let mut turn = Run { kind: RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, ..carded(&e) };
+        turn.cards[0].key = Some("ask:turn".into());
+        let office = held_office(&dir, &e, &[&report, &turn]).await;
+        office.set_discussion(&report.id, true).unwrap();
+        office.answer_card(&turn.id, 0, CardReply::Choice { index: 1 }).unwrap();
+        let s = office.db().run(&report.id).unwrap().unwrap().run;
+        assert!(s.archived_at.is_none() && s.cards[0].is_open() && s.cards[0].discussing);
     }
 
     #[tokio::test]
@@ -2001,8 +2142,6 @@ mod tests {
         assert_eq!(inbox, want);
         office.set_archived(&asked.id, true).unwrap();
         assert!(stored(&asked).archived_at.is_some(), "Done files it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2029,8 +2168,6 @@ mod tests {
             assert_eq!((s.steered, s.archived_at.is_none()), (*asks, *asks), "{text}");
             assert_eq!(replies[0].prompt.contains("Answer in chat and resolve"), *asks, "{text}");
         }
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2053,8 +2190,22 @@ mod tests {
         let both = "Your card: \"Boost the post?\"\nChose: Go.\n\nYour card: \"Post the recap?\"\nAnswered: \"Only on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If the scope is unclear, keep talking in chat before requesting a decision.";
         assert!(replies[0].prompt.ends_with(both), "{}", replies[0].prompt);
         assert_eq!(office.answer_card(&same.id, 0, CardReply::Text { text: "Again.".into() }).unwrap_err().message, "That card was already answered.");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_reply_in_your_own_words_takes_a_decision_out_of_the_inbox_while_they_work() {
+        let dir = temp_dir("typed-reply");
+        let e = employee_named("Cy");
+        let report = two_cards(&e);
+        let office = held_office(&dir, &e, &[&report]).await;
+        let listed = || office.conversations().unwrap().inbox.contains(&report.id);
+        assert!(listed(), "two decisions wait on you");
+        let mut reply = office.reply_to_run(&report.id, "On the first, go ahead. Leave the second.", false, vec![]).unwrap();
+        assert!(!listed(), "your reply is on its way, so nothing waits on you");
+        assert!(office.run(&report.id).unwrap().cards.iter().all(Card::is_open), "what you meant is not guessed at");
+        (reply.state, reply.ended_at) = (RunState::Succeeded, Some(now()));
+        office.db().save_run(&reply).unwrap();
+        assert!(listed(), "they settled neither, so both are yours again");
     }
 
     #[tokio::test]
@@ -2074,8 +2225,6 @@ mod tests {
         let s = office.db().run(&report.id).unwrap().unwrap().run;
         assert!(s.cards[0].is_open(), "still yours to answer");
         assert!(s.cards[1].answer.as_ref().is_some_and(|a| a.held), "the tap still waits for it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2088,47 +2237,6 @@ mod tests {
         assert!(!yours(&office.thread(&report.id).unwrap()), "a question about the card is no conversation you are in");
         office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).unwrap();
         assert!(office.db().run(&report.id).unwrap().unwrap().run.archived_at.is_some(), "the tap files it, as it would without the question");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn words_about_all_a_runs_cards_go_now_and_answer_none() {
-        let dir = temp_dir("cards-ask");
-        let e = employee_named("Cy");
-        let mut report = two_cards(&e);
-        report.needs_you.push("Pause the ads?".into());
-        report.cards.push(Card::new("Pause the ads?", None, Some("ask:ads".into()), CardAsk::Choices { choices: vec!["Pause".into(), "Keep".into()], recommended: 0, details: vec![] }));
-        report.cards.push(Card::new("The sale is live.", None, Some("ask:sale".into()), CardAsk::News));
-        let mut one = carded(&e);
-        one.cards[0].key = None;
-        let office = held_office(&dir, &e, &[&report, &one]).await;
-        office.answer_card(&report.id, 2, CardReply::Choice { index: 0 }).unwrap();
-        assert_eq!(office.ask_about_cards(&report.id, " ").unwrap_err().message, "Type your question first.");
-        let asked = office.ask_about_cards(&report.id, "Which matters more?").unwrap();
-        assert_eq!(asked.kind, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false });
-        assert!(!asked.omega_wrote, "your own words");
-        assert!(asked.about_card, "about the cards, so it leaves the thread as it was");
-        let both = "About your cards \"Boost the post?\" and \"Post the recap?\", which stay open until I answer them:\n\nWhich matters more?";
-        assert!(asked.prompt.ends_with(both), "{}", asked.prompt);
-        let s = office.db().run(&report.id).unwrap().unwrap().run;
-        assert!(s.cards[0].is_open() && s.cards[1].is_open(), "still yours to answer");
-        assert!(s.cards[2].answer.as_ref().is_some_and(|a| a.held), "the tap still waits for them");
-        assert!(s.archived_at.is_none());
-        let three = "About your cards \"Boost the post?\", \"Post the recap?\" and \"Pause the ads?\", which stay open until I answer them:\n\nWhich first?";
-        assert_eq!(asked_about(&s.cards[..3], "Which first?"), three);
-
-        // A card put off with Later is not asking now, so like the news it is not named.
-        office.answer_card(&report.id, 1, CardReply::Later { until: now() + chrono::Duration::days(2) }).unwrap();
-        let asked = office.ask_about_cards(&report.id, "What does it cost?").unwrap();
-        assert!(asked.prompt.ends_with("About your card \"Boost the post?\", which stays open until I answer it:\n\nWhat does it cost?"), "{}", asked.prompt);
-
-        let asked = office.ask_about_cards(&one.id, "What does a boost cost?").unwrap();
-        assert!(asked.prompt.ends_with("About your card \"Boost the post?\", which stays open until I answer it:\n\nWhat does a boost cost?"), "{}", asked.prompt);
-        office.answer_card(&one.id, 0, CardReply::Choice { index: 1 }).unwrap();
-        assert_eq!(office.ask_about_cards(&one.id, "Anything else?").unwrap_err().message, "Those cards were already answered.");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2163,8 +2271,6 @@ mod tests {
         assert_eq!(office.close_ask_tool(&e, "ads", "Paused the ads.").unwrap()["closed"], 1);
         let n = stored(&news);
         assert!(n.archived_at.is_none() && n.has_news(), "{:?}", n.cards);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2177,8 +2283,6 @@ mod tests {
         office.approve_blocked(&blocked.id, vec!["Bash(git push:*)".into()], false).unwrap();
         let s = office.db().run(&blocked.id).unwrap().unwrap().run;
         assert!(s.archived_at.is_none() && s.has_news(), "the retry goes, and the news waits to be seen");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2191,8 +2295,6 @@ mod tests {
         office.approve_blocked(&blocked.id, vec!["Bash(git push:*)".into()], false).unwrap();
         let s = office.db().run(&blocked.id).unwrap().unwrap().run;
         assert!(s.archived_at.is_none() && s.has_open_card(), "the retry goes, and the card waits for your answer");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2226,8 +2328,6 @@ mod tests {
         let two = office.retry_run(&second.id).unwrap();
         assert_eq!(one.id, two.id, "one new run brings it");
         assert_eq!(office.db().answers_to("a2").unwrap().len(), 3);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2242,8 +2342,6 @@ mod tests {
         assert_eq!(t.replies.len(), 1);
         assert!(t.replies[0].prompt.ends_with("Your card: \"Post the recap?\"\nChose: Post."), "{}", t.replies[0].prompt);
         assert!(t.root.cards[1].answer.as_ref().is_some_and(|a| !a.held));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2280,8 +2378,6 @@ mod tests {
         let went = office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).unwrap();
         assert!(went[0].prompt.ends_with("Your card: \"Boost the post?\"\nChose: Go."), "{}", went[0].prompt);
         assert!(!stored().cards[0].parked && office.parked_runs().unwrap().is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2304,8 +2400,6 @@ mod tests {
         assert_eq!(card(&no).answer.map(|a| (a.how, a.text)), Some((AnswerHow::Rejected, cards::REJECTED.into())));
         assert_eq!(card(&chore).answer.map(|a| a.text), Some(String::new()), "a chore's Not now sends nothing");
         assert_eq!(card(&chore).back_at, None, "and never comes back");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A finished report of `e` telling you news, and with `decision` asking something too.
@@ -2331,8 +2425,6 @@ mod tests {
         assert!(office.answer_card(&report.id, 1, CardReply::Done).is_err(), "news is seen, or followed up in words");
         assert!(office.answer_card(&report.id, 1, CardReply::Seen).unwrap().is_empty(), "seeing it sends nothing");
         assert!(stored().archived_at.is_some() && !in_inbox());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2344,8 +2436,6 @@ mod tests {
         let told = office.answer_card(&report.id, 0, CardReply::Text { text: " Send me the numbers on Friday. ".into() }).unwrap();
         assert!(matches!(&told[..], [r] if r.prompt.ends_with("Answered: \"Send me the numbers on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If the scope is unclear, keep talking in chat before requesting a decision.")), "{told:?}");
         assert!(office.db().run(&report.id).unwrap().unwrap().run.archived_at.is_some(), "it counts as seen");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2363,8 +2453,6 @@ mod tests {
         let s = stored();
         assert!(s.archived_at.is_none() && s.has_news(), "Undo brings it back unseen");
         assert!(Office::rows(&office.db(), View::Inbox).unwrap().iter().any(|t| t.root.id == report.id));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2392,8 +2480,6 @@ mod tests {
         let card = |r: &Run| office.db().run(&r.id).unwrap().unwrap().run.cards.remove(0);
         assert_eq!(card(&also).answer.map(|a| a.text), Some("Chose: merge.".into()), "its own label");
         assert!(card(&hold).is_open(), "Merge is not one of its choices, so it stays open");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2423,8 +2509,6 @@ mod tests {
         assert!(told[0].prompt.ends_with("Your card: \"Update the company page?\"\nUpdated the company page under How things work here."), "{}", told[0].prompt);
         let page = office.company_page().unwrap().text;
         assert!(page.contains("## How things work here\n\n- The big room is open again.\n") && !page.contains("closed until May"), "{page}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2439,8 +2523,6 @@ mod tests {
         let stored = office.db().run(&chat.id).unwrap().unwrap().run;
         assert!(stored.cards.is_empty() && stored.needs_you.is_empty(), "the chat says it itself");
         assert!(office.db().open_topic_runs("chore:chrome").unwrap().is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2457,8 +2539,6 @@ mod tests {
         assert_eq!(held.state, RunState::Queued);
         assert!(!held.cards.is_empty() && !held.has_open_card(), "its retry carries the answered card");
         assert!(held.archived_at.is_none());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2481,8 +2561,6 @@ mod tests {
         assert_eq!(a.needs_you, vec!["Totals look off.".to_string()], "only the answered chore leaves");
         assert_eq!(office.kept_cards(&live.id), Some((a.cards.clone(), a.needs_you.clone())), "and stays answered if OmegaStar stops now");
         drop(active);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Every row of every table, each column as text, with `archivedAt` left out of run data.
@@ -2520,9 +2598,8 @@ mod tests {
 
     #[tokio::test]
     async fn archiving_a_replied_thread_writes_only_archived_at() {
-        let dir = temp_path("inbox");
+        let dir = temp_dir("inbox");
         let path = dir.join("office.db");
-        fs::create_dir_all(&dir).unwrap();
         let ada = employee_named("Ada");
         let mut report = Run::new(&ada.id, RunKind::Manual, "go".into(), now());
         report.state = RunState::Succeeded;
@@ -2550,8 +2627,6 @@ mod tests {
         let stamped: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(stamped, vec![report.id.clone()]);
 
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     fn drafted(e: &Employee, dir: &Path, ask: CardAsk, edited: bool) -> (Run, String) {
@@ -2601,8 +2676,6 @@ mod tests {
         let told = format!("Chose: Send. the person you work for edited {path} before answering: read it again and use it exactly as it is now.");
         assert!(replies[0].prompt.ends_with(&told), "{}", replies[0].prompt);
         assert_eq!(stored().cards[0].answer.as_ref().unwrap().text, "Chose: Send.", "the card keeps only your answer");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2657,8 +2730,6 @@ mod tests {
         assert_eq!(save(first, "x").unwrap_err(), "That card was already answered.");
         assert_eq!(fs::read_to_string(&path).unwrap(), first);
         assert!(!office.db().run(&report.id).unwrap().unwrap().run.cards[0].edited);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2691,7 +2762,6 @@ mod tests {
             assert!(!stored.cards[0].answer.as_ref().unwrap().text.contains("edited"), "{name}: the card's record keeps only your answer");
             drop(office);
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A finished run of `e` asking about the replies r1 to r3 on one list, each `Reply <id>`; `file` is r1's own.
@@ -2741,8 +2811,6 @@ mod tests {
         let replies = office.answer_card(&report.id, 0, tick("r1")).unwrap();
         assert!(replies[0].prompt.ends_with(&format!("Your card: \"Send these?\"\nSend r1. No answer on r2, r3.{}", told_r1("Hi Bo,\n\nTuesday."))), "{}", replies[0].prompt);
         assert_eq!(office.run(&report.id).unwrap().cards[0].answer.as_ref().unwrap().text, "Send r1. No answer on r2, r3.", "the card keeps only your answer");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2773,8 +2841,6 @@ mod tests {
 
         office.answer_card(&report.id, 0, tick("r1")).unwrap();
         assert_eq!(save("Reply r1", "x").message, "That card was already answered.");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2806,7 +2872,6 @@ mod tests {
             drop(office);
         }
         assert_eq!(replaced_once("aaa", "aa", "b"), None, "found at two places, though they overlap");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -2827,8 +2892,6 @@ mod tests {
         assert!(refused.starts_with("Could not save it"), "{refused}");
         assert_eq!(items_of(&office, &report)[0], ("Reply r1".to_string(), false));
         assert_eq!(fs::read_to_string(&path).unwrap(), "Reply r1");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2868,8 +2931,6 @@ mod tests {
         assert_eq!(items_of(&office, &same)[0], ("Hi Zoë".to_string(), true));
         let message: Value = serde_json::from_str(&heard.try_recv().unwrap()).unwrap();
         assert!(message["message"]["content"].as_str().unwrap().ends_with(&told), "{message}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2886,6 +2947,5 @@ mod tests {
             assert!(replies.iter().all(|r| !r.prompt.contains("edited")), "{name}: {:?}", replies.iter().map(|r| &r.prompt).collect::<Vec<_>>());
             drop(office);
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -80,24 +80,15 @@ fn local_minute() -> u16 {
     (now.hour() * 60 + now.minute()) as u16
 }
 
-/// Tells the interface each change of the voice's files (`calls:updated`).
-fn spawn_calls_state(app: AppHandle, calls: &calls::Calls) {
-    let mut state = calls.subscribe();
+/// Forward each change on a watch channel to the webview.
+fn forward_updates<T>(app: AppHandle, event: &'static str, mut state: tokio::sync::watch::Receiver<T>)
+where
+    T: serde::Serialize + Clone + Send + Sync + 'static,
+{
     tauri::async_runtime::spawn(async move {
         while state.changed().await.is_ok() {
             let now = state.borrow_and_update().clone();
-            let _ = app.emit("calls:updated", now);
-        }
-    });
-}
-
-/// Tells the interface each change of the phone link (`remote:updated`).
-fn spawn_remote_status(app: AppHandle, remote: &remote::Remote) {
-    let mut status = remote.subscribe();
-    tauri::async_runtime::spawn(async move {
-        while status.changed().await.is_ok() {
-            let now = status.borrow_and_update().clone();
-            let _ = app.emit("remote:updated", now);
+            let _ = app.emit(event, now);
         }
     });
 }
@@ -482,11 +473,11 @@ pub fn run() {
             office.spawn_pr_monitor();
             office.spawn_transcript_sweep();
             office.spawn_transcript_compaction();
-            spawn_remote_status(app.handle().clone(), &remote);
+            forward_updates(app.handle().clone(), "remote:updated", remote.subscribe());
             remote.start(office.clone());
             let calls = calls::Calls::new(remote.clone(), calls::models(office.data_dir()), office.data_dir().to_path_buf(), app.package_info().version.to_string());
             office.set_calls(calls.clone());
-            spawn_calls_state(app.handle().clone(), &calls);
+            forward_updates(app.handle().clone(), "calls:updated", calls.subscribe());
             // The voice's files stopped coming when the app last closed.
             if office.settings().is_ok_and(|s| s.calls.on) {
                 calls.fetch();
@@ -552,7 +543,6 @@ pub fn run() {
             commands::report_file,
             commands::runs,
             commands::search_runs,
-            commands::run_usage,
             commands::usage_week,
             commands::queue_hold,
             commands::routine_lines,
@@ -569,12 +559,14 @@ pub fn run() {
             commands::approve_blocked,
             commands::set_discussion,
             commands::answer_card,
-            commands::ask_about_cards,
             commands::card_file,
             commands::save_card_file,
             commands::save_card_item,
             commands::card_media,
             commands::parked_runs,
+            commands::chat_work,
+            commands::link_chats,
+            commands::set_work_state,
             commands::employee_work,
             commands::employee_skills,
             commands::tidy,
@@ -660,8 +652,7 @@ mod tests {
         assert_eq!(with_keep_alive(&text), None, "added once");
         assert_eq!(with_keep_alive("<plist><dict><key>Label</key></dict></plist>"), None, "only a login item's plist");
 
-        let dir = std::env::temp_dir().join(format!("omegastar-plist-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::fixtures::temp_dir("plist");
         let path = dir.join("Acme Office.plist");
         std::fs::write(&path, &text).unwrap();
         let out = std::process::Command::new("/usr/bin/plutil").args(["-convert", "json", "-o", "-"]).arg(&path).output().unwrap();
@@ -671,12 +662,11 @@ mod tests {
         assert_eq!(plist["ThrottleInterval"], 60);
         assert_eq!(plist["RunAtLoad"], true);
         assert_eq!(plist["ProgramArguments"], serde_json::json!(["/Applications/Acme Office.app/Contents/MacOS/acme-office", "--background"]));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_login_item_under_the_old_name_moves_to_the_new_one() {
-        let home = std::env::temp_dir().join(format!("omegastar-home-{}", uuid::Uuid::new_v4()));
+        let home = crate::fixtures::temp_path("home");
         let old = old_login_item(&home);
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
         let text = if cfg!(target_os = "macos") {
@@ -700,7 +690,6 @@ mod tests {
             assert_eq!(carry_login_item(&home, || panic!("it was turned off")), Ok(true), "{off}");
             assert!(!old.exists(), "an item the desktop turned off goes and no new one is written");
         }
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

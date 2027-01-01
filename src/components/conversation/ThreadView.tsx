@@ -7,11 +7,11 @@ import { closeReader, openReader, ReaderContext, useReaderPath, type ReaderOpene
 import { reviewNotes } from "../../lib/reviewDrafts";
 import { snoozePresets } from "../../lib/status";
 import { toast } from "../../lib/toasts";
-import { didNotFinish, flags, isLive, isOpen, isStreak, startedByYou, tidyAsks } from "../../lib/threads";
+import { didNotFinish, flags, isLive, isOpen, isStreak, repliedTo, startedByYou, tidyAsks } from "../../lib/threads";
 import { RunCards } from "./CardView";
 import { LaterPreset } from "./LaterMenu";
 import { RowHistory } from "./RowHistory";
-import { ReviewLink } from "./ChatDecision";
+import { ReviewLink } from "./ReviewLink";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { Visual } from "../Visual";
@@ -115,8 +115,10 @@ export function ThreadView({ e, rootId, thread, row, onSendDone, autoFocus = tru
   if (!turns || !root) return <ThreadSkeleton />;
 
   const tail = replies.length ? replies[replies.length - 1].run : root;
-  // A reply answers no card, so while one is open, Send & done would leave it behind.
-  const carded = turns.some((t) => waiting(t.run));
+  // A reply may leave a card open, so while one is, Send & done would leave it behind.
+  const carded = turns.some((t) => t.run.cards.some(isOpen));
+  const runs = turns.map((t) => t.run);
+  const waiting = (run: Run) => waitsOnYou(run, runs);
   // A tidy's proposed changes wait below the last turn, where a reply can correct them before you approve.
   const proposal = tidyAsks(root);
   const placeholder = archived ? `Reply to ${name}. Replying ${task ? "reopens it" : "brings it back"}.`
@@ -153,19 +155,19 @@ export function ThreadView({ e, rootId, thread, row, onSendDone, autoFocus = tru
       <ReaderContext.Provider value={reader}>
       <ChatSurface
         ref={surface} e={e} live={live} draftKey={`thread:${rootId}`} scrollKey={liveKey}
-        itemComments={carded ? reviewNotes(turns.map((t) => t.run)) : ""}
-        placeholder={placeholder} cardNote={carded ? "Chat messages never approve a decision." : null} onSend={send} onSendDone={carded ? undefined : onSendDone ?? undefined} onStop={stop} autoFocus={autoFocus}
+        itemComments={carded ? reviewNotes(runs) : ""}
+        placeholder={placeholder} cardNote={carded ? "Reply in your own words, or answer on the card." : null} onSend={send} onSendDone={carded ? undefined : onSendDone ?? undefined} onStop={stop} autoFocus={autoFocus}
       >
         <div className="chat-inner">
           {row && row.related.length ? <RowHistory t={row} employees={snap?.employees ?? []} people={snap?.people ?? []} retry={streak && retry && tail.id === root.id ? <RetryButton run={root} name={name} /> : null}
             refs={folded ? <WorkLine turn={turns[0]} e={e} /> : null} /> : null}
           {earlier ? <button className="btn btn-ghost btn-sm thread-earlier" onClick={() => setAll(true)}>Show {earlier} earlier</button> : null}
-          {showReport && !folded ? <ReportTurn turn={turns[0]} e={e} blocked={tail.id === root.id && !archived} retry={retry && tail.id === root.id && !streak} streak={streak} earlier={visible.length > 0 && !waiting(root)} /> : null}
+          {showReport && !folded ? <ReportTurn turn={turns[0]} turns={runs} e={e} blocked={tail.id === root.id && !archived} retry={retry && tail.id === root.id && !streak} streak={streak} earlier={visible.length > 0 && !waiting(root)} /> : null}
           {visible.map((t, i) => (
             <Turn key={t.run.id} turn={t} e={e} earlier={quiet(t.run, i)} latestMine={i === latestMine} footer={(
               <>
                 <Flags run={t.run} />
-                <RunCards run={t.run} e={e} />
+                <RunCards run={t.run} e={e} turns={runs} />
                 {i === visible.length - 1 && t.run.denials.length > 0 && t.run.endedAt && !archived ? <ReviewLink run={t.run} type="blocked" /> : null}
                 {retry && t.run.id === tail.id ? <div className="thread-retry"><RetryButton run={t.run} name={name} /></div> : null}
               </>
@@ -187,8 +189,9 @@ const reason = (error: string) => {
   return r ? capitalize(r) : error;
 };
 
-/** The run has a card still waiting on your answer. News waits on nothing. */
-const waiting = (run: Run) => run.cards.some(isOpen);
+/** The run has a card waiting on your answer, one of `turns`. News waits on nothing, and a card you replied to in the chat
+ *  waits on its employee. */
+const waitsOnYou = (run: Run, turns: Run[]) => run.cards.some((c) => isOpen(c) && !repliedTo(turns, run, c));
 
 /** What OmegaStar flagged on a run, apart from its cards. */
 function Flags({ run }: { run: Run }) {
@@ -205,8 +208,8 @@ function Flags({ run }: { run: Run }) {
 /** The report that started the thread, as the employee's first message: who and when, its work line, the pages its run
  *  showed, the report, then what it asks you, so you read why before you answer. `retry`: it did not finish and nothing
  *  came after it, so it can be tried again. */
-function ReportTurn({ turn, e, blocked, retry, streak = false, earlier = false }: {
-  turn: LiveRun; e: EmployeeView; blocked: boolean; retry: boolean;
+function ReportTurn({ turn, turns, e, blocked, retry, streak = false, earlier = false }: {
+  turn: LiveRun; turns: Run[]; e: EmployeeView; blocked: boolean; retry: boolean;
   /** A failure in a streak: the streak above says the error once, with Retry. */
   streak?: boolean;
   /** Replies follow it: it steps back so the latest exchange leads. */
@@ -242,7 +245,7 @@ function ReportTurn({ turn, e, blocked, retry, streak = false, earlier = false }
             : failed ? null : <p className="muted">No report.</p>}
           {failed && !streak ? <p className="msg-failed"><Icon name="alert" size={14} /><span><WhyFailed text={root.error ?? "This run didn't finish."} /></span></p> : null}
           <Flags run={root} />
-          <RunCards run={root} e={e} />
+          <RunCards run={root} e={e} turns={turns} />
           {retry ? <div className="thread-retry"><RetryButton run={root} name={firstName(e.name)} /></div> : null}
           {blocked && root.denials.length > 0 ? <ReviewLink run={root} type="blocked" /> : null}
           <WhatIChanged run={root} />
@@ -272,14 +275,14 @@ export function ThreadSkeleton() {
 
 /** Files the threads with `rootIds` in the Archive, each with the rest of its row, except what still needs you. They
  *  leave at once, with nothing to confirm. `filed` is every run that went; `ok` is false, having said why and put back
- *  what it could not file, when any failed. */
-async function fileAway(rootIds: string[]): Promise<{ filed: string[]; ok: boolean }> {
+ *  what it could not file, when any failed. `settle` closes the cards you are talking over in them too. */
+async function fileAway(rootIds: string[], settle = false): Promise<{ filed: string[]; ok: boolean }> {
   const filed: string[] = [];
   let ok = true;
   await fileConversations(rootIds, async () => {
     for (const runId of rootIds) {
       try {
-        filed.push(...(await call("set_archived", { runId, archived: true })));
+        filed.push(...(await call("set_archived", { runId, archived: true, settle })));
       } catch (err) {
         ok = false;
         toast(errorMessage(err), "err");
@@ -308,7 +311,7 @@ export async function markDone(...rootIds: string[]): Promise<boolean> {
 /** Settles a chat: you are finished with it, so it leaves Active for the Archive. It always offers Undo, since it is one
  *  click. Resolves false when it could not go (see `fileAway`). */
 export async function settleChat(rootId: string, title: string): Promise<boolean> {
-  const { filed, ok } = await fileAway([rootId]);
+  const { filed, ok } = await fileAway([rootId], true);
   if (filed.length) toastFiled(`Settled “${shortTask(title)}”`, filed, filed.filter((id) => id !== rootId).length);
   return ok;
 }
@@ -348,7 +351,7 @@ export async function reopen(rootId: string) {
     toast(errorMessage(err), "err");
     return;
   }
-  const undo = () => void call("set_archived", { runId: rootId, archived: true }).catch((err) => toast(errorMessage(err), "err"));
+  const undo = () => void call("set_archived", { runId: rootId, archived: true, settle: true }).catch((err) => toast(errorMessage(err), "err"));
   toast("Reopened", "ok", { label: "Undo", run: undo });
 }
 

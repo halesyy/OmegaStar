@@ -3,6 +3,7 @@
 
 mod active;
 mod calls;
+mod chat_work;
 mod conditions;
 mod conversations;
 mod guarded;
@@ -30,6 +31,7 @@ mod visuals;
 mod work;
 mod work_lines;
 
+pub use chat_work::{ChatWork, LinkedChat};
 pub use handoffs::Handoff;
 pub(crate) use members::plain_line;
 pub use phone::Work as EmployeeWork;
@@ -250,6 +252,8 @@ struct Inner {
     /// Codex's own hold, apart from Claude's in `usage`: a Codex limit never holds Claude employees, nor a Claude
     /// limit Codex employees.
     codex_hold: Mutex<CodexHold>,
+    /// The CLI proxy's out-of-date blocks that usage checks cleared, each until its end (`clear_stale_blocks`).
+    cleared_blocks: Mutex<Vec<crate::proxy::AccountBlock>>,
     /// The office's disk was too full to start runs when last checked.
     disk_full: AtomicBool,
     /// Each employee's old-files finding and when it was measured. The walk takes a moment on a big workspace and the
@@ -261,6 +265,8 @@ struct Inner {
     sandbox: bool,
     /// The routines whose condition is running, each with its process id once it has started.
     polling: Mutex<HashMap<String, Option<u32>>>,
+    /// When a scheduler pass last looked for work that stands still (`look_for_still_work`).
+    still_looked: Mutex<Option<Ts>>,
     /// Called by `propose_company_line_tool` between checking the lines already waiting and raising its card, so a
     /// test can line two proposals up at that point.
     #[cfg(test)]
@@ -283,8 +289,9 @@ fn now() -> Ts {
     Utc::now()
 }
 
-/// The first message of the conversation `run` is a turn of (`Run::conversation_root`), counting an older build's
-/// chat message as one: the message itself, or for a colleague's answer that came back into its chat, the message
+/// The first run of the conversation `run` is a turn of: one you started (`Run::conversation_root`), or any other thread
+/// you had a hand in (`threads::joined`), such as a report you replied to, settled since or not. An older build's chat
+/// message counts as one: the message itself, or for a colleague's answer that came back into its chat, the message
 /// whose ask it answers, through any answer turns there that asked on. None for anything else, or when the trail
 /// is gone.
 fn conversation_of(db: &Store, run: &Run) -> Result<Option<String>> {
@@ -297,7 +304,9 @@ fn conversation_of(db: &Store, run: &Run) -> Result<Option<String>> {
         if let Some(root) = at.conversation_root() {
             return Ok(Some(root.to_string()));
         }
-        let RunKind::Answered { chat: true, asked_run_id, .. } = &at.kind else { return Ok(None) };
+        let RunKind::Answered { chat: true, asked_run_id, .. } = &at.kind else {
+            return Ok(Office::thread_if_kept(db, &at.id)?.filter(threads::joined).map(|t| t.root.id));
+        };
         let Some(asker) = db.run(asked_run_id)?.and_then(|a| a.run.parent_run_id().map(String::from)) else { return Ok(None) };
         let Some(next) = db.run(&asker)? else { return Ok(None) };
         at = next.run;
@@ -428,11 +437,13 @@ impl Office {
             company_writing: Mutex::new(()),
             transient_limits: AtomicU32::new(rate_limits),
             codex_hold: Mutex::new(codex_hold),
+            cleared_blocks: Mutex::new(vec![]),
             disk_full: AtomicBool::new(false),
             old_files: Mutex::new(HashMap::new()),
             replays: replays::Replays::default(),
             sandbox,
             polling: Mutex::new(HashMap::new()),
+            still_looked: Mutex::new(None),
             #[cfg(test)]
             line_checked: Mutex::new(None),
             skill_files: skills::FileLocks::default(),
@@ -942,7 +953,7 @@ fn find_employee<'a>(items: &'a [Employee], key: &str) -> Option<&'a Employee> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{task, temp_path};
+    use crate::fixtures::{task, temp_dir, temp_path};
 
     const LOST: &str = "OmegaStar stopped while this run was in progress.";
 
@@ -1168,7 +1179,6 @@ mod tests {
         let changes = settle(&mut r, left(&format!("{edit}\n{done}"), Some((before, after))), LOST);
         assert!(changes[0].own && changes[0].wrote);
         assert_eq!(r.skill_changes, vec![SkillChange { skill: "tester-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified }]);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1198,8 +1208,7 @@ mod tests {
 
     #[test]
     fn the_office_takes_the_computers_time_zone_once_and_keeps_it() {
-        let dir = temp_path("zone");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir("zone");
         let db = Store::open(&dir.join("office.db")).unwrap();
         let zone = || db.settings().unwrap().unwrap_or_default().time_zone;
         seed_zone(&db, None);
@@ -1208,7 +1217,5 @@ mod tests {
         assert_eq!(zone().as_deref(), Some("Australia/Sydney"));
         seed_zone(&db, Some("Europe/London".into()));
         assert_eq!(zone().as_deref(), Some("Australia/Sydney"), "the computer moving does not move the office");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

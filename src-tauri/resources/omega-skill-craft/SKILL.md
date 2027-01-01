@@ -41,7 +41,7 @@ delete the line. With nobody watching, a new rule about security alerts, money o
 card (`notify`), never into a skill.
 
 **The same steps would help next time.** Capture them while you do the work, in the skill that covers it or a
-new one. What has to happen on a timer also needs a schedule.
+new one. Use a schedule for recurring work and `check_later` for a one-off task at a set time.
 
 **Two lines disagree**, and you cannot tell which is newer or whether one is an exception: ask one question
 that quotes both with their dates, in your reply or on a card. Never pick one quietly.
@@ -54,8 +54,8 @@ that quotes both with their dates, in your reply or on a card. Never pick one qu
   `(checked YYYY-MM-DD)` or `(checked: never)`. Check one older than two weeks before you rely on it.
 - **Other files beside it**: detail only some runs need, one subject each.
 - **`workspace/`**: where work stands and what is open, one notes file per piece of work. Data files too.
-- **`check_later`**: whatever waits for a date. Never write "verify later" or "TODO" in a skill or a note:
-  nothing reads it back.
+- **Follow-ups** belong in `check_later` when time must pass, `wait_for` for an outside event, or `wake_on_pr`
+  for a pull request to merge or close. A note saying "verify later" starts no run.
 - **The company page**: what is true for everyone. Propose it with `propose_company_line`, in the same run, and
   point to it once it is there. Never copy a colleague's rule: say whose it is and where it lives.
 - **What you own and your profile**: your role. A correction about it goes there, not in a skill.
@@ -85,6 +85,7 @@ with `move_skill` and retire with `retire_skill`, then update every pointer.
 
 - A rule they taught you, unless their newer word replaces it (in a tidy, call `supersede_rule`) or
   `rewrite_skill` moves it into `examples.md`. OmegaStar puts back one that a tidy loses any other way.
-- In a tidy, splitting, merging, renaming or retiring a skill: propose it with `propose_changes`.
+- In a tidy, propose any schedule change or skill split, merge, rename or retirement with `propose_changes`.
+  Apply those changes only in the approved run.
 - The company page and what you own, outside a conversation with them.
 - Granted skills, which you use by name and never copy, and this one, which OmegaStar keeps.

@@ -86,14 +86,17 @@
 .irow-skel .irow-t, .irow-skel .irow-m { display: flex; align-items: center; height: 18px; }
 
 /* ------------------------------------------------ the open item */
-.ibx-detail { container: detail / inline-size; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas); }
-/* One centred column for bar, body and answers, so a wide window has no dead band and everything shares two edges. */
-.ibx-detail { --d-pad: max(40px, calc((100% - 720px) / 2)); }
+.ibx-detail {
+  container: detail / inline-size; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas);
+  /* Align the bar, body and answers on one centred column. */
+  --d-pad: max(40px, calc((100% - 720px) / 2));
+}
 .d-bar { flex: none; display: flex; align-items: center; gap: 8px; height: var(--head-h); padding: 0 var(--d-pad); }
 /* A quiet button's words, not its box, line up with the column's edge. */
 .d-bar > .btn:last-of-type { margin-right: -12px; }
 .d-by { min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); white-space: nowrap; }
-.d-by b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 650; color: var(--ink); }
+.d-by-part { min-width: 0; flex: 0 1 auto; color: var(--ink-2); }
+.d-by b { flex: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 650; color: var(--ink); }
 
 /* The open item and, while it gives way, the one leaving under it: they overlap, so no frame is empty. */
 .d-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -111,12 +114,17 @@
 }
 /* The answers follow the words. An item taller than the window scrolls, and they stay at its foot. */
 .d-body { flex: 0 1 auto; min-height: 0; overflow: auto; padding: 4px var(--d-pad); }
-.d-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 20px var(--d-pad) 24px; }
+.d-foot, .d-slot, .d-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.d-foot { flex: none; padding: 20px var(--d-pad) 24px; }
 :is(.d-foot, .d-slot) .btn { height: 38px; padding: 0 16px; font-size: 14px; }
 .d-foot > .btn:last-child { align-self: flex-end; margin-left: auto; margin-right: -16px; }
-.d-slot:empty { display: none; }
-.d-slot, .d-acts { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
-.d-acts:empty { display: none; }
+.d-acts { flex: none; min-width: 0; }
+.d-slot:empty, .d-acts:empty { display: none; }
+/* The card's buttons wrap inside the answer row. */
+.d-slot { flex: 0 1 auto; min-width: 0; }
+.d-card-main > .d-slot { margin-top: 16px; }
+.d-slot > .card-choices, .d-slot > .card-items-foot { gap: 8px; }
+.d-slot .card-items-foot { padding: 0; border: 0; background: none; }
 /* A card that asks for words is answered on the row itself; in a narrow window its line takes a row of its own. */
 .d-slot:has(> .card-text), .d-slot > .card-text { flex: 1; }
 .d-slot > .card-text { flex-wrap: wrap; }
@@ -158,15 +166,9 @@
 .d-subs { max-width: 720px; margin-top: 16px; }
 .d-subs > .card-sub { padding: 8px 0; border-top: 1px solid var(--line); }
 .d-subs > .card-sub:last-child { border-bottom: 1px solid var(--line); }
-/* The card's own buttons in the answer row wrap inside it rather than run past its edge. */
-.d-slot { flex: 0 1 auto; }
-.d-card-main > .d-slot { margin-top: 16px; }
-.d-slot > .card-choices, .d-slot > .card-items-foot { gap: 8px; }
-.d-slot .card-items-foot { padding: 0; border: 0; background: none; }
 /* Enter presses the main card's black button when the answer row has none of its own; it wears the key. */
 .ibx-detail:not(:has([data-main], .d-slot > *)) :is(.d-card-main, .d-thread .tp) .btn-primary:not(:disabled, :has(.kbd, .kc, .card-kbd))::after { content: "↵"; font: 600 11px/1 var(--font-ui); padding: 3px 5px; margin-left: 6px; border-radius: 3px; box-shadow: inset 0 0 0 1px currentColor; opacity: 0.55; }
 /* The team's week: whose routine the yes is about, on a line over the answers. */
-.d-foot:has(.wk-for) { flex-wrap: wrap; }
 .d-foot:has(.wk-for) .d-acts { order: -1; flex: 1 0 100%; }
 .d-note { margin: 12px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .d-error { margin: 20px 0 0; max-height: 240px; overflow: auto; padding: 12px 16px; border-radius: var(--r-card); background: var(--sunken); font: 12px/1.6 var(--font-mono); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -211,9 +213,6 @@ button.d-also-row:focus-visible::before { box-shadow: var(--focus); }
 .d-qs { list-style: none; margin: 24px 0 0; padding: 0; display: flex; flex-direction: column; gap: 24px; }
 .d-q-t { font-size: var(--t-md); font-weight: 650; line-height: 1.4; color: var(--ink); }
 .d-q-why { margin: 4px 0 0; max-width: 720px; font-size: var(--t-base); line-height: 1.55; color: var(--ink-2); text-wrap: pretty; }
-.d-q-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
-.d-q-words { margin-top: 10px; }
-.d-entry-reply { margin-top: 28px; }
 .d-q .card-options { margin-top: 12px; }
 .d-q .d-card, .d-q .card-proposal { margin-top: 12px; }
 .d-q-about { margin-top: 12px; }

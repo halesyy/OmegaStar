@@ -3,11 +3,12 @@
 // and answering it answers them all; where one of them offers other choices, their card shows in it too. Runs that
 // didn't finish on the same error close together are one entry. Pure.
 import type { Card, Run, Thread } from "../api/types";
-import { blockedNow, broken, flags, isLive, latestFinished, rowThreads, STREAK, tidyAsks, topic, type OpenCard } from "./threads.ts";
+import { blockedNow, broken, flags, isLive, latestFinished, rowThreads, scheduled, STREAK, tidyAsks, topic, waitsOnReply, withThem, type OpenCard } from "./threads.ts";
 
 /** Something waiting on you in a row (`item`). `thread`: the row's thread it is in; `run`: the run it is about. */
 export type Decision<T> = { id: string; item: T; thread: Thread; run: Run } & (
   | { type: "card"; cards: OpenCard[]; also: Run[]; differ: OpenCard[]; joined: T[] }   // cards: the run's, open or held; also: other runs asking the same; differ: other runs' cards on it with other choices; joined: the rows of both that hold nothing else
+  | { type: "chat"; question: string }                        // a chat waits on your reply; run: the turn that asks
   | { type: "flag"; text: string }                            // something OmegaStar flagged
   | { type: "proposal" }                                       // a tidy's bigger changes wait for your OK; run: the tidy
   | { type: "blocked" }                                        // blocked on a tool you could allow
@@ -25,8 +26,6 @@ export type Group<T> = { type: "group"; about: string; decisions: CardDecision<T
 /** How far apart runs may break on the same error and still be one entry. */
 const FAILURES_WITHIN_MS = 2 * 3_600_000;
 
-const scheduled = (x: Thread): boolean => x.root.kind.type === "scheduled";
-
 /** A run's cards its employee has yet to hear about: open, or answered and held back until the rest are. */
 export const unsent = (run: Run): OpenCard[] =>
   run.cards.flatMap((card, index) => (!card.answer || card.answer.held ? [{ run, index, card }] : []));
@@ -34,16 +33,19 @@ export const unsent = (run: Run): OpenCard[] =>
 /** What a row waits on you for, newest first. Mirrors Rust `threads::needs_you`: cards anywhere, and what each
  *  thread's newest finished run flagged, was blocked on or broke; a schedule's failures count once `STREAK` of them
  *  are in a row, as one decision. A tidy's waiting proposal is one decision for as long as it waits, whatever its
- *  thread's replies flag, so it stays the same entry while you talk it over. A row that asks nothing is the employee
- *  answering you. */
+ *  thread's replies flag, so it stays the same entry while you talk it over. A chat that ends on a question is one
+ *  decision, in place of the cards you are talking over in it, which it shows too. A row that asks nothing is the
+ *  employee answering you. */
 function rowDecisions<T extends { thread: Thread }>(item: T): Decision<T>[] {
   const all = rowThreads(item.thread);
   const open = all.filter((x) => !x.root.archivedAt).reverse();
   const out: Decision<T>[] = [];
   for (const x of open) {
+    const question = waitsOnReply(x);
+    if (question) out.push({ type: "chat", id: `${latestFinished(x).id}:chat`, item, thread: x, run: latestFinished(x), question });
     for (const run of [...x.replies].reverse().concat(x.root)) {
       if (isLive(run)) continue;
-      const pending = unsent(run).filter((c) => !c.card.discussing);
+      const pending = unsent(run).filter((c) => !withThem(x, c) && !(question && c.card.discussing));
       // Material outcomes stand on their own, even beside an action in the very same run.
       for (const c of pending.filter((c) => c.card.ask.type === "news" && !c.card.answer)) {
         out.push({ type: "card", id: `${run.id}:news:${c.index}`, item, thread: x, run, cards: [c], also: [], differ: [], joined: [] });
