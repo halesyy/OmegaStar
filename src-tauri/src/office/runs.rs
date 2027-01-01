@@ -154,12 +154,6 @@ impl Office {
         self.db().search_runs(query, limit.clamp(1, 200))
     }
 
-    /// What each employee's runs and each schedule did and used since `since`, for the Usage page.
-    pub fn run_usage(&self, since: Ts) -> Result<RunUsage> {
-        let db = self.db();
-        Ok(RunUsage { employees: db.employee_usage(since)?, routines: db.routine_counts(None, since)? })
-    }
-
     /// Resolve a queued retry against its captured provider, even if the
     /// employee has changed providers since the original claim.
     pub fn queue_hold(&self, run_id: &str) -> Result<Option<QueueHold>> {
@@ -605,7 +599,7 @@ impl Office {
             vec![]
         } else if let Some(root) = run.reply_to() {
             let thread = Self::thread_in(&db, root)?;
-            std::iter::once(thread.root).chain(thread.replies)
+            thread.into_turns()
                 .take_while(|r| r.id != run.id)
                 .filter(|r| r.employee_id == run.employee_id && r.state.is_finished()).collect()
         } else {
@@ -1780,7 +1774,7 @@ fn replace_older_cards_in(db: &Store, newer: &Run, at: Ts) -> Result<Vec<Run>> {
     }
     // Its own thread stays whatever it replaced: the newer card is asked there.
     let t = Office::thread_in(db, &newer.id)?;
-    let thread: HashSet<String> = std::iter::once(t.root).chain(t.replies).map(|r| r.id).collect();
+    let thread: HashSet<String> = t.into_turns().map(|r| r.id).collect();
     let revisions: Vec<_> = newer.open_cards().filter(|c| c.explains_revision()).filter_map(Card::topic).collect();
     for (r, all) in &mut out {
         // A background routine or an already running agent must not overtake a pause made from the Inbox.
@@ -2452,13 +2446,12 @@ mod tests {
 
     #[tokio::test]
     async fn your_answer_on_a_card_gets_its_own_turn_when_the_turn_at_work_is_lost_at_start_up() {
-        let dir = temp_path("lost-answer");
+        let dir = temp_dir("lost-answer");
         let ada = fixtures::employee();
         let mut report = Run::new(&ada.id, RunKind::Manual, "Plan the week.".into(), now());
         (report.state, report.ended_at) = (RunState::Succeeded, Some(now()));
         let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, "Count the stock.".into(), now());
         (later.state, later.started_at, later.crashes) = (RunState::Running, Some(now()), CRASH_RETRIES);
-        fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(RUNNING_MARKER), "").unwrap();
         let folder = dir.join("runs").join(&later.id);
         fs::create_dir_all(&folder).unwrap();
@@ -2621,8 +2614,6 @@ mod tests {
         assert_eq!(hold.until, until);
         let new = queue(&office, &e, RunKind::Manual, None, RunState::Queued);
         assert!(office.queue_hold(&new.id).unwrap().is_none());
-        drop(office);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

@@ -27,7 +27,7 @@ export type Employee = {
   image?: string | null;                    // display image as a data: URL, shown in place of their initials
   voice?: string | null;                    // the voice they have on calls, one of src/lib/voices.json; null: its default
   project?: string | null;                  // groups their cards in the Inbox; unset: their manager's project
-  chatSession: string;                      // the session of the one long chat older builds kept; nothing reads it
+  chatSession: string;                      // retained for compatibility with older offices and the phone API
   hiredAt: string;
   starters?: Starter[];                     // at most four, set by them alone; unset: none yet
 };
@@ -314,7 +314,7 @@ export type Run = {
   title: string | null;        // a thread's first run: the name the employee gave the thread with name_thread
   repliedAt: string | null;    // when you last replied to this report
   steered: boolean;            // you wrote into it while it worked, so its report waits for you in the Inbox
-  aboutCard?: boolean;         // a question you asked about a run's cards: it does not make the thread a conversation you are in
+  aboutCard?: boolean;         // a question about a card, which stays open until you answer it
   deliveredAt: string | null;  // asked and delegated runs: when the answer or report reached whoever handed it over
   check: string | null;        // a due check that came back into the conversation it was set in: the check's id
   allowOnce: string[];         // rules you granted this run only ("Allow once", which retries)
@@ -609,11 +609,10 @@ export type Commands = {
   runs: { args: { employeeId: string | null; limit: number }; ret: Run[] };
   /** The newest runs whose instruction, report or a card's question contains `query`, ignoring case. */
   search_runs: { args: { query: string; limit: number }; ret: Run[] };
-  /** What each employee's runs and each routine did and used since `since`. */
-  run_usage: { args: { since: string }; ret: RunUsage };
   /** Each routine of one employee, or with no id everyone's, and what its runs did since it began. */
   routine_lines: { args: { employeeId?: string }; ret: RoutineLine[] };
   queue_hold: { args: { runId: string }; ret: { until: string; rateLimit: boolean } | null };
+  /** Pass seven local midnights, newest first. Daily costs follow the same order. */
   usage_week: { args: { starts: string[] }; ret: { today: EmployeeUsage[]; week: RunUsage; costs: number[] } };
   team_stats: { args: { includeNumbers?: boolean }; ret: TeamStats };
   /** Weekly reviews from the last eight days, oldest first. */
@@ -640,13 +639,11 @@ export type Commands = {
    *  (a denial's suggestedRule, or `mcp__<server>__*` for an MCP tool). `always` saves them to the employee;
    *  otherwise they apply to the retry only. Archives the blocked report. Returns the retry run. */
   approve_blocked: { args: { runId: string; rules: string[]; always: boolean }; ret: Run };
+  /** Move the open cards on a run into or out of discussion in its original chat. */
+  set_discussion: { args: { runId: string; discussing: boolean }; ret: Run };
   /** Your answer on a run's card (`card`: its index in `cards`). It goes to every run asking the same thing. Returns the replies it started.
    *  A question (`ask`) answers nothing: it returns the one reply that carries it. */
-  set_discussion: { args: { runId: string; discussing: boolean }; ret: Run };
   answer_card: { args: { runId: string; card: number; answer: CardReply }; ret: Run[] };
-  /** Your words about every card of a run still asking for your answer, a question or more to go on. Like a question about one card it
-   *  answers nothing and every card stays open. Returns the reply that carries it. */
-  ask_about_cards: { args: { runId: string; text: string }; ret: Run };
   /** The text of the file a run's card shows (`card`: its index in `cards`), as it is now. `slot`: which of its files
    *  (`file`, `files/<n>` or `item/<n>`); `file` when not given. */
   card_file: { args: { runId: string; card: number; slot?: string }; ret: string };

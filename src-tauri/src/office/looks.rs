@@ -293,9 +293,6 @@ mod tests {
         conn.execute_batch("DROP TRIGGER fail_check").unwrap();
         office.look_result_tool(&look.id, &args).unwrap();
         assert!(office.look_result_tool(&look.id, &args).is_err());
-        drop(conn);
-        drop(office);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

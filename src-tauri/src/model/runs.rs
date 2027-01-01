@@ -92,14 +92,13 @@ pub enum RunKind {
         #[serde(default)]
         plan: Option<String>,
     },
-    /// A quiet look for a reply on a channel the Office cannot read itself. haiku, low effort, fresh session.
+    /// A quiet, low-effort session to check for a reply on a channel the Office cannot read itself.
     ReplyCheck { request_id: String, person_id: String },
     /// One short reminder on the same thread, in the employee's own model, fresh session. Quiet.
     Nudge { request_id: String, person_id: String },
     /// The give-up: go on without the answer or escalate. Resumes the asking run's session. Reaches the Inbox.
     Unanswered { request_id: String, person_id: String },
-    /// A quiet look for what an open wait (`Check::wait`) is waiting for, where its how says, that OmegaStar starts now
-    /// and then. haiku, low effort, fresh session.
+    /// A quiet, low-effort session to look for the arrival described in an open wait (`Check::wait`).
     WaitLook { check_id: String },
 }
 
@@ -340,9 +339,7 @@ pub struct Run {
     /// You wrote into it while it worked, or asked about one of its cards. Keep it reachable in Chats.
     #[serde(default)]
     pub steered: bool,
-    /// For a reply: your question about one of the thread's cards (`CardReply::Ask`), or about all a run still waits on
-    /// (`Office::ask_about_cards`). Your own words, but it leaves the thread as it was: it never makes it a conversation
-    /// you are in (`threads::talking`), so a later tap still files it.
+    /// A question about a card leaves it open. A later tap can still file the thread.
     #[serde(default)]
     pub about_card: bool,
     /// For an Asked or Delegated run: when its answer or report reached whoever handed it over, through
@@ -599,6 +596,20 @@ pub struct Thread {
 impl Thread {
     pub fn new(root: Run, replies: Vec<Run>) -> Thread {
         Thread { root, replies, related: vec![] }
+    }
+
+    /// The first run followed by its replies, oldest first.
+    pub fn turns(&self) -> impl DoubleEndedIterator<Item = &Run> {
+        std::iter::once(&self.root).chain(&self.replies)
+    }
+
+    pub fn into_turns(self) -> impl Iterator<Item = Run> {
+        std::iter::once(self.root).chain(self.replies)
+    }
+
+    /// Every thread in this Inbox or Archive row, with the lead thread first.
+    pub fn with_related(&self) -> impl Iterator<Item = &Thread> {
+        std::iter::once(self).chain(&self.related)
     }
 }
 

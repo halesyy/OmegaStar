@@ -1,7 +1,7 @@
 import list from "./voices.json" with { type: "json" };
 
 /** A voice an employee can have on a call. */
-export type Voice = (typeof list.voices)[number];
+type Voice = (typeof list.voices)[number];
 
 export const VOICES: Voice[] = list.voices;
 

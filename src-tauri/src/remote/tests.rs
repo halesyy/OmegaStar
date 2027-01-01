@@ -4,7 +4,7 @@
 use super::fixture::Fixture;
 use super::*;
 use crate::fixtures::{employee_named, saved_run, task};
-use crate::model::{AnswerHow, Card, CardAsk, CardReply, Run, RunKind, RunState, Score};
+use crate::model::{AnswerHow, Card, CardAsk, CardReply, Run, RunKind, RunState, Score, Thread};
 use crate::store::Store;
 use futures_util::stream::{SplitSink, SplitStream};
 use std::collections::HashMap;
@@ -445,8 +445,8 @@ async fn a_week_of_reviews_is_one_row_on_the_phone_and_the_computer_until_its_ca
     bo_review.score = Some(Score { metric: "Pots watered".into(), value: "12".into(), change: "+1".into(), worked: "Watered the café's ferns first.".into(), ..Default::default() });
     assert!(db.insert_run(&bo_review, &bo_review.id).unwrap());
     let both = [f.review.clone(), bo_review.id.clone()];
-    let ids = |t: &crate::model::Thread| -> Vec<String> {
-        let mut ids: Vec<String> = std::iter::once(t).chain(&t.related).map(|t| t.root.id.clone()).collect();
+    let ids = |t: &Thread| -> Vec<String> {
+        let mut ids: Vec<String> = t.with_related().map(|t| t.root.id.clone()).collect();
         ids.sort();
         ids
     };
@@ -493,7 +493,7 @@ async fn the_stop_line_names_the_routine_when_none_of_its_runs_is_in_the_phones_
     let last_night = RunKind::Scheduled { schedule_id: "stock-count-ada".into(), slot: chrono::Utc::now() - chrono::Duration::hours(8), label: "Nightly stock count".into(), quiet: true, model: None, effort: None, review: false, office: false };
     saved_run(&db, &ada, last_night, "Count the stock.", RunState::Succeeded, 480, None);
     let inbox = f.office.inbox().unwrap();
-    let runs = || inbox.threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies));
+    let runs = || inbox.threads.iter().flat_map(Thread::with_related).flat_map(Thread::turns);
     assert!(runs().any(|r| r.id == f.review), "Ada's review is in the phone's Inbox");
     assert!(!runs().any(|r| matches!(&r.kind, RunKind::Scheduled { schedule_id, .. } if schedule_id == "stock-count-ada")), "and no run of the routine it asks to pause");
 

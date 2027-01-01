@@ -137,7 +137,7 @@ fn stood_still(db: &Store, at: Ts) -> Result<Vec<Line>> {
 /// conversation `root` under way, a check or wait still to come, a card you have not settled, or a person's answer.
 fn waits(db: &Store, root: &str, runs: &[Run], checks: &[Check], at: Ts) -> Result<bool> {
     let thread = Office::thread_in(db, root)?;
-    if std::iter::once(&thread.root).chain(&thread.replies).any(|r| !r.state.is_finished()) {
+    if thread.turns().any(|r| !r.state.is_finished()) {
         return Ok(true);
     }
     // One past its date whose run was made has had its turn.
@@ -157,7 +157,7 @@ fn waits(db: &Store, root: &str, runs: &[Run], checks: &[Check], at: Ts) -> Resu
 /// still being worked on, that run holds the line and its end keeps it (`keep`).
 fn say(db: &Store, root: String, work: &Work, how: &str, why: String, at: Ts) -> Result<Line> {
     let thread = Office::thread_in(db, &root)?;
-    let mut turns: Vec<Run> = std::iter::once(thread.root).chain(thread.replies).collect();
+    let mut turns: Vec<Run> = thread.into_turns().collect();
     let on = turns.iter().rposition(|r| r.state.is_finished()).unwrap_or(0);
     let message = format!("{how}: {}", work.title);
     let card = Card { said_at: Some(at), ..Card::new(&message, Some(why.clone()), Some(key(&work.id)), CardAsk::News) };
@@ -456,8 +456,10 @@ mod tests {
         .await;
         let root = saved(&o.db, &root.id);
         assert!(root.ended_at.unwrap() < before);
-        assert!(threads::activity_at(&root, &[]) >= before);
-        assert_eq!(root.cards[0].said_at, Some(threads::activity_at(&root, &[])));
+        let thread = Thread::new(root, vec![]);
+        let activity = threads::activity_at(&thread);
+        assert!(activity >= before);
+        assert_eq!(thread.root.cards[0].said_at, Some(activity));
     }
 
     #[tokio::test]

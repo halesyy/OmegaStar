@@ -8,7 +8,7 @@
 }
 .convo-title { min-width: 0; margin: 0; font-size: 24px; line-height: var(--lh-tight); font-variation-settings: var(--display); font-weight: 700; letter-spacing: -0.035em; }
 .convo-pick {
-  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; padding: 4px 6px 4px 6px; border-radius: var(--r-input);
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; padding: 4px 6px; border-radius: var(--r-input);
   color: var(--ink); font: inherit; letter-spacing: inherit; transition: background var(--d-ui) var(--ease);
 }
 .convo-pick:hover, .convo-pick[aria-expanded="true"] { background: var(--raised); }

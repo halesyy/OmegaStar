@@ -310,7 +310,7 @@ export function Byline({ row, ctx: { employees } }: { row: Row; ctx: RowContext 
     <div className="d-by">
       {row.kind === "alert" ? <OmegaAvatar size={24} /> : e ? <Avatar name={e.name} hue={e.hue} image={e.image} size={24} /> : null}
       <b>{many ?? e?.name ?? "Former employee"}</b>
-      {at ? <span className="d-at" title={dateLong(at)}>{ageLong(at)}</span> : null}
+      {at ? <span title={dateLong(at)}>{ageLong(at)}</span> : null}
     </div>
   );
 }
@@ -363,7 +363,7 @@ function Report({ who, text, run }: { who: string; text: string | null; run: Run
 function Asked({ runs, who }: { runs: Run[]; who: string }) {
   if (!runs.length) return null;
   return (
-    <section className="d-sec d-asked" aria-label={`Your questions to ${who}`}>
+    <section className="d-sec" aria-label={`Your questions to ${who}`}>
       <h3 className="d-sec-h">You asked {who}</h3>
       {runs.map((r) => (
         <div key={r.id} className="d-qa">
@@ -443,7 +443,7 @@ function HireBody({ p, ctx, actions }: { p: HireProposal; ctx: DetailContext; ac
       ) : null}
       <ProposalRecord p={p} proposer={proposer} snap={ctx.snap} extending={x && way === "extend" ? x : null} />
       {also.length ? (
-        <section className="d-sec d-also" aria-label={`Also waiting from ${who}`}>
+        <section className="d-sec" aria-label={`Also waiting from ${who}`}>
           <h3 className="d-sec-h">Also waiting from {who} <span className="d-sec-n num">{also.length}</span></h3>
           <ul className="d-also-list">
             {also.map((a) => (

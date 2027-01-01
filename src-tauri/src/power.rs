@@ -19,7 +19,7 @@ pub fn full_wake() -> bool {
 
 /// Whether the root power domain's "System Capabilities" include graphics (bit 0x2), which a dark
 /// wake leaves out. `None` when the line is missing.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 fn graphics_on(ioreg_out: &str) -> Option<bool> {
     let line = ioreg_out.lines().find(|l| l.contains("\"System Capabilities\""))?;
     let caps: u64 = line.split('=').nth(1)?.trim().parse().ok()?;

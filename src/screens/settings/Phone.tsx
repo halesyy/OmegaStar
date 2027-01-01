@@ -155,7 +155,7 @@ export function PairCard({ status, saves }: {
           <span className="set-qr-show"><States at={busy ? 1 : 0} labels={["Click to show", "Starting…"]} /></span>
         </button>
       )}
-      <div className="set-pair-words">
+      <div>
         <h2 id="set-pair-title" className="h-lg">Pair your phone</h2>
         <p className="set-pair-sub">Read and answer your Inbox from the OmegaStar app on your phone.</p>
         <div className="set-pair-step"><Swap on={key}>{line}</Swap></div>

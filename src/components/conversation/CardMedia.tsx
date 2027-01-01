@@ -109,7 +109,7 @@ export function CardMedia({ runId, index, slot, path, label }: {
     setOpen(null);
   };
   return (
-    <div className="card-file card-media">
+    <div className="card-file">
       <div className="card-file-head">
         <Icon name="play" size={13} />
         <span className={label ? "card-file-label" : "card-file-name"} title={path}>{name}</span>

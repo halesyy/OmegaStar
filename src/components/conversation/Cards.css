@@ -1,34 +1,19 @@
-/* ------------------------------------------------ cards: what an employee asks you, with the answer built in.
-   Rules are scoped under .cv-card / .cv-ask. Shared by threads and the Inbox, which puts a card's buttons in its
-   answer row (CardView's actionsSlot); that row's slot carries .cv-slot, so the buttons keep their card styles there. */
+/* CardView can put the answer controls in the Inbox footer through a portal.
+   The target carries .cv-slot so the controls keep their card styles outside .cv-card. */
 
-/* A card in a thread: its question and why, then what it is about, then the answer. One level, no box around it. */
+/* Each entry in CardList shows the work, question, explanation and answer together. */
 .cv-ask { display: flex; flex-direction: column; gap: 2px; margin: 0; }
 .cv-ask > .card-q { font-size: var(--t-md); font-weight: 650; line-height: 1.4; color: var(--ink); }
 .cv-ask > .card-why { font-size: 13.5px; line-height: 1.5; color: var(--muted); }
 .cv-ask > .cv-card { margin-top: 10px; }
 .cv-ask + .cv-ask { margin-top: 10px; }
-/* In a thread, an open card leads its turn: what it needs from you in coral, then its question a step above body text.
-   Answered, it steps back to the reply's own size and ink. */
-.cv-needs { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; font-size: var(--t-sm); font-weight: 650; color: var(--err-text); }
-.cv-ask-open > .card-q { font-size: 17px; font-weight: 700; line-height: 1.35; letter-spacing: -0.01em; }
-.cv-ask-done > .card-q { color: var(--ink-2); font-weight: 600; }
-/* News in a thread asks nothing, so it is a line of the reply: what happened, a word on it, and Got it after them. */
-.cv-ask-news { display: block; }
-.cv-ask-news > :is(.card-q, .card-why) { display: inline; margin-right: 8px; font-size: var(--t-md); }
-.cv-ask-news > .cv-when { margin-right: 8px; font-size: var(--t-sm); color: var(--muted); }
-.cv-ask-news > .cv-card { display: inline-flex; margin-top: 0; vertical-align: middle; }
-/* Its link and pictures go under the line. */
-.cv-ask-news > .cv-card:has(> .card-about) { display: flex; margin-top: 8px; }
-.cv-ask .nowrap, :is(.cv-card, .cv-slot) .nowrap { white-space: nowrap; }
-.cv-ask + .cv-ask-open, .cv-ask-open + .cv-ask { margin-top: 18px; }
+.cv-ask .nowrap { white-space: nowrap; }
 
 .cv-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 :is(.cv-card, .cv-slot) .card-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
 :is(.cv-card, .cv-slot) .card-rec { margin-left: 8px; font-size: 11.5px; font-weight: 500; color: var(--muted); }
 /* The employee's pick: outlined and labelled, never filled, so no option looks chosen before you choose. */
 :is(.cv-card, .cv-slot) .card-pick { box-shadow: inset 0 0 0 1.5px var(--ink); }
-:is(.cv-card, .cv-slot) .card-choices .btn[aria-pressed="true"] { background: var(--sunken); color: var(--ink); }
 /* What each choice means, when the choices are answered in the row alone: read on the card, never only in a tip. */
 .card-choice-notes { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; font-size: 13.5px; line-height: 1.45; }
 .card-choice-notes > div { display: contents; }
@@ -44,10 +29,10 @@
 :is(.cv-card, .cv-slot) .card-sending [aria-hidden] { color: var(--faint); }
 :is(.cv-card, .cv-slot) .card-undo { flex: none; font-weight: 650; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
 
-/* Your own words: the line, Send, Ask and Summarise. */
-:is(.cv-card, .cv-slot, .d-q-words) .card-text { display: flex; align-items: center; gap: 6px; margin: 0; }
-:is(.cv-card, .cv-slot, .d-q-words) .card-text .input { flex: 1; min-width: 0; height: 30px; font-size: 13px; }
-:is(.cv-card, .cv-slot, .d-q-words) .card-text .btn { flex: none; }
+/* Free-text answers. */
+:is(.cv-card, .cv-slot) .card-text { display: flex; align-items: center; gap: 6px; margin: 0; }
+:is(.cv-card, .cv-slot) .card-text .input { flex: 1; min-width: 0; height: 30px; font-size: 13px; }
+:is(.cv-card, .cv-slot) .card-text .btn { flex: none; }
 
 /* What the card is about: a link, up to three pictures, a to-do's steps, a line for the company page, a file. */
 :is(.cv-card, .cv-slot) .card-about { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; }
@@ -120,16 +105,13 @@
 :is(.cv-card, .cv-slot) .card-item-acts { display: flex; gap: 4px; margin: 8px 0 0 -11px; }
 :is(.cv-card, .cv-slot) .card-item-noted { display: block; width: calc(100% - 56px); margin: 0 14px 12px 42px; height: 30px; font-size: 13px; }
 :is(.cv-card, .cv-slot) .card-items-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 8px 14px; border-top: 1px solid var(--line); background: var(--raised); font-size: var(--t-sm); }
-:is(.cv-card, .cv-slot) .card-kbd, .card-items-foot .card-kbd { margin-left: 8px; font-size: var(--t-xs); opacity: 0.6; }
+.card-items-foot .card-kbd { margin-left: 8px; font-size: var(--t-xs); opacity: 0.6; }
 
 /* Later's menu (it opens in a popover, outside the card): when it comes back, or a day you pick. */
 .popover:has(> .card-later) { padding: 4px; }
 .card-later-note { padding: 6px 8px 4px; font-size: var(--t-sm); line-height: 1.45; color: var(--muted); }
 .card-later-pick { display: flex; align-items: center; gap: 6px; padding: 4px; }
 .card-later-pick .input { height: 28px; font-size: var(--t-sm); }
-
-/* "Reply" keeps its pressed look while its line is open. */
-:is(.cv-card, .cv-slot) .card-choices .btn[aria-expanded="true"], .card-items-foot .btn[aria-expanded="true"] { background: var(--sunken); color: var(--ink); }
 
 /* The work a card is about (a draft, a video, files to compare) leads it, so each question sits directly over its options. */
 .cv-work { margin-bottom: 14px; }
@@ -159,7 +141,6 @@
 .card-media-full { width: 100%; height: 100%; background: #000; }
 
 /* Answered: the card stays the record. The option you chose is filled and ticked; the others stay, quiet. */
-:is(.cv-card, .cv-slot) .card-record { gap: 6px; }
 :is(.cv-card, .cv-slot) .card-opt {
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: var(--r-input);
   font-size: 12.5px; font-weight: 600; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line);

@@ -942,7 +942,7 @@ fn find_employee<'a>(items: &'a [Employee], key: &str) -> Option<&'a Employee> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{task, temp_path};
+    use crate::fixtures::{task, temp_dir, temp_path};
 
     const LOST: &str = "OmegaStar stopped while this run was in progress.";
 
@@ -1168,7 +1168,6 @@ mod tests {
         let changes = settle(&mut r, left(&format!("{edit}\n{done}"), Some((before, after))), LOST);
         assert!(changes[0].own && changes[0].wrote);
         assert_eq!(r.skill_changes, vec![SkillChange { skill: "tester-notes".into(), file: "SKILL.md".into(), change: ChangeKind::Modified }]);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1198,8 +1197,7 @@ mod tests {
 
     #[test]
     fn the_office_takes_the_computers_time_zone_once_and_keeps_it() {
-        let dir = temp_path("zone");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir("zone");
         let db = Store::open(&dir.join("office.db")).unwrap();
         let zone = || db.settings().unwrap().unwrap_or_default().time_zone;
         seed_zone(&db, None);
@@ -1208,7 +1206,5 @@ mod tests {
         assert_eq!(zone().as_deref(), Some("Australia/Sydney"));
         seed_zone(&db, Some("Europe/London".into()));
         assert_eq!(zone().as_deref(), Some("Australia/Sydney"), "the computer moving does not move the office");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

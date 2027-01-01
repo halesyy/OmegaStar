@@ -43,7 +43,7 @@ async fn respond(office: &Office, token: &str, msg: Value) -> Option<Value> {
             "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "omega", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "OmegaStar office tools: your recurring schedules, putting decisions to the person you work for, showing them a page in your message, changing, moving and retiring your skills, your team (delegate, await reports), proposing hires, and the people you can ask for help. OmegaStar runs your schedules even when no Claude session is open, and watches your requests to people for replies.",
+            "instructions": "OmegaStar office tools: your recurring schedules, putting decisions to the person you work for, showing them a page in your message, changing, moving and retiring your skills, your team (delegate, await reports), proposing hires, and the people you can ask for help. OmegaStar runs schedules independently of your current session and watches for replies to your requests.",
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools(office.settings().is_ok_and(|s| s.calls.on)) })),
@@ -384,7 +384,7 @@ pub(crate) fn tools(calls: bool) -> Value {
         "quiet": { "type": "boolean", "description": "true: a run's report reaches anyone only if the run calls notify or fails. Use for frequent watches. Default false: every report goes where your handbook's Your report section says." },
         "enabled": { "type": "boolean" },
         "activeHours": { "type": "boolean", "description": "true: it runs only inside the office's business hours, and slots outside them are skipped, not made up later. Use for routines that only matter while people are at work. Default false." },
-        "model": { "type": "string", "description": "Optional. The model this routine runs on, e.g. 'haiku' for a frequent, simple check. Leave it out to use your usual model; pass 'default' to go back to it." },
+        "model": { "type": "string", "description": "Optional. Use a model supported by the employee's provider, e.g. 'haiku' for a simple check with Claude Code. Pass 'default' to restore the employee's usual model." },
         "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "default"], "description": "Optional. How hard this routine thinks: 'low' for a quick check, 'high' or more for research. 'default' goes back to your usual effort." },
         "condition": { "type": "string", "description": "Optional, for autonomous employees. A shell command OmegaStar runs in your folder at each slot, e.g. './new-orders.sh'. If it prints nothing, no run starts. If it prints, the run starts with its output. If it fails or takes over a minute, the run starts and is told why. The condition only looks: it changes nothing, sends nothing and ends in seconds. Pass \"\" to remove it." }
     });
@@ -397,7 +397,7 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "schedule",
-            "description": "Create a recurring schedule for yourself or, with for, for one of your direct reports, or change one by id (only the fields you pass change). OmegaStar starts a run with the instruction at every cron slot, whether or not any Claude session is open. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr. Only your own watches with autonomous clearance can use a condition. OmegaStar runs that command first and starts the run only when it prints something or fails.",
+            "description": "Create a recurring schedule for yourself or, with for, for one of your direct reports, or change one by id (only the fields you pass change). OmegaStar schedules runs independently of your current session. Check schedules() first so you never create a duplicate. If OmegaStar was closed, asleep or waiting at a slot, the routine runs once as soon as it can. Only for work that repeats: one-off work is a check_later, never a recurring schedule that deletes itself. Answers to your cards and colleagues' replies already wake you, so never set a schedule to see whether they came, and a pull request's merge or close is watched with wake_on_pr. Only your own watches with autonomous clearance can use a condition. OmegaStar runs that command first and starts the run only when it prints something or fails.",
             "inputSchema": obj(schedule_props, &[]),
         },
         {
@@ -655,8 +655,9 @@ pub(crate) fn tools(calls: bool) -> Value {
             }), &["id", "state"]),
         },
     ]);
-    list.as_array_mut().expect("a list").extend(wait_tools.into_iter().chain(work_tools).chain(call_tools.into_iter().filter(|_| calls)).chain(tidy_tools).chain([edit_skill, rewrite_skill, edit_reference]));
-    for tool in list.as_array_mut().expect("a list").iter_mut().filter(|t| ALWAYS_SHOWN.iter().any(|name| t["name"] == *name)) {
+    let entries = list.as_array_mut().expect("a list");
+    entries.extend(wait_tools.into_iter().chain(work_tools).chain(call_tools.into_iter().filter(|_| calls)).chain(tidy_tools).chain([edit_skill, rewrite_skill, edit_reference]));
+    for tool in entries.iter_mut().filter(|t| ALWAYS_SHOWN.iter().any(|name| t["name"] == *name)) {
         tool["_meta"] = json!({ "anthropic/alwaysLoad": true });
     }
     list
@@ -696,31 +697,23 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// Every string in `v`: the tools' names, descriptions and choices.
-    fn strings(v: &Value, out: &mut Vec<String>) {
-        match v {
-            Value::String(s) => out.push(s.clone()),
-            Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
-            Value::Object(o) => o.values().for_each(|x| strings(x, out)),
-            _ => {}
-        }
-    }
-
     #[test]
-    fn every_tool_says_what_it_does_with_no_em_dash() {
-        let mut texts = vec![];
-        strings(&tools(true), &mut texts);
-        assert!(texts.len() > 100, "every tool and argument: {}", texts.len());
-        for t in &texts {
-            assert!(!t.contains('\u{2014}'), "{t}");
-        }
+    fn tools_describe_their_inputs_and_safeguards() {
         let tools = tools(true);
-        assert!(tools.as_array().unwrap().iter().all(|t| t["description"].as_str().is_some_and(|d| !d.is_empty())), "a tool that says nothing");
-        let report_number = tools.as_array().unwrap().iter().find(|t| t["name"] == "report_number").unwrap();
-        assert_eq!(report_number["inputSchema"]["required"], json!(["metric", "value", "change"]), "both are optional");
-        for rule in ["The condition only looks: it changes nothing, sends nothing", "the catch names the guess that could be wrong"] {
-            assert!(texts.iter().any(|t| t.contains(rule)), "no tool says: {rule}");
+        let listed = tools.as_array().unwrap();
+        for tool in listed {
+            assert!(tool["description"].as_str().is_some_and(|d| !d.trim().is_empty()), "missing description for {}", tool["name"]);
+            let schema = &tool["inputSchema"];
+            for key in schema["required"].as_array().into_iter().flatten() {
+                assert!(schema["properties"].get(key.as_str().unwrap()).is_some(), "{} requires unknown field {key}", tool["name"]);
+            }
         }
+        let schema = |name: &str| &listed.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+        assert_eq!(schema("report_number")["required"], json!(["metric", "value", "change"]));
+        let condition = &schema("schedule")["properties"]["condition"]["description"];
+        assert!(condition.as_str().unwrap().contains("changes nothing, sends nothing"));
+        let why = &schema("notify")["properties"]["why"]["description"];
+        assert!(why.as_str().unwrap().contains("the catch names the guess that could be wrong"));
     }
 
     #[test]

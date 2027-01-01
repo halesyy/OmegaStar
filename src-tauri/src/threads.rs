@@ -45,12 +45,11 @@ fn assemble(roots: Vec<Run>, replies: Vec<Run>) -> Vec<Thread> {
 }
 
 /// When a thread last moved: its newest reply (sent or finished) or line put on it since, else the report itself.
-pub fn activity_at(root: &Run, replies: &[Run]) -> Ts {
-    std::iter::once(root)
-        .chain(replies)
+pub fn activity_at(t: &Thread) -> Ts {
+    t.turns()
         .flat_map(|r| r.cards.iter().filter_map(|c| c.said_at).chain([r.ended_at.unwrap_or(r.created_at)]))
         .max()
-        .unwrap_or(root.created_at)
+        .unwrap_or(t.root.created_at)
 }
 
 /// Runs that continue a conversation rather than start one: your replies, colleagues' asks and their
@@ -97,7 +96,7 @@ pub fn could_need_you(r: &Run) -> bool {
 }
 
 /// The newest run in a thread that has finished: the root, or the last reply that ended.
-pub fn latest_finished(t: &Thread) -> &Run {
+fn latest_finished(t: &Thread) -> &Run {
     t.replies.iter().rev().find(|r| r.ended_at.is_some()).unwrap_or(&t.root)
 }
 
@@ -131,40 +130,32 @@ pub fn leaves_question(r: &Run) -> bool {
 /// Only an actionable request, a failure that reached the owner, or a material update belongs in the Inbox.
 /// A paused request still holds its thread open for revision. Ordinary answers are available in Chats.
 pub fn inbox_entry(row: &Thread, filed: bool) -> bool {
-    std::iter::once(row).chain(&row.related).filter(|t| t.root.archived_at.is_none()).any(|t| {
-        std::iter::once(&t.root).chain(&t.replies).any(|r| r.state.is_finished() && r.cards.iter().any(|c| c.pending() && !c.discussing))
-            || (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
-            || latest_finished(t).flags().next().is_some()
-            || waits_on_tool(t)
+    row.with_related().filter(|t| t.root.archived_at.is_none()).any(|t| {
+        t.turns().any(|r| r.state.is_finished() && r.cards.iter().any(|c| c.pending() && !c.discussing))
+            || needs_review(t)
             || (broken(t) && (filed || !matches!(t.root.kind, RunKind::Scheduled { .. })))
     })
 }
 
-/// The thread asks you something: a card you have not answered or news you have not seen anywhere in it, the changes
-/// a tidy finished by proposing and you have not approved, or its newest finished run flagged something or was blocked
-/// on a tool. A flag on an earlier run was answered by what came after it, and a block is no longer yours once a later
-/// turn (the retry you allowed) is on its way. A proposal is answered only by approving it, so talking it over leaves
-/// it asking. A tidy that did not finish never brought its proposal to you (`Office::review_tidy`).
+/// An unanswered card, unseen news, or something else that needs your attention.
 pub fn asks_you(t: &Thread) -> bool {
-    holds_card(t)
-        || (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
-        || latest_finished(t).flags().next().is_some()
-        || waits_on_tool(t)
+    holds_card(t) || needs_review(t)
+}
+
+/// The Inbox and Active list treat cards differently. Both show a successful tidy's
+/// unapproved proposal, a flag on the latest finished turn, or a tool awaiting permission.
+/// A queued or running retry has already received permission.
+pub fn needs_review(t: &Thread) -> bool {
+    let last = latest_finished(t);
+    let retrying = t.replies.last().is_some_and(|r| r.ended_at.is_none());
+    (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
+        || last.flags().next().is_some()
+        || (blocked(last) && !retrying)
 }
 
 /// Some turn of the thread left a card you have not answered or news you have not seen.
 pub fn holds_card(t: &Thread) -> bool {
-    std::iter::once(&t.root).chain(&t.replies).any(|r| r.has_open_card() || r.has_news())
-}
-
-/// A later turn of the thread is on its way: its newest reply is queued or running, such as the retry you allowed.
-pub fn on_its_way(t: &Thread) -> bool {
-    t.replies.last().is_some_and(|r| r.ended_at.is_none())
-}
-
-/// The thread's newest finished run was blocked on a tool you could allow, and no later turn is on its way.
-pub fn waits_on_tool(t: &Thread) -> bool {
-    blocked(latest_finished(t)) && !on_its_way(t)
+    t.turns().any(|r| r.has_open_card() || r.has_news())
 }
 
 /// The thread's newest finished run broke for a reason you can act on: not the usage limit, which OmegaStar
@@ -315,7 +306,7 @@ pub fn merge_rows(rows: Vec<Row>, key: impl Fn(&Row) -> Option<String>) -> Vec<R
 
 /// The run in a thread with a card waiting on your answer, newest first.
 pub fn open_card(t: &Thread) -> Option<&Run> {
-    t.replies.iter().rev().chain(std::iter::once(&t.root)).find(|r| r.has_open_card())
+    t.turns().rev().find(|r| r.has_open_card())
 }
 
 /// Any of these threads has a card waiting on your answer.
@@ -327,7 +318,7 @@ pub fn card_open(threads: &[Thread]) -> bool {
 pub fn chore_key(row: &Row) -> Option<String> {
     row.members
         .iter()
-        .flat_map(|(t, _)| std::iter::once(&t.root).chain(&t.replies))
+        .flat_map(|(t, _)| t.turns())
         .flat_map(|r| r.open_cards())
         .find(|c| matches!(c.ask, CardAsk::Chore { .. }))
         .and_then(Card::topic)
@@ -392,9 +383,9 @@ pub fn answered_review_routines(threads: &[Thread], routines: &[Schedule]) -> Ve
 
 /// `review_routines` over the cards `keep` takes.
 fn review_routines_of(threads: &[Thread], routines: &[Schedule], keep: fn(&Card) -> bool) -> Vec<CardRoutine> {
-    let reviews = threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).filter(|t| matches!(t.root.kind, RunKind::Scheduled { review: true, .. }));
+    let reviews = threads.iter().flat_map(Thread::with_related).filter(|t| matches!(t.root.kind, RunKind::Scheduled { review: true, .. }));
     reviews
-        .flat_map(|t| std::iter::once(&t.root).chain(&t.replies))
+        .flat_map(Thread::turns)
         .flat_map(|r| r.cards.iter().enumerate().filter(|(_, c)| keep(c)).map(move |(i, c)| (r, i, c)))
         .filter_map(|(r, card, c)| {
             let s = routine_named(c, &r.employee_id, routines)?;
@@ -460,7 +451,7 @@ pub fn present(mut row: Row, view: View) -> Option<Thread> {
             .iter()
             .enumerate()
             .filter(|(_, m)| pick(m))
-            .max_by_key(|(_, (t, _))| activity_at(&t.root, &t.replies))
+            .max_by_key(|(_, (t, _))| activity_at(t))
             .map(|(i, _)| i)
     };
     let lead = match view {
@@ -478,14 +469,9 @@ pub fn present(mut row: Row, view: View) -> Option<Thread> {
     Some(lead)
 }
 
-/// When a row was archived: the latest of its threads.
-fn row_archived_at(t: &Thread) -> Option<Ts> {
-    std::iter::once(t).chain(&t.related).filter_map(|x| x.root.archived_at).max()
-}
-
-/// Where a row sits in the Archive, newest first: the later of when it was archived and when it last moved.
+/// The later of the lead thread's last activity and the latest archive time in the row.
 pub fn archive_at(t: &Thread) -> Ts {
-    row_archived_at(t).into_iter().chain(std::iter::once(activity_at(&t.root, &t.replies))).max().unwrap_or(t.root.created_at)
+    t.with_related().filter_map(|x| x.root.archived_at).fold(activity_at(t), Ts::max)
 }
 
 /// What a report was, as a thread is named: a schedule's label, "Manual run", a task's name, or the kind.

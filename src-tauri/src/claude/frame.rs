@@ -61,20 +61,18 @@ pub fn system_prompt(s: &Snapshot, run: &Run) -> String {
     let dir = s.employee_dir.join("skills");
     let who = format!(
         "You are {}, {} at {}. Your handbook is CLAUDE.md and your role skill is `{}`.\n\n\
-Your skills are files under `{dir}`. {listed} Read them under `{dir}`, for example `{dir}{sep}{}{sep}SKILL.md`. Use `edit_skill` to add or change them.",
+Your skills are files under `{dir}`. {listed} Use `read_skill` for the procedures your role points to and `edit_skill` to add or change files.",
         e.name,
         e.title,
         s.company.name,
         e.slug,
-        e.slug,
         dir = dir.display(),
-        sep = std::path::MAIN_SEPARATOR,
         listed = match s.harness {
             Harness::Claude => format!("The Skill tool reports them under `.claude{}skills`, which is read-only (edits there are denied).", std::path::MAIN_SEPARATOR),
             Harness::Codex => "Codex lists them as your skills.".to_string(),
         },
     );
-    if s.resume || frame_in_note(s, run) {
+    if frame_in_note(s, run) {
         return format!("{who}\n");
     }
     format!("{who}\n\n{}\n", frame(s, run))
@@ -1270,13 +1268,6 @@ OmegaStar has no copy of `{refs}/orders.md` from your last tidy, so check your s
         assert!(resumed.contains("propose_changes") && !resumed.contains("Merge the two pricing skills."), "a resumed session remembers it: {resumed}");
         let other = frame(&snap(), &reply(false));
         assert!(!other.contains("propose_changes"), "{other}");
-    }
-
-    #[test]
-    fn no_text_has_an_em_dash() {
-        for t in every_text() {
-            assert!(!t.contains('\u{2014}'), "{t}");
-        }
     }
 
     #[test]

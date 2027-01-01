@@ -76,7 +76,7 @@ impl Server {
                     return answer;
                 }
                 match (v.get("id"), v["method"].as_str()) {
-                    (Some(rid), Some(_)) => self.decline(&rid.clone()).await,
+                    (Some(rid), Some(_)) => self.decline(rid).await,
                     (None, Some(m)) => tr.handle(m, &v["params"]).iter().for_each(emit),
                     _ => {}
                 }
@@ -120,9 +120,20 @@ fn instructions(c: &BridgeConfig) -> String {
 }
 
 /// A message waiting for its turn.
+#[derive(Debug, PartialEq)]
 struct Input {
     text: String,
     uuid: Option<String>,
+}
+
+impl Input {
+    fn from_line(line: &str) -> Option<Self> {
+        let v = serde_json::from_str::<Value>(line).ok()?;
+        (v["type"] == "message").then(|| Self {
+            text: v["text"].as_str().unwrap_or_default().into(),
+            uuid: v["id"].as_str().map(String::from),
+        })
+    }
 }
 
 /// Only one input RPC at a time. A refused steer stays ahead of later messages,
@@ -474,10 +485,7 @@ async fn run(c: BridgeConfig) -> i32 {
                 // tree before recovery can repeat the work.
                 None => return 1,
                 Some(line) if line == CLOSE.trim_end() => stdin_open = false,
-                Some(line) => match incoming(&line) {
-                    Incoming::User { text, uuid } => b.queue.push_back(Input { text, uuid }),
-                    Incoming::Other => {}
-                },
+                Some(line) => b.queue.extend(Input::from_line(&line)),
             },
         }
     }
@@ -486,6 +494,14 @@ async fn run(c: BridgeConfig) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_run_loops_lines_are_read_as_messages() {
+        assert_eq!(Input::from_line(&Harness::Codex.message("Go.", None)), Some(Input { text: "Go.".into(), uuid: None }));
+        assert_eq!(Input::from_line(&Harness::Codex.message("And this.", Some("u-2"))), Some(Input { text: "And this.".into(), uuid: Some("u-2".into()) }));
+        assert_eq!(Input::from_line(CLOSE), None);
+        assert_eq!(Input::from_line("not json"), None);
+    }
 
     #[test]
     fn a_thread_id_alone_does_not_establish_history() {

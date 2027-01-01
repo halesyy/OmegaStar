@@ -13,7 +13,7 @@ const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh",
 const RESULT_CHARS: usize = 4000;
 
 /// `wanted` as an effort the model offers: itself, else the nearest one below it, else the lowest it offers. With no
-/// list (an unknown model), `wanted` as it is. Pure.
+/// list (an unknown model), keep the request except for `max`, which falls back to `xhigh`.
 pub fn clamp_effort(wanted: &str, supported: &[String]) -> String {
     let rank = |e: &str| EFFORTS.iter().position(|x| *x == e);
     if supported.is_empty() {
@@ -108,7 +108,7 @@ pub(super) fn args_of(v: &Value) -> Value {
 
 /// A message without its lines that are only an app directive (`::browser-complete{title="..."}`, which Computer Use
 /// asks for): Codex's own apps draw one as a chip, and a transcript would show it as raw text. Pure.
-pub(crate) fn without_directives(text: &str) -> String {
+fn without_directives(text: &str) -> String {
     let directive = |l: &str| {
         let name = l.strip_prefix("::").and_then(|r| r.split_once('{')).map(|(name, _)| name);
         l.ends_with('}') && name.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
@@ -190,6 +190,21 @@ fn results_of(item: &Value) -> Vec<(String, String, bool)> {
         "imageView" => vec![(id, "Viewed the image.".into(), failed)],
         _ => vec![],
     }
+}
+
+/// Keep the receipt for a skill read, but leave its private instructions out of the transcript.
+fn tool_results(item: &Value) -> Option<Frame> {
+    let mut results = results_of(item);
+    let (_, text, failed) = results.first_mut()?;
+    let receipt = super::skills::receipt(item, text);
+    if !*failed && item["server"] == "omega" && item["tool"] == "read_skill" {
+        *text = "Read procedure instructions.".into();
+    }
+    let blocks = results
+        .into_iter()
+        .map(|(id, text, is_error)| json!({ "type": "tool_result", "tool_use_id": id, "content": clip(&text, RESULT_CHARS), "is_error": is_error }))
+        .collect();
+    Some(Frame::Returns { blocks, receipt })
 }
 
 /// Account windows and their latest applicable reset.
@@ -294,14 +309,6 @@ impl Translator {
     /// What the run turned out to be on, once its thread is open: the servers' starts seen so far are kept.
     pub fn set_setup(&mut self, setup: TurnSetup) {
         self.setup = setup;
-    }
-
-    fn tool_results(&self, results: Vec<(String, String, bool)>, receipt: Option<Value>) -> Option<Frame> {
-        let blocks: Vec<Value> = results
-            .into_iter()
-            .map(|(id, text, is_error)| json!({ "type": "tool_result", "tool_use_id": id, "content": clip(&text, RESULT_CHARS), "is_error": is_error }))
-            .collect();
-        (!blocks.is_empty()).then_some(Frame::Returns { blocks, receipt })
     }
 
     /// The tool calls in `item` not yet written.
@@ -412,16 +419,15 @@ impl Translator {
                 if item["type"] == "agentMessage" {
                     self.streaming = None;
                     let text = without_directives(item["text"].as_str().unwrap_or(""));
-                    if text.trim().is_empty() {
+                    if text.is_empty() {
                         return vec![];
                     }
                     if item["phase"] == "commentary" {
                         let progress = commentary(&text, &self.setup.skills);
                         if progress.is_empty() { return vec![]; }
                         return vec![Frame::Text { text: progress.to_string() }];
-                    } else {
-                        self.last_text = Some(text.clone());
                     }
+                    self.last_text = Some(text.clone());
                     return vec![Frame::Text { text }];
                 }
                 let calls = self.unshown(item);
@@ -429,22 +435,15 @@ impl Translator {
                 if !calls.is_empty() {
                     out.push(Frame::Calls { blocks: calls });
                 }
-                let mut results = results_of(item);
-                let page = results.first().and_then(|(_, text, _)| super::skills::receipt(item, text));
-                if item["server"] == "omega" && item["tool"] == "read_skill" && results.first().is_some_and(|(_, _, error)| !error) {
-                    results[0].1 = "Read procedure instructions.".into();
-                }
-                out.extend(self.tool_results(results, page));
+                out.extend(tool_results(item));
                 out
             }
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"];
-                let n = |u: &Value, k: &str| u[k].as_u64().unwrap_or(0);
                 if !self.usage.update(usage) { return vec![]; }
-                let last = &usage["last"];
                 self.calls += 1;
                 // The context is what the last call read: Codex counts cached input inside `inputTokens`.
-                vec![Frame::Context { tokens: n(last, "inputTokens") }]
+                vec![Frame::Context { tokens: usage["last"]["inputTokens"].as_u64().unwrap_or(0) }]
             }
             "account/rateLimits/updated" => {
                 let line = rate_limit_line(&params["rateLimits"]);
@@ -575,22 +574,4 @@ pub fn steer_params(thread: &str, turn: &str, text: &str) -> Value {
 
 fn text_input(text: &str) -> Value {
     json!([{ "type": "text", "text": text, "text_elements": [] }])
-}
-
-/// A message on the bridge's stdin, as the run loop writes them.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Incoming {
-    /// A message for the employee, with the id to echo once it is taken.
-    User { text: String, uuid: Option<String> },
-    /// Anything else (a helper's stop, which Codex has no helpers for).
-    Other,
-}
-
-/// Reads one stdin line. Pure.
-pub fn incoming(line: &str) -> Incoming {
-    let Ok(v) = serde_json::from_str::<Value>(line) else { return Incoming::Other };
-    match v["type"].as_str() {
-        Some("message") => Incoming::User { text: v["text"].as_str().unwrap_or_default().into(), uuid: v["id"].as_str().map(String::from) },
-        _ => Incoming::Other,
-    }
 }

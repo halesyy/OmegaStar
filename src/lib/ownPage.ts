@@ -11,7 +11,7 @@ type LineWords = {
 };
 /** `depth` is how deep a list item sits, 0 at the edge. */
 export type OwnLine = LineWords & Twin & { depth: number };
-export type PartRef = Twin & { title: string | null };
+type PartRef = Twin & { title: string | null };
 export type OwnPart = PartRef & { lines: OwnLine[] };
 
 type Row = LineWords & { depth: number; from: number; to: number; lead: string };

@@ -101,7 +101,7 @@ impl Office {
             out.sort_by_key(|t| std::cmp::Reverse(threads::archive_at(t)));
             out.truncate(ARCHIVE_ROWS as usize);
         } else {
-            out.sort_by_key(|t| std::cmp::Reverse(threads::activity_at(&t.root, &t.replies)));
+            out.sort_by_key(|t| std::cmp::Reverse(threads::activity_at(t)));
         }
         Ok(out)
     }
@@ -615,27 +615,15 @@ impl Office {
         if text.is_empty() {
             return Err(AppError::invalid("Type your question first."));
         }
-        let card = self.run(run_id)?.cards.get(index).cloned().ok_or_else(|| AppError::invalid("That run has no such card."))?;
+        let run = self.run(run_id)?;
+        let card = run.cards.get(index).ok_or_else(|| AppError::invalid("That run has no such card."))?;
         if !card.waiting() {
             return Err(AppError::conflict("That card was already answered."));
         }
-        self.reply_with(run_id, &asked_about(std::slice::from_ref(&card), text), false, vec![], vec![], ReplyBy::Question)
-    }
-
-    /// Your words about every card of a run still asking for your answer, sent now as your reply in its thread: a
-    /// question, or more for it to go on. Like a question about one card (`ask_about_card`), it answers nothing: every
-    /// card stays open and the answers the run holds back stay held. News and a card you put off are not asking now, so
-    /// they are not named. Returns the reply.
-    pub fn ask_about_cards(&self, run_id: &str, text: &str) -> Result<Run> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(AppError::invalid("Type your question first."));
-        }
-        let cards: Vec<Card> = self.run(run_id)?.cards.into_iter().filter(Card::is_open).collect();
-        if cards.is_empty() {
-            return Err(AppError::conflict("Those cards were already answered."));
-        }
-        self.reply_with(run_id, &asked_about(&cards, text), false, vec![], vec![], ReplyBy::Question)
+        // `askedText` in src/lib/threads.ts uses this line ending to find the original question.
+        let message = claude::clip(&card.message, 300);
+        let prompt = format!("About your card \"{message}\", which stays open until I answer it:\n\n{text}");
+        self.reply_with(run_id, &prompt, false, vec![], vec![], ReplyBy::Question)
     }
 
     /// Sends each run what it no longer holds back (`said`: its answers, each under its own card, from `take_held`)
@@ -676,7 +664,7 @@ impl Office {
             let db = self.db();
             let original = db.run(run_id)?.ok_or_else(|| AppError::not_found("run not found"))?.run;
             let t = Self::thread_in(&db, run_id)?;
-            let stays = yours(&t) || std::iter::once(&t.root).chain(&t.replies).any(|r| r.has_open_card() || r.has_news());
+            let stays = yours(&t) || threads::holds_card(&t);
             if original.denials.is_empty() {
                 return Err(AppError::conflict("nothing was blocked in that run"));
             }
@@ -1056,19 +1044,6 @@ pub(super) fn wait_for_reply(db: &Store, run: &mut Run) -> Result<()> {
     Ok(())
 }
 
-/// Your question about `cards` (one or more of a run's), as its run reads it: a line naming each card and saying it
-/// stays open, then your words. The Inbox reads your words back out after that line to show them under the cards
-/// (`askedText` in `src/lib/threads.ts`), so the line's end changes there too.
-fn asked_about(cards: &[Card], text: &str) -> String {
-    let mut named: Vec<String> = cards.iter().map(|c| format!("\"{}\"", claude::clip(&c.message, 300))).collect();
-    let last = named.pop().unwrap_or_default();
-    if named.is_empty() {
-        format!("About your card {last}, which stays open until I answer it:\n\n{text}")
-    } else {
-        format!("About your cards {} and {last}, which stay open until I answer them:\n\n{text}", named.join(", "))
-    }
-}
-
 /// A run by id while walking threads. A store error is logged and the run treated as missing, since
 /// the thread walkers take a plain lookup.
 pub(super) fn run_of(db: &Store, id: &str) -> Option<Run> {
@@ -1084,7 +1059,12 @@ pub(super) fn run_of(db: &Store, id: &str) -> Option<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{employee_named, open_office, task, temp_dir, temp_path};
+    use crate::fixtures::{employee_named, open_office, task, temp_dir};
+    use crate::office::fixtures::held as held_office;
+
+    fn row_ids(t: &Thread) -> HashSet<String> {
+        t.with_related().map(|x| x.root.id.clone()).collect()
+    }
 
     /// A finished report of `e` asking a decision with a card.
     fn carded(e: &Employee) -> Run {
@@ -1130,15 +1110,14 @@ mod tests {
         d.cards = vec![Card::new("Open Chrome.", None, None, CardAsk::Chore { subject: "chrome".into(), url: None })];
         db.save_run(&d).unwrap();
 
-        let ids = |t: &Thread| -> HashSet<String> { std::iter::once(t).chain(&t.related).map(|x| x.root.id.clone()).collect() };
         let week: HashSet<String> = [&a, &b, &c].iter().map(|r| r.id.clone()).collect();
         let rows = Office::rows(&db, View::Inbox).unwrap();
         assert_eq!(
-            rows.iter().map(ids).collect::<Vec<_>>(),
+            rows.iter().map(row_ids).collect::<Vec<_>>(),
             vec![HashSet::from([d.id.clone()])],
             "only the review waiting on a chore needs you: plain reviews are in the Archive, and one failure is not a streak"
         );
-        assert!(!rows.iter().any(|t| ids(t).contains(&later.id)));
+        assert!(!rows.iter().any(|t| row_ids(t).contains(&later.id)));
         let chored = Office::row_of(&db, &d).unwrap();
         assert_eq!(chored.iter().map(|t| t.root.id.clone()).collect::<Vec<_>>(), vec![d.id.clone()], "answering the chore leaves the week alone");
 
@@ -1150,12 +1129,10 @@ mod tests {
             db.save_run(&r).unwrap();
         }
         let rows = Office::rows(&db, View::Inbox).unwrap();
-        assert_eq!(rows.iter().map(ids).collect::<Vec<_>>(), vec![HashSet::from([d.id.clone()])]);
-        let archived: Vec<HashSet<String>> = Office::rows(&db, View::Archive).unwrap().iter().map(ids).collect();
+        assert_eq!(rows.iter().map(row_ids).collect::<Vec<_>>(), vec![HashSet::from([d.id.clone()])]);
+        let archived: Vec<HashSet<String>> = Office::rows(&db, View::Archive).unwrap().iter().map(row_ids).collect();
         assert_eq!(archived.len(), 2, "the week you archived, and next week's review, which needs nothing");
         assert!(archived.contains(&week) && archived.contains(&HashSet::from([later.id.clone()])));
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1178,12 +1155,9 @@ mod tests {
             r.id
         };
         let week: HashSet<String> = [review("ada", false), review("bo", true), review("cy", false)].into();
-        let ids = |t: &Thread| -> HashSet<String> { std::iter::once(t).chain(&t.related).map(|x| x.root.id.clone()).collect() };
-        let inbox: Vec<HashSet<String>> = Office::rows(&db, View::Inbox).unwrap().iter().map(ids).collect();
+        let inbox: Vec<HashSet<String>> = Office::rows(&db, View::Inbox).unwrap().iter().map(row_ids).collect();
         assert_eq!(inbox, vec![week], "the reviews that need nothing come along with the one that does");
         assert!(Office::rows(&db, View::Archive).unwrap().is_empty(), "so none of them is lost between the two");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A week of plain reviews by `slugs`, reporting to you, at noon UTC on a Wednesday of one ISO week.
@@ -1238,8 +1212,6 @@ mod tests {
         assert!(archived(&week[0]), "Done ends the conversation you pressed it on");
         assert!(!archived(&week[1]), "another conversation on the week goes on");
         assert!(archived(&week[2]), "the rest of the week goes with it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1266,8 +1238,6 @@ mod tests {
         office.unarchive(&filed).unwrap();
         assert!(!archived(&week[0]) && !archived(&week[4]), "Undo brings back what Done filed");
         assert!(archived(&week[3]), "and leaves what you archived before");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1285,8 +1255,6 @@ mod tests {
         let runs = [failed(30), failed(20), failed(10)];
         let office = held_office(&dir, &e, &runs.iter().collect::<Vec<_>>()).await;
         assert_eq!(office.set_archived(&runs[2].id, true).unwrap().len(), 3, "one routine's failures in a row are one thing you dealt with");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1314,8 +1282,6 @@ mod tests {
         assert!(archived(&week[0]), "it needs nothing more");
         assert!(!archived(&week[1]), "a failure stays");
         assert!(!archived(&week[2]), "the tap answered only the card, and the flag still needs you");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1344,8 +1310,6 @@ mod tests {
         assert_eq!(office.retry_run(&broke.id).unwrap_err().message, "It already carried on in a later turn.");
         let again = office.retry_run(&stopped.id).unwrap();
         assert!(again.prompt.ends_with("Your last attempt was stopped before it finished.\n\nCarry on from where you left off and finish."), "{}", again.prompt);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1380,8 +1344,6 @@ mod tests {
         office.db().save_run(&done).unwrap();
         let due = super::super::handoffs::due_answers(&office.db(), &done).unwrap();
         assert!(matches!(&due[..], [(r, _)] if r.employee_id == ada.id && matches!(&r.kind, RunKind::Answered { asked_run_id, .. } if *asked_run_id == again.id)), "{due:?}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1403,8 +1365,6 @@ mod tests {
         let (_look, work) = (check("c1", 5), check("c2", 45));
         let archive: Vec<String> = Office::rows(&db, View::Archive).unwrap().into_iter().map(|t| t.root.id).collect();
         assert_eq!(archive, vec![work.id.clone()], "a quick look stays quiet");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A card on `run` with no answer yet.
@@ -1432,8 +1392,6 @@ mod tests {
         assert!(!archived(&week[0]), "the week still waits on the other card");
         office.answer_card(&week[1].id, 0, CardReply::Choice { index: 1 }).unwrap();
         assert!(archived(&week[0]) && archived(&week[1]), "the answer to a tap is no conversation of yours, so the whole week goes");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1453,8 +1411,6 @@ mod tests {
         let archived = |r: &Run| office.db().run(&r.id).unwrap().unwrap().run.archived_at.is_some();
         assert!(archived(&week[0]) && !archived(&week[1]), "the card waits in its own conversation");
         assert_eq!(office.set_archived(&week[1].id, true).unwrap_err().message, "Answer the card first, or dismiss it.");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1472,8 +1428,6 @@ mod tests {
         let office = held_office(&dir, &e, &[&task, &answer]).await;
         assert_eq!(office.set_archived(&task.id, true).unwrap_err().message, "Answer the card first, or dismiss it.");
         assert!(office.db().run(&task.id).unwrap().unwrap().run.archived_at.is_none());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1495,8 +1449,6 @@ mod tests {
         assert!(!archived(&carded), "the answer goes on in the conversation, as a typed one does");
         office.approve_blocked(&blocked.id, vec!["Bash(npm publish)".into()], false).unwrap();
         assert!(!archived(&blocked), "the retry goes on in the conversation");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1539,8 +1491,6 @@ mod tests {
         assert!(first.contains("The codeword is MANGO.") && first.ends_with("And now?"));
         assert!(first.contains("Still there?") && first.contains("What was the codeword?"));
         assert_eq!(session_of(&back), back.id);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1559,8 +1509,6 @@ mod tests {
         let reply = office.reply_to_run(&message.id, "Thanks, book it.", false, vec![]).unwrap();
         assert_eq!(reply.kind, RunKind::Reply { to_run_id: message.id.clone(), label: "Check the rota with Bo".into(), task: true, card: false });
         assert!(reply.prompt.starts_with("Your manager started this conversation (Check the rota with Bo)"), "{}", reply.prompt);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1579,8 +1527,6 @@ mod tests {
         assert_eq!(office.answer_card(&answer.id, 0, CardReply::Choice { index: 1 }).unwrap().len(), 1);
         assert!(office.db().run(&message.id).unwrap().unwrap().run.archived_at.is_none(), "the answer goes on in the conversation");
         assert!(office.conversations().unwrap().threads.iter().any(|t| t.root.id == message.id), "and it stays open");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1600,8 +1546,6 @@ mod tests {
         assert_eq!(stored(&done), RunKind::Chat, "a finished turn stays as it was");
         let work: HashSet<String> = office.db().work_runs(&e.id, 10).unwrap().into_iter().map(|r| r.id).collect();
         assert_eq!(work, HashSet::from([message.id.clone(), answer.id.clone()]));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1629,8 +1573,6 @@ mod tests {
         let open = office.conversations().unwrap().threads;
         let chat = open.iter().find(|t| t.root.id == message.id).expect("the chat message is a conversation to follow");
         assert_eq!(chat.replies.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![answer.id.clone()], "even though Cy reports to Ana");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1639,11 +1581,8 @@ mod tests {
         let db = Store::open(&dir.join("office.db")).unwrap();
         let week = plain_week(&db, &["ada", "bo", "cy"]);
         talk_about(&db, &week[0]);
-        let ids = |t: &Thread| -> HashSet<String> { std::iter::once(t).chain(&t.related).map(|x| x.root.id.clone()).collect() };
-        let archived: Vec<HashSet<String>> = Office::rows(&db, View::Archive).unwrap().iter().map(ids).collect();
+        let archived: Vec<HashSet<String>> = Office::rows(&db, View::Archive).unwrap().iter().map(row_ids).collect();
         assert_eq!(archived, vec![HashSet::from([week[1].id.clone(), week[2].id.clone()])], "the conversation stays open, the rest of the week is here");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1658,14 +1597,11 @@ mod tests {
             db.save_run(&r).unwrap();
         }
         db.depart_employee(&week[1].employee_id, now()).unwrap();
-        let ids = |t: &Thread| -> HashSet<String> { std::iter::once(t).chain(&t.related).map(|x| x.root.id.clone()).collect() };
         let inbox = Office::rows(&db, View::Inbox).unwrap();
-        assert_eq!(inbox.iter().map(ids).collect::<Vec<_>>(), vec![HashSet::from([week[0].id.clone()])]);
+        assert_eq!(inbox.iter().map(row_ids).collect::<Vec<_>>(), vec![HashSet::from([week[0].id.clone()])]);
         assert_eq!(inbox[0].root.id, week[0].id, "a current employee's decision leads the row");
         let row = Office::row_of(&db, &week[0]).unwrap();
         assert_eq!(row.iter().map(|t| t.root.id.clone()).collect::<Vec<_>>(), vec![week[0].id.clone()], "Done reaches only what the row shows");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1727,8 +1663,6 @@ mod tests {
         assert!(!roots(&archive).contains(&talking.id) && !roots(&archive).contains(&going.id), "those are open conversations");
         let inbox = Office::rows(&db, View::Inbox).unwrap();
         assert_eq!(roots(&inbox), vec![carded.id.clone(), broken.id.clone()], "the usage limit is never yours to fix");
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1757,8 +1691,6 @@ mod tests {
         db.save_run(&done).unwrap();
         assert!(roots(View::Inbox).is_empty());
         assert_eq!(roots(View::Archive), vec![watched.id.clone()]);
-        drop(db);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1789,8 +1721,6 @@ mod tests {
         // A retry of a run you wrote into goes on with you, not to the Archive.
         office.retry_run(&broke.id).unwrap();
         assert!(office.run(&broke.id).unwrap().archived_at.is_none());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1820,8 +1750,6 @@ mod tests {
         assert!(comes_back(reply(), RunState::Failed, "I ran out of time.", None));
         assert!(!comes_back(handoff(), RunState::Succeeded, "Passed it on.\nAnything else?", None), "a handoff asks only by pinning a question");
         assert!(comes_back(handoff(), RunState::Succeeded, "The supplier wrote back.", Some("Which supplier?")));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1841,8 +1769,6 @@ mod tests {
         let unreadable = vec![NewAttachment { name: "notes.txt".into(), data: "not base64!".into() }];
         assert_eq!(office.reply_to_run(&report.id, "Not now.", false, unreadable).unwrap_err().message, "notes.txt could not be read");
         assert!(office.db().run(&report.id).unwrap().unwrap().run.has_open_card(), "a reply that did not go leaves the card open");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A finished run of `e` waiting on the Chrome chore, in `state`.
@@ -1853,19 +1779,6 @@ mod tests {
         r.needs_you = vec!["Open Chrome.".into()];
         r.cards = vec![Card::new("Open Chrome.", None, None, CardAsk::Chore { subject: cards::CHROME.into(), url: None })];
         r
-    }
-
-    /// An office on `dir` whose work is held for the usage limit, so nothing it queues starts.
-    async fn held_office(dir: &Path, e: &Employee, runs: &[&Run]) -> Office {
-        {
-            let db = Store::open(&dir.join("office.db")).unwrap();
-            db.save_employee(e).unwrap();
-            db.set_held_until(Some(now() + chrono::Duration::hours(1))).unwrap();
-            for r in runs {
-                assert!(db.insert_run(r, &r.id).unwrap());
-            }
-        }
-        open_office(dir).await
     }
 
     #[tokio::test]
@@ -1906,8 +1819,6 @@ mod tests {
         let c = stored(&c);
         assert_eq!(c.cards[0].answer.as_ref().map(|x| (x.how, x.text.as_str())), Some((AnswerHow::Withdrawn, "Merged by hand.")));
         assert!(c.archived_at.is_some());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A finished report of `e` asking two decisions at once: boost the post (Not now / Go), and post the recap.
@@ -1935,8 +1846,6 @@ mod tests {
         let s = stored();
         assert!(s.cards.iter().all(|c| c.answer.as_ref().is_some_and(|a| !a.held)));
         assert!(s.archived_at.is_some(), "nothing left to ask, so it leaves the Inbox");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1959,8 +1868,6 @@ mod tests {
         office.set_discussion(&report.id, false).unwrap();
         let replies = office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).unwrap();
         assert!(replies[0].prompt.contains("Chose: Go.") && replies[0].prompt.contains("Chose: Post."));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2001,8 +1908,6 @@ mod tests {
         assert_eq!(inbox, want);
         office.set_archived(&asked.id, true).unwrap();
         assert!(stored(&asked).archived_at.is_some(), "Done files it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2029,8 +1934,6 @@ mod tests {
             assert_eq!((s.steered, s.archived_at.is_none()), (*asks, *asks), "{text}");
             assert_eq!(replies[0].prompt.contains("Answer in chat and resolve"), *asks, "{text}");
         }
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2053,8 +1956,6 @@ mod tests {
         let both = "Your card: \"Boost the post?\"\nChose: Go.\n\nYour card: \"Post the recap?\"\nAnswered: \"Only on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If the scope is unclear, keep talking in chat before requesting a decision.";
         assert!(replies[0].prompt.ends_with(both), "{}", replies[0].prompt);
         assert_eq!(office.answer_card(&same.id, 0, CardReply::Text { text: "Again.".into() }).unwrap_err().message, "That card was already answered.");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2074,8 +1975,6 @@ mod tests {
         let s = office.db().run(&report.id).unwrap().unwrap().run;
         assert!(s.cards[0].is_open(), "still yours to answer");
         assert!(s.cards[1].answer.as_ref().is_some_and(|a| a.held), "the tap still waits for it");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2088,47 +1987,6 @@ mod tests {
         assert!(!yours(&office.thread(&report.id).unwrap()), "a question about the card is no conversation you are in");
         office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).unwrap();
         assert!(office.db().run(&report.id).unwrap().unwrap().run.archived_at.is_some(), "the tap files it, as it would without the question");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn words_about_all_a_runs_cards_go_now_and_answer_none() {
-        let dir = temp_dir("cards-ask");
-        let e = employee_named("Cy");
-        let mut report = two_cards(&e);
-        report.needs_you.push("Pause the ads?".into());
-        report.cards.push(Card::new("Pause the ads?", None, Some("ask:ads".into()), CardAsk::Choices { choices: vec!["Pause".into(), "Keep".into()], recommended: 0, details: vec![] }));
-        report.cards.push(Card::new("The sale is live.", None, Some("ask:sale".into()), CardAsk::News));
-        let mut one = carded(&e);
-        one.cards[0].key = None;
-        let office = held_office(&dir, &e, &[&report, &one]).await;
-        office.answer_card(&report.id, 2, CardReply::Choice { index: 0 }).unwrap();
-        assert_eq!(office.ask_about_cards(&report.id, " ").unwrap_err().message, "Type your question first.");
-        let asked = office.ask_about_cards(&report.id, "Which matters more?").unwrap();
-        assert_eq!(asked.kind, RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false });
-        assert!(!asked.omega_wrote, "your own words");
-        assert!(asked.about_card, "about the cards, so it leaves the thread as it was");
-        let both = "About your cards \"Boost the post?\" and \"Post the recap?\", which stay open until I answer them:\n\nWhich matters more?";
-        assert!(asked.prompt.ends_with(both), "{}", asked.prompt);
-        let s = office.db().run(&report.id).unwrap().unwrap().run;
-        assert!(s.cards[0].is_open() && s.cards[1].is_open(), "still yours to answer");
-        assert!(s.cards[2].answer.as_ref().is_some_and(|a| a.held), "the tap still waits for them");
-        assert!(s.archived_at.is_none());
-        let three = "About your cards \"Boost the post?\", \"Post the recap?\" and \"Pause the ads?\", which stay open until I answer them:\n\nWhich first?";
-        assert_eq!(asked_about(&s.cards[..3], "Which first?"), three);
-
-        // A card put off with Later is not asking now, so like the news it is not named.
-        office.answer_card(&report.id, 1, CardReply::Later { until: now() + chrono::Duration::days(2) }).unwrap();
-        let asked = office.ask_about_cards(&report.id, "What does it cost?").unwrap();
-        assert!(asked.prompt.ends_with("About your card \"Boost the post?\", which stays open until I answer it:\n\nWhat does it cost?"), "{}", asked.prompt);
-
-        let asked = office.ask_about_cards(&one.id, "What does a boost cost?").unwrap();
-        assert!(asked.prompt.ends_with("About your card \"Boost the post?\", which stays open until I answer it:\n\nWhat does a boost cost?"), "{}", asked.prompt);
-        office.answer_card(&one.id, 0, CardReply::Choice { index: 1 }).unwrap();
-        assert_eq!(office.ask_about_cards(&one.id, "Anything else?").unwrap_err().message, "Those cards were already answered.");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2163,8 +2021,6 @@ mod tests {
         assert_eq!(office.close_ask_tool(&e, "ads", "Paused the ads.").unwrap()["closed"], 1);
         let n = stored(&news);
         assert!(n.archived_at.is_none() && n.has_news(), "{:?}", n.cards);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2177,8 +2033,6 @@ mod tests {
         office.approve_blocked(&blocked.id, vec!["Bash(git push:*)".into()], false).unwrap();
         let s = office.db().run(&blocked.id).unwrap().unwrap().run;
         assert!(s.archived_at.is_none() && s.has_news(), "the retry goes, and the news waits to be seen");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2191,8 +2045,6 @@ mod tests {
         office.approve_blocked(&blocked.id, vec!["Bash(git push:*)".into()], false).unwrap();
         let s = office.db().run(&blocked.id).unwrap().unwrap().run;
         assert!(s.archived_at.is_none() && s.has_open_card(), "the retry goes, and the card waits for your answer");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2226,8 +2078,6 @@ mod tests {
         let two = office.retry_run(&second.id).unwrap();
         assert_eq!(one.id, two.id, "one new run brings it");
         assert_eq!(office.db().answers_to("a2").unwrap().len(), 3);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2242,8 +2092,6 @@ mod tests {
         assert_eq!(t.replies.len(), 1);
         assert!(t.replies[0].prompt.ends_with("Your card: \"Post the recap?\"\nChose: Post."), "{}", t.replies[0].prompt);
         assert!(t.root.cards[1].answer.as_ref().is_some_and(|a| !a.held));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2280,8 +2128,6 @@ mod tests {
         let went = office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).unwrap();
         assert!(went[0].prompt.ends_with("Your card: \"Boost the post?\"\nChose: Go."), "{}", went[0].prompt);
         assert!(!stored().cards[0].parked && office.parked_runs().unwrap().is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2304,8 +2150,6 @@ mod tests {
         assert_eq!(card(&no).answer.map(|a| (a.how, a.text)), Some((AnswerHow::Rejected, cards::REJECTED.into())));
         assert_eq!(card(&chore).answer.map(|a| a.text), Some(String::new()), "a chore's Not now sends nothing");
         assert_eq!(card(&chore).back_at, None, "and never comes back");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A finished report of `e` telling you news, and with `decision` asking something too.
@@ -2331,8 +2175,6 @@ mod tests {
         assert!(office.answer_card(&report.id, 1, CardReply::Done).is_err(), "news is seen, or followed up in words");
         assert!(office.answer_card(&report.id, 1, CardReply::Seen).unwrap().is_empty(), "seeing it sends nothing");
         assert!(stored().archived_at.is_some() && !in_inbox());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2344,8 +2186,6 @@ mod tests {
         let told = office.answer_card(&report.id, 0, CardReply::Text { text: " Send me the numbers on Friday. ".into() }).unwrap();
         assert!(matches!(&told[..], [r] if r.prompt.ends_with("Answered: \"Send me the numbers on Friday.\"\nThis answer closed the card, so it is no longer in their Inbox. If the scope is unclear, keep talking in chat before requesting a decision.")), "{told:?}");
         assert!(office.db().run(&report.id).unwrap().unwrap().run.archived_at.is_some(), "it counts as seen");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2363,8 +2203,6 @@ mod tests {
         let s = stored();
         assert!(s.archived_at.is_none() && s.has_news(), "Undo brings it back unseen");
         assert!(Office::rows(&office.db(), View::Inbox).unwrap().iter().any(|t| t.root.id == report.id));
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2392,8 +2230,6 @@ mod tests {
         let card = |r: &Run| office.db().run(&r.id).unwrap().unwrap().run.cards.remove(0);
         assert_eq!(card(&also).answer.map(|a| a.text), Some("Chose: merge.".into()), "its own label");
         assert!(card(&hold).is_open(), "Merge is not one of its choices, so it stays open");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2423,8 +2259,6 @@ mod tests {
         assert!(told[0].prompt.ends_with("Your card: \"Update the company page?\"\nUpdated the company page under How things work here."), "{}", told[0].prompt);
         let page = office.company_page().unwrap().text;
         assert!(page.contains("## How things work here\n\n- The big room is open again.\n") && !page.contains("closed until May"), "{page}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2439,8 +2273,6 @@ mod tests {
         let stored = office.db().run(&chat.id).unwrap().unwrap().run;
         assert!(stored.cards.is_empty() && stored.needs_you.is_empty(), "the chat says it itself");
         assert!(office.db().open_topic_runs("chore:chrome").unwrap().is_empty());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2457,8 +2289,6 @@ mod tests {
         assert_eq!(held.state, RunState::Queued);
         assert!(!held.cards.is_empty() && !held.has_open_card(), "its retry carries the answered card");
         assert!(held.archived_at.is_none());
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2481,8 +2311,6 @@ mod tests {
         assert_eq!(a.needs_you, vec!["Totals look off.".to_string()], "only the answered chore leaves");
         assert_eq!(office.kept_cards(&live.id), Some((a.cards.clone(), a.needs_you.clone())), "and stays answered if OmegaStar stops now");
         drop(active);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Every row of every table, each column as text, with `archivedAt` left out of run data.
@@ -2520,9 +2348,8 @@ mod tests {
 
     #[tokio::test]
     async fn archiving_a_replied_thread_writes_only_archived_at() {
-        let dir = temp_path("inbox");
+        let dir = temp_dir("inbox");
         let path = dir.join("office.db");
-        fs::create_dir_all(&dir).unwrap();
         let ada = employee_named("Ada");
         let mut report = Run::new(&ada.id, RunKind::Manual, "go".into(), now());
         report.state = RunState::Succeeded;
@@ -2550,8 +2377,6 @@ mod tests {
         let stamped: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(stamped, vec![report.id.clone()]);
 
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     fn drafted(e: &Employee, dir: &Path, ask: CardAsk, edited: bool) -> (Run, String) {
@@ -2601,8 +2426,6 @@ mod tests {
         let told = format!("Chose: Send. the person you work for edited {path} before answering: read it again and use it exactly as it is now.");
         assert!(replies[0].prompt.ends_with(&told), "{}", replies[0].prompt);
         assert_eq!(stored().cards[0].answer.as_ref().unwrap().text, "Chose: Send.", "the card keeps only your answer");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2657,8 +2480,6 @@ mod tests {
         assert_eq!(save(first, "x").unwrap_err(), "That card was already answered.");
         assert_eq!(fs::read_to_string(&path).unwrap(), first);
         assert!(!office.db().run(&report.id).unwrap().unwrap().run.cards[0].edited);
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2691,7 +2512,6 @@ mod tests {
             assert!(!stored.cards[0].answer.as_ref().unwrap().text.contains("edited"), "{name}: the card's record keeps only your answer");
             drop(office);
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A finished run of `e` asking about the replies r1 to r3 on one list, each `Reply <id>`; `file` is r1's own.
@@ -2741,8 +2561,6 @@ mod tests {
         let replies = office.answer_card(&report.id, 0, tick("r1")).unwrap();
         assert!(replies[0].prompt.ends_with(&format!("Your card: \"Send these?\"\nSend r1. No answer on r2, r3.{}", told_r1("Hi Bo,\n\nTuesday."))), "{}", replies[0].prompt);
         assert_eq!(office.run(&report.id).unwrap().cards[0].answer.as_ref().unwrap().text, "Send r1. No answer on r2, r3.", "the card keeps only your answer");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2773,8 +2591,6 @@ mod tests {
 
         office.answer_card(&report.id, 0, tick("r1")).unwrap();
         assert_eq!(save("Reply r1", "x").message, "That card was already answered.");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2806,7 +2622,6 @@ mod tests {
             drop(office);
         }
         assert_eq!(replaced_once("aaa", "aa", "b"), None, "found at two places, though they overlap");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -2827,8 +2642,6 @@ mod tests {
         assert!(refused.starts_with("Could not save it"), "{refused}");
         assert_eq!(items_of(&office, &report)[0], ("Reply r1".to_string(), false));
         assert_eq!(fs::read_to_string(&path).unwrap(), "Reply r1");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2868,8 +2681,6 @@ mod tests {
         assert_eq!(items_of(&office, &same)[0], ("Hi Zoë".to_string(), true));
         let message: Value = serde_json::from_str(&heard.try_recv().unwrap()).unwrap();
         assert!(message["message"]["content"].as_str().unwrap().ends_with(&told), "{message}");
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -2886,6 +2697,5 @@ mod tests {
             assert!(replies.iter().all(|r| !r.prompt.contains("edited")), "{name}: {:?}", replies.iter().map(|r| &r.prompt).collect::<Vec<_>>());
             drop(office);
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 }

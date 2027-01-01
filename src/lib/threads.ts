@@ -29,7 +29,7 @@ export function latestFinished(t: Thread): Run {
  *  from `run` on. A reply that asks again holds the card itself, so it is its own first question. */
 export const askedAbout = (t: Thread, run: Run): Run[] => t.replies.filter((r) => r.aboutCard && r.createdAt >= run.createdAt);
 
-/** The end of the line Rust `asked_about` writes before your question, naming the card, or the cards, it is about. */
+/** Match the prefix from Rust `ask_about_card` and the plural form saved by older builds. */
 const ASKED = /", which (?:stays open until I answer it|stay open until I answer them):\n\n/g;
 
 /** What you typed in a question about a run's cards: its prompt from after that line on. A reply that could not resume

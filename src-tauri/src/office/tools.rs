@@ -308,30 +308,21 @@ impl Office {
     /// of each direct report (`yourReports`), marked with whether the caller set it (`setByYou`).
     pub fn my_schedules(&self, caller: &Employee) -> Result<Value> {
         let tz = self.settings()?.zone();
-        let shown = |s: Schedule, setter: Option<Employee>| -> Result<Value> {
-            let mut v = super::schedules::for_agent(&s, &tz)?;
-            if let Some(o) = v.as_object_mut() {
-                o.remove("setByManager");
-                o.remove("unattended");
-                if let Some(m) = setter {
-                    o.insert("setBy".into(), m.name.into());
-                }
-            }
-            Ok(v)
-        };
         let mut mine = vec![];
         for s in self.schedules(&caller.id)? {
-            let setter = routine_setter(&self.db(), &s)?;
-            mine.push(shown(s, setter)?);
+            let mut shown = super::schedules::for_agent(&s, &tz)?;
+            if let Some(manager) = routine_setter(&self.db(), &s)? {
+                shown["setBy"] = manager.name.into();
+            }
+            mine.push(shown);
         }
         let reports: Vec<Employee> = self.db().employees()?.into_iter().filter(|e| e.reports_to(&caller.id)).collect();
         let mut theirs = vec![];
         for r in &reports {
             for s in self.schedules(&r.id)? {
-                let by_you = s.set_by_manager;
-                let mut v = shown(s, None)?;
+                let mut v = super::schedules::for_agent(&s, &tz)?;
                 v["for"] = r.name.clone().into();
-                v["setByYou"] = by_you.into();
+                v["setByYou"] = s.set_by_manager.into();
                 theirs.push(v);
             }
         }
@@ -452,10 +443,7 @@ impl Office {
             self.db().save_schedule(&s, last)?;
         }
         let tz = self.settings()?.zone();
-        let when = match schedule::preview(&s.cron, now(), &tz) {
-            CronPreview::Ok { description, .. } => description,
-            CronPreview::Err { error } => error,
-        };
+        let when = schedule::description(&s.cron);
         if let Some(report) = told {
             let message = match before {
                 None => format!("{} set a schedule for {}: '{}'", caller.name, report.name, s.label),
@@ -475,10 +463,6 @@ impl Office {
             }
         }
         let mut out = json!({ "schedule": super::schedules::for_agent(&s, &tz)?, "when": when });
-        if let Some(o) = out["schedule"].as_object_mut() {
-            o.remove("setByManager");
-            o.remove("unattended");
-        }
         if let Some(tip) = super::schedules::light_model_tip(&s, &tz) {
             out["tip"] = tip.into();
         }
@@ -547,12 +531,11 @@ impl Office {
             return Err(AppError::invalid("If the action is ready, include a brief with scope, recommendation, evidence and trade-off. Otherwise continue in chat."));
         }
         let thread = Self::thread_in(&self.db(), &run.id)?;
-        let turns = std::iter::once(&thread.root).chain(&thread.replies);
-        let earlier = turns.clone().rev().filter(|r| r.id != run.id && r.state.is_finished());
+        let earlier = thread.turns().rev().filter(|r| r.id != run.id && r.state.is_finished());
         if threads::keeps_question(run) && threads::chat_question(earlier).is_some() {
             return Err(AppError::invalid("The chat still has an open question. Wait for the owner to answer in chat."));
         }
-        let paused: Vec<_> = turns
+        let paused: Vec<_> = thread.turns()
             .flat_map(Run::open_cards)
             .filter(|c| c.discussing)
             .filter_map(|c| c.key.as_deref()?.strip_prefix(ASK))

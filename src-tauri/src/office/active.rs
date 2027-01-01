@@ -33,10 +33,6 @@ pub struct ActiveRow {
     pub settle: bool,
 }
 
-fn turns(t: &Thread) -> impl DoubleEndedIterator<Item = &Run> {
-    std::iter::once(&t.root).chain(&t.replies)
-}
-
 /// A conversation you are in, one you started from a card before the first message included. Mirrors `isChat` in
 /// `lib/threads.ts`.
 fn is_chat(t: &Thread) -> bool {
@@ -49,29 +45,27 @@ fn is_chat(t: &Thread) -> bool {
 
 /// A decision in it is paused while you discuss it.
 fn discussing(t: &Thread) -> bool {
-    turns(t).any(|r| r.cards.iter().any(|c| c.pending() && c.discussing))
+    t.turns().any(|r| r.cards.iter().any(|c| c.pending() && c.discussing))
 }
 
 /// Its last answer leaves you a question, whatever handoffs and checks came after it. Mirrors `chatQuestion` in
 /// `lib/threads.ts`.
 fn has_question(t: &Thread) -> bool {
-    turns(t).rev().find(|r| threads::leaves_question(r) || !threads::keeps_question(r)).is_some_and(threads::leaves_question)
+    t.turns().rev().find(|r| threads::leaves_question(r) || !threads::keeps_question(r)).is_some_and(threads::leaves_question)
 }
 
 /// A chat nobody is working in asks you something. Mirrors `Status.yours` in `lib/status.ts`.
 fn asks_you(t: &Thread) -> bool {
     has_question(t)
-        || turns(t).any(|r| r.cards.iter().any(|c| c.is_open() && !c.discussing))
-        || (t.root.state == RunState::Succeeded && t.root.waiting_plan().is_some())
-        || threads::latest_finished(t).flags().next().is_some()
-        || threads::waits_on_tool(t)
+        || t.turns().any(|r| r.cards.iter().any(|c| c.is_open() && !c.discussing))
+        || threads::needs_review(t)
         || threads::broken(t)
 }
 
 /// A card holds up archiving `t`, a thread of the Inbox row `row`, as `Office::set_archived` has it.
 fn held(t: &Thread, row: &Thread) -> bool {
     threads::open_card(t).is_some()
-        || std::iter::once(row).chain(&row.related).any(|m| m.root.id != t.root.id && !threads::talking(m) && threads::open_card(m).is_some())
+        || row.with_related().any(|m| m.root.id != t.root.id && !threads::talking(m) && threads::open_card(m).is_some())
 }
 
 impl Office {
@@ -81,9 +75,9 @@ impl Office {
     pub(super) fn active(db: &Store, open: &[Thread]) -> Result<Vec<ActiveRow>> {
         let employees = db.employees()?;
         let mut rows: Vec<(Ts, ActiveRow)> = vec![];
-        let chats = open.iter().flat_map(|row| std::iter::once(row).chain(&row.related).map(move |t| (row, t)));
+        let chats = open.iter().flat_map(|row| row.with_related().map(move |t| (row, t)));
         for (row, t) in chats.filter(|(_, t)| is_chat(t) && employees.iter().any(|e| e.id == t.root.employee_id)) {
-            let live = || turns(t).filter(|r| !r.state.is_finished());
+            let live = || t.turns().filter(|r| !r.state.is_finished());
             let since = live().map(|r| r.created_at).min();
             let state = match since {
                 Some(_) if live().all(|r| r.state == RunState::Queued) => ActiveState::Queued,
@@ -94,7 +88,7 @@ impl Office {
             };
             let settle = since.is_none() && state != ActiveState::Yours && !held(t, row);
             let row = ActiveRow { run_id: t.root.id.clone(), employee_id: t.root.employee_id.clone(), what: phone::what(&t.root), state, settle };
-            rows.push((since.unwrap_or_else(|| threads::activity_at(&t.root, &t.replies)), row));
+            rows.push((since.unwrap_or_else(|| threads::activity_at(t)), row));
         }
         let mut seen: HashSet<String> = rows.iter().map(|(_, r)| r.run_id.clone()).collect();
         let mut others = vec![];

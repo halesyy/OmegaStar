@@ -19,7 +19,7 @@ impl Office {
 
         let mut open = Self::rows(db, threads::View::Inbox)?;
         let candidates = open.len();
-        let mut filed: HashSet<String> = open.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).map(|t| t.root.id.clone()).collect();
+        let mut filed: HashSet<String> = open.iter().flat_map(Thread::with_related).map(|t| t.root.id.clone()).collect();
         let mut grouped = threads::group(db.open_replies()?);
         let mut roots = db.open_tasks()?;
         let replied: Vec<String> = grouped.keys().cloned().collect();
@@ -36,7 +36,7 @@ impl Office {
         }
         // Keep every conversation reachable, including a paused background request with no chat replies yet.
         let inbox = open.iter().enumerate().filter(|(i, t)| threads::inbox_entry(t, *i < candidates)).map(|(_, t)| t.root.id.clone()).collect();
-        open.sort_by_key(|t| Reverse(threads::activity_at(&t.root, &t.replies)));
+        open.sort_by_key(|t| Reverse(threads::activity_at(t)));
         let schedules: Vec<Schedule> = db.all_schedules()?.into_iter().map(|(s, _)| s).collect();
         let routines = threads::review_routines(&open, &schedules);
         Ok(Conversations { threads: open, inbox, routines })
@@ -128,7 +128,7 @@ mod tests {
             assert!(!ids.contains(&unwanted.as_str()), "{unwanted} not in threads");
         }
         let archive = Office::rows(&db, threads::View::Archive).unwrap();
-        let shown = |id: &str| archive.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).filter(|t| t.root.id == id).count();
+        let shown = |id: &str| archive.iter().flat_map(Thread::with_related).filter(|t| t.root.id == id).count();
         assert_eq!((shown(&steered.id), shown(&replied.id)), (1, 0), "each shows in exactly one place");
         let with_reply = c.threads.iter().find(|t| t.root.id == replied.id).unwrap();
         assert_eq!(with_reply.replies.len(), 1, "the inbox row keeps its reply");

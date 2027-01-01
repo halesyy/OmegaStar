@@ -45,7 +45,7 @@ function PersonBand({ p, open }: { p: PersonView; open: HumanRequest[] }) {
     : listNames(who);
   const many = open.length > 1 || who.length > 1;
   return (
-    <div className="band band-person band-warn">
+    <div className="band band-warn">
       <div className="band-left">
         <span className="band-text"><b className="band-word">{names}</b> {many ? "are" : "is"} waiting on {name}</span>
       </div>

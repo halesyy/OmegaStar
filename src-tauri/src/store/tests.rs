@@ -1216,8 +1216,6 @@ fn usage_week_respects_local_days_and_latest_routine_metadata() {
     db.depart_employee(&ada.id, at).unwrap();
     assert_eq!(db.usage_week(starts).unwrap().costs, [0.; 7]);
     assert!(db.usage_week([at; 7]).is_err());
-    drop(db);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

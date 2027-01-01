@@ -1,6 +1,6 @@
 //! Private, newline-delimited protocol between the office and a provider
 //! bridge. Durable frames double as journal records. No provider envelopes.
-use super::{tool_brief, Limit, Outcome, Update, UsageSample};
+use super::{tool_call, Limit, Outcome, Update, UsageSample};
 use crate::{
     claude::{clip, one_line},
     model::*,
@@ -78,15 +78,7 @@ impl Frame {
                 p.partial = true;
                 p.events.push(RunEvent::TextDelta { text });
             }
-            Self::Calls { blocks } => {
-                for call in blocks {
-                    p.events.push(RunEvent::ToolCall {
-                        id: call["id"].as_str().unwrap_or_default().into(),
-                        tool: call["name"].as_str().unwrap_or_default().into(),
-                        brief: tool_brief(&call["input"], home),
-                    });
-                }
-            }
+            Self::Calls { blocks } => p.events.extend(blocks.iter().map(|call| tool_call(call, home))),
             Self::Returns { blocks, receipt } => {
                 p.page = receipt.map(|page| (String::new(), page));
                 for reply in blocks {
@@ -114,8 +106,7 @@ impl Frame {
             }
             Self::Finished { ok, text, turns, duration_ms, limit, tokens } => {
                 p.tokens = tokens;
-                p.events.push(RunEvent::Result { ok, text: text.clone(), turns, duration_ms, notice: false });
-                p.outcome = Some(Outcome {
+                p.record_outcome(Outcome {
                     ok,
                     text,
                     turns,

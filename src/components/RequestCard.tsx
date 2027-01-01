@@ -166,7 +166,7 @@ export function RequestCard({ r, employee, person, onChanged }: {
   ];
 
   return (
-    <article className={`req ${open ? "req-open" : "req-closed"}`}>
+    <article className={open ? "req" : "req req-closed"}>
       <header className="req-head">
         {employee ? <Avatar name={employee.name} hue={employee.hue} image={employee.image} size={20} /> : null}
         <span className="req-who">

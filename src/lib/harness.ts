@@ -26,7 +26,7 @@ export const modelApplies = (harness: Harness, model: string): boolean => {
 };
 
 type RunsOn = Pick<Employee, "harness" | "model">;
-export type ModelChoice = { id: string; label: string; note?: string; group?: string; runsOn: RunsOn };
+type ModelChoice = { id: string; label: string; note?: string; group?: string; runsOn: RunsOn };
 
 /** Everything an employee can run on, as one list: the office's default, then each harness with its own default and its
  *  models. `now` is the id of what they run on, and a saved model the lists lack is added so it still shows. A model of

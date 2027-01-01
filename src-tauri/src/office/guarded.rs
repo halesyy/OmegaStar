@@ -1856,8 +1856,6 @@ mod tests {
             db.insert_revision("ada", &own_skills::revision(change, None, now())).unwrap();
             assert_eq!(office.expected(&db, "ada", &texts, since, &f).unwrap().as_ref(), Some(&with));
         }
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

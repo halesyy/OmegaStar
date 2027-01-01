@@ -378,7 +378,6 @@ mod tests {
         assert_eq!(imports, full[..2]);
         let settings = |skills| crate::claude::render_settings(&Default::default(), skills, &HashSet::new(), &[], &dir);
         assert_eq!(settings(&full), settings(&names));
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

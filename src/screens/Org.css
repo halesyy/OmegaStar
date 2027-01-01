@@ -45,9 +45,8 @@
 .orow-name { font-size: var(--t-base); font-weight: 600; letter-spacing: -0.008em; line-height: 18px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .orow-line { font-size: var(--t-sm); line-height: 16px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .orow-live { color: var(--live-text); font-weight: 500; }
-.orow-wait { color: var(--ink-2); font-weight: 500; }
+.orow-wait, .orow-warn { color: var(--ink-2); font-weight: 500; }
 .orow-attn, .orow-fail { color: var(--err-text); font-weight: 500; }
-.orow-warn { color: var(--ink-2); font-weight: 500; }
 .orow-first .name-last { display: none; }
 /* The open person: the inverted row, their state keeping its colour. */
 .orow-on, .orow-on:hover { background: var(--sel); }
@@ -91,7 +90,7 @@
 .org-empty-you { width: 248px; height: 58px; flex: none; margin-top: auto; }
 .org-empty-stem { flex: none; width: 0; height: 28px; border-left: 1px dashed var(--line-strong); }
 .org-empty-slot {
-  width: min(480px, 100%); margin-bottom: auto; display: flex; flex-direction: column; padding: 24px 24px 24px; text-align: left;
+  width: min(480px, 100%); margin-bottom: auto; display: flex; flex-direction: column; padding: 24px; text-align: left;
   border-radius: var(--r-card); box-shadow: inset 0 0 0 1px var(--line-strong); background: var(--surface);
 }
 .org-empty-title { font-variation-settings: var(--display); font-size: var(--t-lg); font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; color: var(--ink); }

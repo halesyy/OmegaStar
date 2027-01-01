@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
+import { UBUNTU_LINK } from "../src/lib/claudeCode.ts";
 
 const source = (name) => readFileSync(new URL("../" + name, import.meta.url), "utf8");
 const types = ts.createSourceFile("types.ts", source("src/api/types.ts"), ts.ScriptTarget.Latest, true);
@@ -29,6 +30,6 @@ test("desktop commands and their arguments match the typed preview contract", ()
 });
 
 test("the words that link to Settings are in what the office says when Ubuntu stops a run", () => {
-  const link = source("src/lib/claudeCode.ts").match(/UBUNTU_LINK = "(.+)"/)[1];
-  assert.ok(source("src-tauri/src/codex/ubuntu.rs").includes(`format!("Ubuntu stopped {first_name} from starting. ${link}, then retry.")`));
+  const stopped = source("src-tauri/src/codex/ubuntu.rs").match(/fn stopped\b.*?\n}/s)?.[0];
+  assert.ok(UBUNTU_LINK && stopped?.includes(UBUNTU_LINK), `Missing Settings link text: ${UBUNTU_LINK}`);
 });

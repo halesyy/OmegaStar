@@ -395,7 +395,7 @@ pub fn user_line(text: &str) -> String {
     format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": text } }))
 }
 
-/// `user_line` tagged `id`, which Claude Code echoes back when it takes the message (`Parsed::replayed`).
+/// `user_line` tagged `id`, which Claude Code echoes back when it takes the message (`Update::replayed`).
 pub fn steer_line(text: &str, id: &str) -> String {
     format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": text }, "uuid": id }))
 }

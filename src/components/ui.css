@@ -24,7 +24,6 @@
 .av-dot-attention { background: var(--err); }
 .av-dot-queued { background: var(--av-ring, var(--surface)); box-shadow: 0 0 0 2px var(--av-ring, var(--surface)), inset 0 0 0 1.5px var(--muted); }
 
-.state-pill { gap: 6px; }
 .state-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .pill-live .state-dot { background: var(--live); }
 .pill-err .state-dot { background: var(--err); }
@@ -74,7 +73,7 @@
   font-size: 13px; font-weight: 550; line-height: 1.4; box-shadow: var(--shadow-float);
   animation: m-drop-in var(--d-arrive) var(--ease-arrive) both;
 }
-.toast:has(.toast-action) { padding-right: 6px; }
+.toast:has(.toast-action, .toast-close) { padding-right: 6px; }
 .toast > svg { flex: none; color: var(--sel-live); }
 .toast-err > svg { color: var(--sel-attn); }
 .toast-action {
@@ -83,7 +82,6 @@
 }
 .toast-action:hover { background: color-mix(in oklab, var(--sel-ink) 12%, transparent); }
 /* A failure stays until it is read: its close sits at the end, after any action. */
-.toast:has(.toast-close) { padding-right: 6px; }
 .toast-close {
   flex: none; width: 28px; height: 28px; margin-left: auto; border-radius: var(--r-inner); display: inline-grid; place-items: center;
   color: var(--sel-muted); transition: background var(--d-ui) var(--ease), color var(--d-ui) var(--ease);
@@ -132,9 +130,6 @@
 .psec-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; letter-spacing: -0.005em; color: var(--ink); }
 .psec-count { font-size: var(--t-sm); font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
 .psec-action { flex: none; display: flex; align-items: center; gap: 8px; }
-/* A list of rows inside a section: hairlines between rows, none around them. */
-.plist { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
-.plist > * { border-bottom: 1px solid var(--line); }
 
 /* ------------------------------------------------ menu (inside a popover) */
 .popover:has(> .menu) { padding: 4px; }
@@ -163,7 +158,6 @@
 .error-note-block > svg { margin-top: 2px; }
 .error-note-title { font-size: var(--t-base); font-weight: 650; color: var(--ink); line-height: 1.35; }
 .error-note-text { margin-top: 2px; font-size: 13px; color: var(--muted); line-height: 1.45; }
-
 
 /* ---------------------------------------------------------------- overlay: an image or a page, full-window */
 .overlay {

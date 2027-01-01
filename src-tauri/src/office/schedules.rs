@@ -9,8 +9,30 @@ const MAX_OPEN_CHECKS: usize = 1000;
 /// Days a pull request watch waits before it comes due as a plain check: a pull request nobody merged or closed in a
 /// month is one to look at yourself.
 const PR_WATCH_DAYS: i64 = 30;
-/// What the schedule tool tells an employee whose routine runs more often than hourly on a heavier model.
-const LIGHT_MODEL_TIP: &str = "This routine runs more often than hourly. If each run is a simple check, set model \"haiku\" and effort \"low\" on it: it costs a fraction and finishes sooner.";
+const LIGHT_MODEL_TIP: &str = "This routine runs more often than hourly. For a simple check, use effort \"low\". With Claude Code, consider model \"haiku\".";
+
+/// A check, wait or pull request watch starts open and counts toward the same limit.
+/// Call only after looking for a match so an existing check can still move at the limit.
+fn new_check(open: &[Check], caller: &Employee, run_id: &str, what: String, how: String, at: Ts, due_at: Ts) -> Result<Check> {
+    if open.len() >= MAX_OPEN_CHECKS {
+        return Err(AppError::conflict(format!("you already hold {MAX_OPEN_CHECKS} open checks: close some with check_done before adding more")));
+    }
+    Ok(Check {
+        id: uuid::Uuid::new_v4().to_string(),
+        employee_id: caller.id.clone(),
+        what,
+        how,
+        due_at,
+        state: CheckState::Open,
+        created_at: at,
+        run_id: Some(run_id.to_string()),
+        closed_at: None,
+        result: None,
+        pr: None,
+        wait: None,
+        work: None,
+    })
+}
 
 impl Office {
     /// `s` as it is shown: with its next slot, and what its condition came to since it was set.
@@ -39,7 +61,7 @@ impl Office {
                 None => None,
             };
             // Re-timing the weekly review keeps it the review, and a routine a manager set stays theirs.
-            let review = existing.as_ref().map(|(o, _)| o.review).unwrap_or(false);
+            let review = existing.as_ref().is_some_and(|(o, _)| o.review);
             let set_by_manager = existing.as_ref().is_some_and(|(o, _)| o.set_by_manager);
             let unattended = existing.as_ref().is_some_and(|(o, _)| o.unattended);
             let office = existing.as_ref().is_some_and(|(o, _)| o.office);
@@ -405,29 +427,15 @@ impl Office {
                     let doing = db.run(run_id)?.and_then(|r| r.run.check_id().map(String::from));
                     match open.iter().find(|c| c.pr.is_none() && c.wait.is_none() && Some(&c.id) != doing.as_ref() && same_check(&c.what, &what)) {
                         Some(c) => {
-                            let c = Check { due_at, work: named.or(c.work.clone()), ..c.clone() };
+                            let mut c = c.clone();
+                            c.due_at = due_at;
+                            c.work = named.or(c.work);
                             db.save_check(&c)?;
                             (c, "You already had this check open, so it moved to the new date instead of adding another. ")
                         }
                         None => {
-                            if open.len() >= MAX_OPEN_CHECKS {
-                                return Err(AppError::conflict(format!("you already hold {MAX_OPEN_CHECKS} open checks: close some with check_done before adding more")));
-                            }
-                            let c = Check {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                employee_id: caller.id.clone(),
-                                what,
-                                how,
-                                due_at,
-                                state: CheckState::Open,
-                                created_at: at,
-                                run_id: Some(run_id.to_string()),
-                                closed_at: None,
-                                result: None,
-                                pr: None,
-                                wait: None,
-                                work: named.or(db.default_work(run_id)?),
-                            };
+                            let mut c = new_check(&open, caller, run_id, what, how, at, due_at)?;
+                            c.work = named.or(db.default_work(run_id)?);
                             db.save_check(&c)?;
                             (c, "")
                         }
@@ -436,8 +444,7 @@ impl Office {
             }
         };
         self.sink().org_changed();
-        let mut note = String::new();
-        note.push_str(said);
+        let mut note = String::from(said);
         if c.due_at > at {
             note.push_str("On its due date OmegaStar starts a quiet run of yours to do it, or brings it back into this conversation if you set it in one that is still open. ");
         }
@@ -488,7 +495,9 @@ impl Office {
             let open = db.checks(&caller.id, Some(CheckState::Open))?;
             match open.iter().find(|c| c.waiting() && same_check(&c.what, &what)) {
                 Some(c) => {
-                    let mut c = Check { due_at, work: named.or(c.work.clone()), ..c.clone() };
+                    let mut c = c.clone();
+                    c.due_at = due_at;
+                    c.work = named.or(c.work);
                     if let (Some(look), Some(w)) = (look, c.wait.as_mut()) {
                         w.look = look;
                     }
@@ -496,24 +505,9 @@ impl Office {
                     (c, true)
                 }
                 None => {
-                    if open.len() >= MAX_OPEN_CHECKS {
-                        return Err(AppError::conflict(format!("you already hold {MAX_OPEN_CHECKS} open checks: close some with check_done before adding more")));
-                    }
-                    let c = Check {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        employee_id: caller.id.clone(),
-                        what,
-                        how,
-                        due_at,
-                        state: CheckState::Open,
-                        created_at: at,
-                        run_id: Some(run_id.to_string()),
-                        closed_at: None,
-                        result: None,
-                        pr: None,
-                        wait: Some(Wait { look: look.unwrap_or(true), ..Wait::default() }),
-                        work: named.or(db.default_work(run_id)?),
-                    };
+                    let mut c = new_check(&open, caller, run_id, what, how, at, due_at)?;
+                    c.wait = Some(Wait { look: look.unwrap_or(true), ..Wait::default() });
+                    c.work = named.or(db.default_work(run_id)?);
                     db.save_check(&c)?;
                     (c, false)
                 }
@@ -613,25 +607,12 @@ impl Office {
             if let Some(c) = open.iter().find(|c| watches(c, &pr, now())) {
                 return Ok(json!({ "check": c, "note": "You already have this pull request watched, so nothing was added." }));
             }
-            if open.len() >= MAX_OPEN_CHECKS {
-                return Err(AppError::conflict(format!("you already hold {MAX_OPEN_CHECKS} open checks: close some with check_done before adding more")));
-            }
             let at = now();
-            let c = Check {
-                id: uuid::Uuid::new_v4().to_string(),
-                employee_id: caller.id.clone(),
-                what: format!("Was pull request {} merged or closed?", pr.name()),
-                how: format!("OmegaStar watches {} with the GitHub CLI and brings this back as soon as it is merged or closed. If neither has happened by now, look at it yourself.", pr.url()),
-                due_at: at + chrono::Duration::days(PR_WATCH_DAYS),
-                state: CheckState::Open,
-                created_at: at,
-                run_id: Some(run_id.to_string()),
-                closed_at: None,
-                result: None,
-                pr: Some(PrWatch { url: pr.url(), ended: None }),
-                wait: None,
-                work: db.default_work(run_id)?,
-            };
+            let what = format!("Was pull request {} merged or closed?", pr.name());
+            let how = format!("OmegaStar watches {} with the GitHub CLI and brings this back as soon as it is merged or closed. If neither has happened by now, look at it yourself.", pr.url());
+            let mut c = new_check(&open, caller, run_id, what, how, at, at + chrono::Duration::days(PR_WATCH_DAYS))?;
+            c.pr = Some(PrWatch { url: pr.url(), ended: None });
+            c.work = db.default_work(run_id)?;
             db.save_check(&c)?;
             c
         };
@@ -687,6 +668,8 @@ impl Office {
 pub(super) fn for_agent(s: &Schedule, tz: &chrono_tz::Tz) -> Result<Value> {
     let mut v = serde_json::to_value(s)?;
     if let Some(o) = v.as_object_mut() {
+        o.remove("setByManager");
+        o.remove("unattended");
         o.remove("conditionLog");
         if s.condition.is_some() {
             o.insert("conditionResults".into(), condition_line(s.condition_log.as_ref(), tz).into());
@@ -836,8 +819,7 @@ fn more_than_hourly<Tz: chrono::TimeZone>(cron: &str, after: Ts, tz: &Tz) -> boo
     next.windows(2).any(|w| w[1] - w[0] < chrono::Duration::hours(1))
 }
 
-/// What the schedule tool adds for a routine that runs more often than hourly on a model heavier than Haiku,
-/// its slots counted in `tz`.
+/// Suggest a lighter configuration for frequent routines unless they already specify Haiku.
 pub(super) fn light_model_tip(s: &Schedule, tz: &chrono_tz::Tz) -> Option<&'static str> {
     let light = s.model.as_deref().is_some_and(|m| m.to_ascii_lowercase().contains("haiku"));
     (!light && more_than_hourly(&s.cron, now(), tz)).then_some(LIGHT_MODEL_TIP)
@@ -2010,19 +1992,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
         assert!(!r.instruction.contains("propose_changes"), "a review cannot propose: only a tidy can");
 
         // Re-timing keeps it the review.
-        let draft = ScheduleDraft {
-            id: Some(r.id.clone()),
-            employee_id: ada.id.clone(),
-            label: r.label.clone(),
-            cron: "0 8 * * 1".into(),
-            instruction: r.instruction.clone(),
-            enabled: true,
-            quiet: false,
-            model: None,
-            effort: None,
-            active_hours: false,
-            condition: None,
-        };
+        let draft = ScheduleDraft { cron: "0 8 * * 1".into(), ..r.draft() };
         assert!(office.save_schedule(draft).unwrap().review);
 
         office.seed_reviews().unwrap();

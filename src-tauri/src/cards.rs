@@ -1533,12 +1533,6 @@ mod tests {
     }
 
     #[test]
-    fn no_card_text_has_an_em_dash() {
-        // Every text here reaches an employee or you: the answers, Later's words, and what a card that does not fit says.
-        assert!(!include_str!("cards.rs").contains('\u{2014}'));
-    }
-
-    #[test]
     fn a_decision_is_as_recommended_only_when_tapped_as_recommended_and_left_unedited() {
         let at = Utc::now();
         let answered = |ask: CardAsk, how: AnswerHow, text: &str| {

@@ -223,8 +223,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_path_on_another_computer_is_never_read() {
-        let dir = temp_path("share");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::fixtures::temp_dir("share");
         fs::write(dir.join("shot.png"), b"png").unwrap();
         let share = crate::fixtures::as_share(&dir.join("shot.png"));
         let slashes = share.replace('\\', "/");
@@ -235,7 +234,6 @@ mod tests {
         let page = format!("<img src=\"{share}\"><img src=\"{slashes}\"><img src=\"\\\\?\\UNC{}\">", &share[1..]);
         let shown = inline_images(&page);
         let kept = report_path(&format!(r"\\?\UNC{}", &share[1..]));
-        let _ = fs::remove_dir_all(&dir);
         assert!(let_through.is_empty(), "{let_through:?}");
         assert_eq!(shown, page);
         assert!(kept.is_ok(), "a card's file in a folder on a share");
@@ -243,7 +241,7 @@ mod tests {
 
     #[test]
     fn a_missing_path_with_encoded_spaces_is_found_decoded() {
-        let dir = crate::fixtures::temp_path("paths");
+        let dir = temp_path("paths");
         fs::create_dir_all(dir.join("Application Support")).unwrap();
         let shot = dir.join("Application Support").join("before after.png");
         fs::write(&shot, b"png").unwrap();
@@ -269,7 +267,6 @@ mod tests {
             gone = dir.join("gone.png").display()
         );
         let out = inline_images(&html);
-        let _ = fs::remove_dir_all(&dir);
         assert_eq!(out.matches(data).count(), 3, "src, url() and a script string: {out}");
         assert!(out.contains(&format!("<img src=\"{data}\" alt=\"it's here\">")), "{out}");
         assert!(out.contains(&format!("url({data})")), "{out}");
@@ -284,7 +281,6 @@ mod tests {
         fs::write(dir.join("real.md"), "private").unwrap();
         std::os::unix::fs::symlink(dir.join("real.md"), dir.join("link.md")).unwrap();
         let (real, link) = (read_file(&dir.join("real.md"), 10), read_file(&dir.join("link.md"), 10));
-        let _ = fs::remove_dir_all(&dir);
         assert_eq!(real.unwrap(), Some(b"private".to_vec()));
         assert!(link.unwrap_err().message.starts_with("Nothing is at"));
     }

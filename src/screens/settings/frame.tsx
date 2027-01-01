@@ -48,7 +48,7 @@ export function SettingsLoading() {
   return (
     <div className="set-page set-loading" aria-busy="true" aria-label="Loading settings">
       <div className="set-main">
-        <div className="set-groups">
+        <div>
           {LOADING.map(([t, s], i) => (
             <div key={i} className="set-group">
               <div className="set-group-head">

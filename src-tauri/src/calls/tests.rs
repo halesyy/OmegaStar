@@ -405,18 +405,24 @@ async fn unlinking_the_phone_ends_its_call_and_frees_the_line() {
     assert_eq!(calls.ring(ada(), "reuben", "The sale".into(), "run-1".into(), "Hi.".into()).await.err(), Some(Why::NoPhone));
 }
 
-#[tokio::test]
-async fn a_voice_that_crashes_ends_its_call_and_the_employee_is_told() {
-    let (f, _, remote, mut app) = linked("call-crash").await;
+/// Answer a call whose voice runs in a separate process.
+async fn answered_call(dir: &Path, remote: Remote, app: &mut Phone) -> (Calls, Live, Handset) {
     app.rings_at("r1").await;
-    let calls = Calls::new(remote, Arc::new(Apart(f.dir.clone())), f.dir.clone(), "1.0.0".into());
+    let calls = Calls::new(remote, Arc::new(Apart(dir.into())), dir.into(), "1.0.0".into());
     let mut live = calls.ring(ada(), "stand-in", "The sale".into(), "run-1".into(), "Hi.".into()).await.ok().unwrap();
-    let mut phone = Handset::join(&f.dir).await;
+    let mut phone = Handset::join(dir).await;
     phone.rings().await;
     phone.pick_up(false).await;
     phone.until_quiet().await;
     phone.say().await;
     assert!(matches!(action(&mut live).await, Action::Answer(Answer::Said { .. })));
+    (calls, live, phone)
+}
+
+#[tokio::test]
+async fn a_voice_that_crashes_ends_its_call_and_the_employee_is_told() {
+    let (f, _, remote, mut app) = linked("call-crash").await;
+    let (calls, mut live, mut phone) = answered_call(&f.dir, remote, &mut app).await;
     write(&live, "Crash.");
     assert_eq!(phone.until_end().await, Ending::Failed);
     let Action::Over(Some(told)) = action(&mut live).await else { panic!("the run is told") };
@@ -428,15 +434,7 @@ async fn a_voice_that_crashes_ends_its_call_and_the_employee_is_told() {
 #[tokio::test]
 async fn turning_calls_off_says_goodbye_and_leaves_nothing_running() {
     let (f, _, remote, mut app) = linked("call-off").await;
-    app.rings_at("r1").await;
-    let calls = Calls::new(remote, Arc::new(Apart(f.dir.clone())), f.dir.clone(), "1.0.0".into());
-    let mut live = calls.ring(ada(), "stand-in", "The sale".into(), "run-1".into(), "Hi.".into()).await.ok().unwrap();
-    let mut phone = Handset::join(&f.dir).await;
-    phone.rings().await;
-    phone.pick_up(false).await;
-    phone.until_quiet().await;
-    phone.say().await;
-    assert!(matches!(action(&mut live).await, Action::Answer(Answer::Said { .. })));
+    let (calls, mut live, mut phone) = answered_call(&f.dir, remote, &mut app).await;
     calls.stop();
     assert_eq!(phone.until("say").await["text"], "Calls were just turned off, so I have to go.");
     assert_eq!(phone.until_end().await, Ending::Done);

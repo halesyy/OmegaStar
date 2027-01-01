@@ -54,8 +54,6 @@ async fn an_assignment_keeps_its_settings_on_claim_retry_and_reopen() {
         let next = queue(&office, &employee, task("Next assignment"), None, RunState::Queued);
         assert_eq!(office.gather(&next, "new").unwrap().harness, other);
         office.shutdown();
-        drop(office);
-        let _ = fs::remove_dir_all(dir);
     }
 }
 
@@ -126,8 +124,6 @@ async fn isolated_live_procedures() {
         assert!(artifact.contains("703") && artifact.contains("E8"));
         assert!(events.iter().any(|ev| matches!(ev, RunEvent::Text { text } if text.contains("703") && text != &report)), "{harness:?} progress");
         assert!(finished.title.is_some(), "{harness:?} could not name the thread");
-        drop(office);
-        let _ = fs::remove_dir_all(dir);
     }
 }
 
@@ -247,8 +243,6 @@ async fn retry_keeps_its_provider_hold_and_its_place_in_the_session() {
         assert_eq!(claimed[0].id, different.id);
         assert_eq!(office.run(&later.id).unwrap().state, RunState::Queued);
         office.shutdown();
-        drop(office);
-        let _ = fs::remove_dir_all(dir);
     }
 }
 
@@ -285,7 +279,6 @@ fn scheduled_choices_and_permission_ceilings_survive_a_retry() {
 fn a_live_card_answer_is_pending_until_acknowledged() {
     for provider in [Harness::Claude, Harness::Codex] {
         let dir = temp_dir("pending-card");
-        fs::create_dir_all(&dir).unwrap();
         let path = dir.join("transcript.jsonl");
         let (input, mut messages) = tokio::sync::mpsc::unbounded_channel();
         let mut active =
@@ -305,7 +298,5 @@ fn a_live_card_answer_is_pending_until_acknowledged() {
         let log = format!("{log}{}\n", harness::omega_line(&RunEvent::Heard { id }));
         assert!(harness::unheard(&log).is_empty());
         assert_eq!(harness::heard(&log), [text]);
-        drop(active);
-        let _ = fs::remove_dir_all(dir);
     }
 }

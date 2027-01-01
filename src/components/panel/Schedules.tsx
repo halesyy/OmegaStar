@@ -150,7 +150,7 @@ function PastRuns({ label, runs, words, employees, people }: { label: string; ru
   const last = runs.find((r) => !isLive(r));
   const now = useNow(60_000, runs.length > 0);
   const did = words ? <RoutineWords parts={words} /> : null;
-  if (!runs.length) return did ?? <p className="sched-last sched-last-none">Not run yet</p>;
+  if (!runs.length) return did ?? <p className="sched-last">Not run yet</p>;
   const inSight = words?.some((p) => p.bad);
   const wrong = wentWrong(runs);
   const when = live ? (live.state === "queued" ? "Up next" : "Running now") : last ? `Last run ${relTime(last.endedAt ?? last.startedAt ?? last.createdAt, now)}` : "";

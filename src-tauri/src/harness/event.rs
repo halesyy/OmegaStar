@@ -97,6 +97,20 @@ pub struct Update {
     pub helpers: Option<Vec<Helper>>,
 }
 
+impl Update {
+    /// Keep the visible result in sync with the outcome used to settle the run.
+    pub(crate) fn record_outcome(&mut self, outcome: Outcome) {
+        self.events.push(RunEvent::Result {
+            ok: outcome.ok,
+            text: outcome.text.clone(),
+            turns: outcome.turns,
+            duration_ms: outcome.duration_ms,
+            notice: outcome.notice,
+        });
+        self.outcome = Some(outcome);
+    }
+}
+
 /// A background job of the run Claude Code keeps working after the turn that started it: a sub-agent, a monitor
 /// or a shell command.
 #[derive(Debug, Clone, PartialEq)]
@@ -142,6 +156,14 @@ pub(crate) fn display_path(path: &str, home: &Path) -> String {
         }
     }
     path
+}
+
+pub(crate) fn tool_call(call: &Value, home: &Path) -> RunEvent {
+    RunEvent::ToolCall {
+        id: call["id"].as_str().unwrap_or_default().into(),
+        tool: call["name"].as_str().unwrap_or_default().into(),
+        brief: tool_brief(&call["input"], home),
+    }
 }
 
 pub(crate) fn tool_brief(input: &Value, home: &Path) -> String {

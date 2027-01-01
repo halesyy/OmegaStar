@@ -54,16 +54,16 @@ pub fn own_calls(transcript: &str) -> Vec<(String, Value)> {
             attempt += u32::from(v["event"]["type"] == "attempt");
             continue;
         }
-        let blocks = v["message"]["content"].as_array().cloned().unwrap_or_default();
+        let blocks = v["message"]["content"].as_array().into_iter().flatten();
         match v["type"].as_str() {
             Some("assistant") => {
-                for b in blocks.into_iter().filter(|b| b["type"] == "tool_use") {
+                for b in blocks.filter(|b| b["type"] == "tool_use") {
                     let call = (b["name"].as_str().unwrap_or("").to_string(), b["input"].clone());
                     calls.push(((attempt, b["id"].as_str().unwrap_or("").to_string()), call));
                 }
             }
             Some("user") => {
-                for b in blocks.iter().filter(|b| b["type"] == "tool_result" && b["is_error"].as_bool().unwrap_or(false)) {
+                for b in blocks.filter(|b| b["type"] == "tool_result" && b["is_error"] == true) {
                     failed.insert((attempt, b["tool_use_id"].as_str().unwrap_or("").to_string()));
                 }
             }
@@ -131,11 +131,11 @@ fn omega_events(transcript: &str) -> impl Iterator<Item = RunEvent> + '_ {
 
 /// The session's running total that the transcript's last top-level result reported.
 pub fn last_total(transcript: &str) -> Option<f64> {
-    json_lines_with(transcript, "\"total_cost_usd\"").filter(|v| v["type"] == "result" && !is_nested(v)).filter_map(|v| v["total_cost_usd"].as_f64()).last()
+    json_lines_with(transcript, "\"total_cost_usd\"").rev().filter(|v| v["type"] == "result" && !is_nested(v)).find_map(|v| v["total_cost_usd"].as_f64())
 }
 
 /// The lines holding `needle` that parse as JSON, so a long transcript is not parsed whole.
-fn json_lines_with<'a>(transcript: &'a str, needle: &'a str) -> impl Iterator<Item = Value> + 'a {
+fn json_lines_with<'a>(transcript: &'a str, needle: &'a str) -> impl DoubleEndedIterator<Item = Value> + 'a {
     transcript.lines().filter(move |l| l.contains(needle)).filter_map(|l| serde_json::from_str::<Value>(l).ok())
 }
 

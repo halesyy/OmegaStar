@@ -7,7 +7,7 @@ import { ChatDecision } from "./ChatDecision";
 import { backDay, onCard, undoAnswer, usePendingAnswers, type PendingAnswer } from "../../lib/cardAnswers";
 import { splitFrontmatter } from "../../lib/frontmatter";
 import { registerEditBox, saveBox, saveEdit } from "../../lib/cardEdits";
-import { dateLong, firstName, MOD, relTime } from "../../lib/format";
+import { firstName, MOD } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { openInApp, textFile } from "../../lib/reader";
 import { isOpen } from "../../lib/threads";
@@ -24,9 +24,6 @@ function keepIds(text: string): ReactNode {
   const parts = text.split(ID_PATTERN);
   return parts.length === 1 ? text : parts.map((p, i) => (i % 2 ? <span key={i} className="nowrap">{p}</span> : p));
 }
-
-/** What an open card needs from you, in a word, as its lead. */
-const NEEDS: Partial<Record<Card["ask"]["type"], string>> = { choices: "Needs your decision", items: "Needs your OK", task: "Needs you to do this", chore: "Needs you to do this", question: "Needs your answer" };
 
 /** What became of an answered card, as one line. */
 function answered(c: Card, a: CardAnswer): string {
@@ -59,43 +56,25 @@ export function RunCards({ run, e }: { run: Run; e: EmployeeView }) {
   </>;
 }
 
-/** Cards of run `runId`, each with what it is about first (a draft, a video, files to compare), then its question and
- *  the answer built in. `index`: the card's place in the run's cards. `working`: the run is still working, so they take
- *  no answer yet. */
-export function CardList({ runId, cards, e, working, onAnswer, lead = false }: {
+/** A run's parked cards, each with its work, question and answer controls. */
+export function CardList({ runId, cards, e, working, onAnswer }: {
   runId: string;
   cards: { card: Card; index: number }[];
   e: EmployeeView;
   working: boolean;
-  /** Resolves false when the answer did not go (taken back, or it failed). */
   onAnswer: (index: number, reply: CardReply) => Promise<void | boolean>;
-  /** Lead each open card with what it needs from you, in coral: the strongest mark in its turn (a thread), under the
-   *  work it is about, so the question sits directly over its options. */
-  lead?: boolean;
 }) {
-  const pending = usePendingAnswers();
-  return cards.map(({ card: c, index }) => {
-    const open = (isOpen(c) || c.parked) && !pending.some(onCard(runId, index));
-    const needs = lead && open ? NEEDS[c.ask.type] : undefined;
-    return (
-      <div key={index} className={`card-ask cv-ask ${lead ? (open ? "cv-ask-open" : "cv-ask-done") : ""} ${lead && c.ask.type === "news" ? "cv-ask-news" : ""}`}>
-        <CardWork card={c} runId={runId} index={index} name={firstName(e.name)} working={working} />
-        {needs ? <div className="cv-needs"><span className="dot dot-attn" />{needs}</div> : null}
-        <div className="card-q">{keepIds(c.message)}</div>
-        {c.why ? <div className="card-why">{keepIds(c.why)}</div> : null}
-        {lead && c.saidAt ? <span className="cv-when" title={dateLong(c.saidAt)}>{relTime(c.saidAt)}</span> : null}
-        <CardView card={c} runId={runId} index={index} e={e} working={working} onAnswer={(reply) => onAnswer(index, reply)} />
-      </div>
-    );
-  });
+  return cards.map(({ card, index }) => (
+    <div key={index} className="cv-ask">
+      <CardWork card={card} runId={runId} index={index} name={firstName(e.name)} working={working} />
+      <div className="card-q">{keepIds(card.message)}</div>
+      {card.why ? <div className="card-why">{keepIds(card.why)}</div> : null}
+      <CardView card={card} runId={runId} index={index} e={e} working={working} onAnswer={(reply) => onAnswer(index, reply)} />
+    </div>
+  ));
 }
 
-/** A card's answer built in, under the link, images and proposal it is about if it has them (its files go above its
- *  question, in `CardWork`): buttons for a
- *  decision, a tick list, Done for a blocker or your own words for a fact. News can be archived. An answer offers
- *  Undo, until it goes; once answered, one line on what you did. `index`: its place in run `runId`'s cards.
- *  `working`: the run is still working, so the card takes no answer until it finishes. Later belongs to what holds the
- *  card (the thread, the Inbox item), never to the card. */
+/** Answer controls and the record of a pending or completed answer. The Inbox handles Later. */
 export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot, compact = false, under, inBar = false }: {
   /** With `actionsSlot`, a choice is answered in the answer row alone: the pick first, the other choices beside it,
    *  and no rows to choose from on the page. */
@@ -129,10 +108,10 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
     const said = going ? going.said : card.answer?.how === "tapped" ? card.answer.text : null;
     const chosen = ask.type === "choices" && said !== null ? ask.choices.indexOf(said) : -1;
     return (
-      <div className="cv-card cv-card-done">
+      <div className="cv-card">
         {about}
         {chosen >= 0 && ask.type === "choices" ? (
-          <div className="card-choices card-record" aria-label="Your answer">
+          <div className="card-choices" aria-label="Your answer">
             {ask.choices.map((c, i) => (
               <span key={i} className={`card-opt ${i === chosen ? "card-chosen" : ""}`}>{i === chosen ? <Icon name="check" size={13} /> : null}{c}</span>
             ))}
@@ -251,17 +230,16 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
       );
     }
   };
-  const proposal = card.proposal;
-  // The buttons go to the slot when there is one; the steps, the list and the Reply line stay with the card.
+  // Tasks, lists and choices place their own buttons in the slot so their content stays on the card.
   const answerEl = answer();
-  const split = ask.type === "task" || (ask.type === "choices" && !!actionsSlot);
+  const split = ask.type === "task" || ask.type === "items" || ask.type === "choices";
   if (compact) return <div className="cv-card">{answerEl}</div>;
   return (
     <div className="cv-card">
       {about}
-      <CardProposal proposal={proposal} />
+      <CardProposal proposal={card.proposal} />
       {working ? <p className="card-wait">Waiting for {name} to finish</p> : null}
-      {ask.type === "items" || split ? answerEl : toSlot(answerEl)}
+      {split ? answerEl : toSlot(answerEl)}
     </div>
   );
 }
@@ -373,7 +351,7 @@ function Sending({ p, short = false }: { p: PendingAnswer; short?: boolean }) {
 
 /** A press on a line's disabled button (a second click while it sends) leaves the typing focus in the line; the
  *  enabled ones put it back themselves. */
-export const keepFocus = (ev: PointerEvent) => { if (ev.target instanceof Element && ev.target.closest("button:disabled")) ev.preventDefault(); };
+const keepFocus = (ev: PointerEvent) => { if (ev.target instanceof Element && ev.target.closest("button:disabled")) ev.preventDefault(); };
 
 /** Existing fact requests still accept a direct answer. Questions and feedback go through Discuss. */
 function CardText({ text, setText, sending, onText }: {
@@ -684,7 +662,7 @@ function ItemRow({ item, runId, index, file, under, verb, name, open, setOpen, e
   const about = item.about ?? (open ? null : item.text);
   const opens = open ? "Close" : editable ? "Read or edit" : "Read";
   return (
-    <li ref={row} className={`card-item ${ticked ? "card-item-on" : ""} ${open ? "card-item-open" : ""}`} tabIndex={0} onKeyDown={onKey}>
+    <li ref={row} className={`card-item ${open ? "card-item-open" : ""}`} tabIndex={0} onKeyDown={onKey}>
       <div className="card-item-row" onClick={() => setOpen(!open)}>
         <label className="card-check" onClick={(ev) => ev.stopPropagation()}>
           <input type="checkbox" tabIndex={-1} checked={ticked} disabled={sending} aria-label={`${verb} ${item.id}`} onChange={onTick} />

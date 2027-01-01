@@ -1077,7 +1077,6 @@ mod tests {
     /// puts back once the tidy deletes the rule).
     async fn put_back_after(rule: &str, tidied_days: i64, deleted_days: i64) -> (usize, Vec<tidy::Written>, Vec<String>) {
         let dir = temp_path(&format!("tidy-put-back-{tidied_days}-{deleted_days}"));
-        let _ = fs::remove_dir_all(&dir);
         let e = Employee { auto_tidy: true, ..fixtures::employee() };
         let t = now();
         let mut last = Run::new(&e.id, RunKind::Tidy { reason: TidyReason::Auto, signature: vec![], plan: None }, "Tidy your skills.".into(), t - chrono::Duration::days(tidied_days));
@@ -1102,8 +1101,6 @@ mod tests {
         let may_go = lock(&office.0.active)[&tidy.id].unattended.clone();
         let snap = |text: &str| crate::own_skills::Snapshot::from([(("ops".to_string(), "SKILL.md".to_string()), text.to_string())]);
         let restored = tidy::dropped(&snap(&with), &snap(&without), &[], &may_go).into_iter().map(|l| l.line).collect();
-        drop(office);
-        let _ = fs::remove_dir_all(&dir);
         (listed, may_go, restored)
     }
 

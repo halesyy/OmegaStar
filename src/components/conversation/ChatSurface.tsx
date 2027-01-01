@@ -277,7 +277,7 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
           if (!pin) return;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
         }}>
-        <div className="chat-scroll-inner">
+        <div>
           {children}
           <div ref={spacer} className="chat-land" aria-hidden />
         </div>

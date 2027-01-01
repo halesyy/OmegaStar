@@ -10,7 +10,7 @@ import { toast } from "./toasts";
 export type Query<T> = { data: T | undefined; error: string | null; loading: boolean; reload: () => void; set: (v: T) => void };
 
 /** Which of an event's firings a query refetches for; every one of an event left out. */
-export type Only = { [E in EventName]?: (payload: Events[E]) => boolean };
+type Only = { [E in EventName]?: (payload: Events[E]) => boolean };
 
 /** The last answer of each query that asked to `keep` it. */
 const kept = new Map<string, unknown>();

@@ -119,7 +119,7 @@ function Held({ value, longest, icon }: { value: string; longest: string; icon?:
   return (
     <span className="ob-held">
       <span className="ob-held-size" aria-hidden>{longest}{icon}</span>
-      <span className="ob-held-now"><Word value={value} />{icon}</span>
+      <span><Word value={value} />{icon}</span>
     </span>
   );
 }
@@ -579,7 +579,7 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
         </div>
       </aside>
       <main ref={mainRef} className="ob-main enter-rise">
-        <div ref={pageRef} className="pagecol ob-page">
+        <div ref={pageRef} className="pagecol">
           {/* The title and its one-line intro hold still; only the form under them scrolls. */}
           <div className="ob-top">
             <PageHeader title="Set up your company" />
@@ -611,7 +611,7 @@ export function Onboarding({ initial, onDone }: { initial: SetupStatus; onDone: 
 
                 {/* The setting sits with what you must answer; the optional block comes last, so a short window cuts
                     through it and the page plainly carries on. */}
-                <div className="ob-bg">
+                <div>
                   <div className="ob-bg-row">
                     <div className="ob-bg-text">
                       <span className="ob-bg-title">Start OmegaStar at login</span>

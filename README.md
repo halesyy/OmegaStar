@@ -193,7 +193,7 @@ npm run tauri dev
 
 `npm run tauri build` makes installers for your platform.
 
-`npm run dev` runs a browser preview with a made-up office. Open http://localhost:1420 to see it.
+`npm run dev` runs a browser preview with a made-up office at http://localhost:1420. Use [the component gallery](http://localhost:1420/?preview=parts) to check shared controls or pick a `?preview=` scenario from [the preview transport](src/preview/transport.ts). The desktop app uses the Rust backend.
 
 To run the tests and build checks, start in the repo root.
 
@@ -207,6 +207,8 @@ cargo test --locked
 cargo clippy --all-targets --locked -- -D warnings
 cargo build --locked
 ```
+
+CI also runs `shellcheck scripts/*.sh` on Linux and `bash scripts/office-copy.test.sh` on macOS from the repo root. The copy test builds a temporary office with sample data.
 
 Your office is the folder where OmegaStar keeps its data. It's `~/Library/Application Support/OmegaStar` on macOS, `%APPDATA%\OmegaStar` on Windows or `~/.local/share/OmegaStar` on Linux.
 

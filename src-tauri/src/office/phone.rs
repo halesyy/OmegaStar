@@ -242,14 +242,14 @@ impl Office {
         })?;
         let filed: HashSet<String> = inbox.into_iter().collect();
         let threads: Vec<Thread> = threads.into_iter().filter(|t| filed.contains(&t.root.id)).collect();
-        let sent: HashSet<&str> = threads.iter().flat_map(|t| std::iter::once(t).chain(&t.related)).flat_map(|t| std::iter::once(&t.root).chain(&t.replies)).map(|r| r.id.as_str()).collect();
+        let sent: HashSet<&str> = threads.iter().flat_map(Thread::with_related).flat_map(Thread::turns).map(|r| r.id.as_str()).collect();
         routines.retain(|r| sent.contains(r.run_id.as_str()));
         Ok(InboxView { threads, alerts: self.alerts()?, routines, active })
     }
 
     pub fn thread_view(&self, run_id: &str) -> Result<ThreadView> {
         let thread = self.thread(run_id)?;
-        let running = std::iter::once(&thread.root).chain(&thread.replies).find(|r| r.state == RunState::Running);
+        let running = thread.turns().find(|r| r.state == RunState::Running);
         let live = running.map(|r| Live { run_id: r.id.clone(), said: lock(&self.0.active).get(&r.id).map(|a| a.said.clone()).unwrap_or_default() });
         Ok(ThreadView { thread, live })
     }
