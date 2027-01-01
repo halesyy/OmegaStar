@@ -3,7 +3,7 @@
 import type { Thread } from "../api/types";
 import type { Mark, Marks } from "./marks";
 import { toolName } from "./rules.ts";
-import { activityAt, blockedNow, broken, chatQuestion, flags, isChat, isLive, isTask, lastReply, latestFinished, openCards, proposalWaits, rowThreads, scheduled, STREAK, threadBusy } from "./threads.ts";
+import { activityAt, blockedNow, broken, chatQuestion, flags, isChat, isLive, isTask, lastReply, latestFinished, openCards, proposalWaits, rowThreads, scheduled, STREAK, threadBusy, waitsOnReply, withThem } from "./threads.ts";
 
 /** What a conversation is waiting on: you, the employee (working, or queued for a free slot), a time (snoozed),
  *  nothing ever again (done), or nothing right now (idle). */
@@ -12,7 +12,7 @@ type State = "needsYou" | "working" | "queued" | "snoozed" | "done" | "idle";
 /** Where one conversation stands. */
 export type Status = {
   state: State;
-  /** At least one active action or material update in this row. */
+  /** Something in this row waits on you: a decision, a question to answer in its chat, or a material update. */
   inbox: boolean;
   /** It moved since you last looked, or its snooze ended. */
   unread: boolean;
@@ -72,7 +72,7 @@ const questionIn = (t: Thread): string | null => (isChat(t) ? chatQuestion([t.ro
  *  approved, or its newest finished run flagged something or was blocked (with no retry on its way). Mirrors Rust
  *  `threads::asks_you`. */
 const asksYou = (t: Thread): boolean =>
-  !!questionIn(t) || openCards(t).some((c) => c.card.ask.type !== "news" && !c.card.discussing) || proposalWaits(t) || flags(latestFinished(t)).length > 0 || blockedNow(t);
+  !!questionIn(t) || openCards(t).some((c) => c.card.ask.type !== "news" && !withThem(t, c.card)) || proposalWaits(t) || flags(latestFinished(t)).length > 0 || blockedNow(t);
 
 /** Another conversation in the row `t` leads waits on you. A schedule's failures do once `STREAK` of them are in a row, as
  *  in the Inbox (`decisions`). */
@@ -99,7 +99,7 @@ const unseen = (t: Thread, mark: Mark, since: string, now: number): boolean => m
 /** Why a thread needs you, as one line. */
 function threadReason(t: Thread, mark: Mark, now: number): string {
   const r = latestFinished(t);
-  const card = openCards(t).find((c) => c.card.ask.type !== "news" && !c.card.discussing);
+  const card = openCards(t).find((c) => c.card.ask.type !== "news" && !withThem(t, c.card));
   if (card) return card.card.message;
   if (proposalWaits(t)) return "Proposes skill changes";
   const flag = flags(r)[0];
@@ -111,7 +111,8 @@ function threadReason(t: Thread, mark: Mark, now: number): string {
 }
 
 /** Where a thread stands. `filed`: it leads an Inbox row (`Conversations.inbox`). What makes it a row, before Later,
- *  mirrors Rust `Office::inbox`, which is what a paired phone lists. */
+ *  mirrors Rust `Office::inbox`, which is what a paired phone lists, but for the chats that wait on your reply and the
+ *  cards you are talking over: a phone keeps those in its chats. */
 export function threadStatus(t: Thread, filed: boolean, { marks, since, now }: StatusContext): Status {
   const mark = marks[t.root.id] ?? {};
   const busy = threadBusy(t);
@@ -121,7 +122,7 @@ export function threadStatus(t: Thread, filed: boolean, { marks, since, now }: S
   const inbox = !done && rowThreads(t).some((x) => {
     if (x.root.archivedAt) return false;
     const r = latestFinished(x);
-    return openCards(x).some((c) => !c.card.discussing && !isLive(c.run)) ||
+    return openCards(x).some((c) => !withThem(x, c.card) && !isLive(c.run)) || !!waitsOnReply(x) ||
       proposalWaits(x) || flags(r).length > 0 || blockedNow(x) || (broken(r) && (filed || x.root.kind.type !== "scheduled"));
   });
   const unread = waiting && answered && unseen(t, mark, since, now);

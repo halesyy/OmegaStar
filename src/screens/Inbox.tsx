@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, EmployeeView, HireProposal, Run, Thread } from "../api/types";
-import { answerCard, answering, askedBack, asksBack, undoAnswer, undoLatest, UNDO_MS } from "../lib/cardAnswers";
+import { answerCard, answering, askedBack, asksBack, onWork, undoAnswer, undoLatest, UNDO_MS } from "../lib/cardAnswers";
 import { saveEdits } from "../lib/cardEdits";
 import { inboxLists, inInbox, inLater, isUpdate, rowsOf, type Decision } from "../lib/decisions";
 import { dayHeading, firstName, typing, whenInline } from "../lib/format";
@@ -16,7 +16,7 @@ import { withFinished } from "../lib/active";
 import { setArchiveWho, useArchiveWho } from "../lib/archiveWho";
 import { useScrollFade } from "../lib/scrollFade";
 import { dismissToast, toast } from "../lib/toasts";
-import { archiveAt, archivable, isLive, isOpen, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
+import { aboutWork, archiveAt, archivable, isLive, isOpen, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
 import { useShell } from "../Shell";
 import { TEMPLATES } from "../components/HireSheet";
 import { Icon } from "../components/Icon";
@@ -34,7 +34,7 @@ const SIDE_VIEWS = [{ id: "snoozed", icon: "clock" }, { id: "archive", icon: "ar
 /** One line under the bar of each view but the Inbox, on what it holds. */
 const NOTES: Record<Exclude<InboxView, "inbox">, string> = {
   snoozed: "Each comes back at the time you picked, unless parked.",
-  archive: "What needed nothing from you.",
+  archive: "What you settled or archived, and what needed nothing from you.",
 };
 
 /** The Inbox's orders, as its Group menu names them; Most urgent first is the Inbox as it always was. */
@@ -65,7 +65,7 @@ const KEYS: [ReactNode, string][] = [
   [<>{kbd("1")} to {kbd("4")}</>, "Pick that choice"],
   [kbd("L"), "Later"],
   [kbd("X"), "No, Can't do this, Not now or Decline"],
-  [kbd("R"), "Discuss or answer a question"],
+  [kbd("R"), "Answer in your own words, or reply in the chat"],
   [kbd("E"), "Archive, or in the Archive reopen"],
   [kbd("Z"), "Undo your last answer before it goes"],
   [kbd("Esc"), "Back to the list"],
@@ -83,6 +83,7 @@ const lastOpen = new Map<InboxView, string>();
 /** Your answer in a few words, for the toast that carries its Undo. */
 function said(card: Card | undefined, reply: CardReply, who: string): string {
   const a = card?.ask;
+  if (card && aboutWork(card) && (reply.type === "choice" || reply.type === "reject")) return onWork(reply, who);
   switch (reply.type) {
     case "choice": return `To ${who}: ${a?.type === "choices" ? a.choices[reply.index] : "your choice"}`;
     case "items": return `To ${who}: ${a?.type === "items" ? `${a.verb} ${reply.picks.filter((p) => p.tick).length}` : "your picks"}`;
@@ -192,7 +193,7 @@ export function InboxScreen() {
   };
   const group = grouping === "project" ? { of: projectOfRow, last: NO_PROJECT } : grouping === "owner" ? { of: ownerOfRow, last: LEFT } : null;
   const update = (r: Row) => r.kind === "decision" && isUpdate(r.d);
-  const section = (r: Row) => update(r) ? "Updates" : "Decisions";
+  const section = (r: Row) => update(r) ? "Updates" : "Needs you";
   const groupOf = group ? (r: Row) => [group.of(r), section(r)].filter(Boolean).join(" · ") : section;
   const viewRows: Row[] | null =
     view === "inbox" ? (group && inboxRows ? grouped(inboxRows, group.of, group.last).rows : inboxRows)
@@ -353,7 +354,7 @@ export function InboxScreen() {
       // in your own words, on this card or an earlier one, keeps it too, for the reply.
       answer: async (run, index, reply) => {
         const last = reply.type === "seen" || (run === d.run || (d.type === "card" && d.cards.length === 1))
-          && !run.cards.some((c, i) => i !== index && isOpen(c) && !answering(run.id, i)) && !asksBack(reply) && !askedBack(run);
+          && !run.cards.some((c, i) => i !== index && isOpen(c) && !answering(run.id, i)) && reply.type !== "ask" && !asksBack(reply) && !askedBack(run);
         if (!last) {
           await answerCard(run, index, reply, name(run));
           return;
@@ -429,7 +430,7 @@ export function InboxScreen() {
 
   // ---------------------------------------------------------------- keys
   // J and K (or the arrows) move; Enter presses the main action (A too); 1 to 4 pick a choice; L is Later;
-  // X is No, Can't do this, Not now or Decline; R replies; E archives, or in the Archive reopens; Z takes back your newest
+  // X is No, Can't do this, Not now or Decline; R answers in your own words; E archives, or in the Archive reopens; Z takes back your newest
   // answer still waiting to go; Escape goes back to the list; ? lists the keys. Nothing acts while you type or while
   // a sheet is open.
   const latest = useRef({ move, sel, shownRow, detailCtx });
@@ -476,7 +477,11 @@ export function InboxScreen() {
         case "Enter":
           // A focused button in the open item answers Enter itself. An option row only picks, so Enter still sends.
           if (inDetail && active?.closest("button:not([role=radio]), a, [role=menuitem]")) return;
-          if (!press(main())) return;
+          if (!press(main())) {
+            const box = q(".d-thread textarea");
+            if (!box) return;
+            box.focus();
+          }
           break;
         case "a":
           if (!press(main())) return;
@@ -601,7 +606,7 @@ export function InboxScreen() {
         {view === "inbox" && updates.length && inboxCount ? (
           <nav className="ilist-jump" aria-label="Inbox sections">
             <button type="button" className="btn btn-sm btn-ghost" aria-current={sel && !update(sel) ? "true" : undefined}
-              onClick={() => select(live.find((r) => !update(r))!.id, true)}>Decisions <span>{inboxCount}</span></button>
+              onClick={() => select(live.find((r) => !update(r))!.id, true)}>Needs you <span>{inboxCount}</span></button>
             <button type="button" className="btn btn-sm btn-ghost" aria-current={sel && update(sel) ? "true" : undefined}
               onClick={() => select(updates[0].id, true)}>Updates <span>{updates.length}</span></button>
           </nav>
@@ -694,7 +699,7 @@ function LaterControl({ row, ctx, onSnooze, onWake }: {
   return <SnoozeButton snoozedUntil={d.item.status.snoozedUntil} onSnooze={(until) => saved(() => onSnooze(d, until))} onWake={() => onWake(d)} />;
 }
 
-/** Pause before leaving so a stale tap cannot authorise this action. */
+/** Talk a decision over in the chat it came from. Its card is there too, and stays open in both until you answer it. */
 function Discuss({ decision }: { decision: Extract<Decision<Item>, { type: "card" }> }) {
   const [busy, setBusy] = useState(false);
   const discuss = async () => {

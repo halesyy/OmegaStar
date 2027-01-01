@@ -11,7 +11,7 @@ import { navigate, openChat, openMember } from "../lib/router";
 import { reviewDraft } from "../lib/reviewDrafts";
 import { toolName } from "../lib/rules";
 import { toast } from "../lib/toasts";
-import { activityAt, archivable, askedAbout, askedText, didNotFinish, isLive, isOpen, isTeamWeek, latestFinished, leadOf, reviewResponsibilities, rowThreads, STREAK, threadBusy, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
+import { aboutWork, activityAt, archivable, askedAbout, askedText, didNotFinish, fromOffice, isLive, isOpen, isTeamWeek, latestFinished, leadOf, reviewResponsibilities, rowThreads, STREAK, threadBusy, threadFocus, wasArchived, type OpenCard } from "../lib/threads";
 import { asksWhat, count, routineOf, saidLines, weekAsks, yesFor } from "../lib/teamWeek";
 import { kindNames } from "../lib/workTitle";
 import { TidyProposal } from "../components/TidyProposal";
@@ -23,7 +23,7 @@ import { extendeeName, pickedWay, wayOptions } from "../components/HireWays";
 import { Avatar, tipWhenCut } from "../components/ui";
 import { CardImages } from "../components/conversation/CardImages";
 import { CardLink, webUrl } from "../components/conversation/CardLink";
-import { CardList, CardProposal, CardView, CardWork, ChoiceRows, choiceOptions, filesAreChoices } from "../components/conversation/CardView";
+import { CardList, CardProposal, CardView, CardWork, ChoiceRows, choiceOptions, filesAreChoices, OwnWords } from "../components/conversation/CardView";
 import { lines } from "../components/conversation/RowHistory";
 import { ThreadView, useRetry } from "../components/conversation/ThreadView";
 import { WeekRows } from "../components/conversation/WeekRows";
@@ -88,9 +88,6 @@ function names(ids: string[], employees: EmployeeView[]): string {
 /** Everyone whose review is in a team's week, by first name. */
 const weekNames = (week: Thread, employees: EmployeeView[]) => names(rowThreads(week).map((t) => t.root.employeeId), employees);
 
-/** OmegaStar's own offer to finish what a run's stopped helpers left: no employee picked it, and its No dismisses it. */
-const resume = (c: Card) => c.proposal?.type === "resume";
-
 /** An alert's row id: one per kind, since each kind shows once at most. */
 export const alertId = (a: Alert) => `alert:${a.kind}`;
 
@@ -121,6 +118,7 @@ function ask(d: Decision<Item>, who: string, employees: EmployeeView[], people: 
       const { card } = leadOf(d.cards);
       return { title: card.message, why: card.why };
     }
+    case "chat": return { title: d.question, why: null };
     case "flag": return reviewResponsibilities(d.text)
       ? { title: `Review ${who}'s responsibilities`, why: "They changed during a background run. OmegaStar kept the current version to avoid overwriting another edit." }
       : { title: d.text, why: null };
@@ -140,6 +138,12 @@ function ask(d: Decision<Item>, who: string, employees: EmployeeView[], people: 
     case "failures": return { title: `${count(d.failures.length)} runs didn't finish`, why: lines(r.error)[0] ?? null };
     case "answered": return { title: firstLine(r), why: null };
   }
+}
+
+/** What a decision is part of, by its conversation's own name, unless its `title` says it already. */
+function about(d: Decision<Item>, title: string, employees: EmployeeView[], people: PersonView[]): string | null {
+  const name = ownName(d.thread.root, employees, people);
+  return name && !title.toLowerCase().includes(name.toLowerCase()) ? name : null;
 }
 
 /** When a decision started waiting on you. */
@@ -209,7 +213,8 @@ export function rowView(row: Row, { employees, people, routines = [] }: RowConte
   const lead = week ? week.item.employee : e;
   const { title } = week ? { title: "Your team's week" } : ask(d, who, employees, people);
   const meta = week ? `${who} ${asksWhat(leadOf(week.cards).card, e.id, routineOf(leadOf(week.cards), routines, employees))}`
-    : d.type === "failures" ? names(d.failures.map((f) => f.run.employeeId), employees) : who;
+    : d.type === "failures" ? names(d.failures.map((f) => f.run.employeeId), employees)
+    : [who, about(d, title, employees, people)].filter(Boolean).join(" · ");
   const snoozed = d.item.status.snoozedUntil;
   return {
     title, meta, avatar: <Avatar name={lead.name} hue={lead.hue} image={lead.image} size={28} />, tag: null,
@@ -289,9 +294,9 @@ export function DetailBody({ row, ctx, foot, slot }: { row: Row; ctx: DetailCont
 }
 
 /** The open item's first line, in its bar: whose it is, and how long ago it came. */
-export function Byline({ row, ctx: { employees } }: { row: Row; ctx: RowContext }) {
+export function Byline({ row, ctx: { employees, people } }: { row: Row; ctx: RowContext }) {
   const of = (id: string) => employees.find((x) => x.id === id) ?? null;
-  const by = (): { e?: EmployeeView | null; many?: string; at: string | null } => {
+  const by = (): { e?: EmployeeView | null; many?: string; at: string | null; part?: string | null } => {
     switch (row.kind) {
       case "alert": return { many: "OmegaStar", at: row.a.since };
       case "hire": return { e: of(row.p.employeeId), at: row.p.createdAt };
@@ -301,15 +306,17 @@ export function Byline({ row, ctx: { employees } }: { row: Row; ctx: RowContext 
         const d = row.d;
         if (weekCard(d)) return { many: weekNames(d.item.thread, employees), at: since(d) };
         if (d.type === "failures") return { many: names(d.failures.map((f) => f.run.employeeId), employees), at: since(d) };
-        return { e: of(d.run.employeeId) ?? d.item.employee, at: since(d) };
+        // A chat's own name is its title here.
+        return { e: of(d.run.employeeId) ?? d.item.employee, at: since(d), part: d.type === "chat" ? null : about(d, ask(d, "", employees, people).title, employees, people) };
       }
     }
   };
-  const { e, many, at } = by();
+  const { e, many, at, part } = by();
   return (
     <div className="d-by">
       {row.kind === "alert" ? <OmegaAvatar size={24} /> : e ? <Avatar name={e.name} hue={e.hue} image={e.image} size={24} /> : null}
       <b>{many ?? e?.name ?? "Former employee"}</b>
+      {part ? <span className="d-by-part trunc" title={part}>{part}</span> : null}
       {at ? <span title={dateLong(at)}>{ageLong(at)}</span> : null}
     </div>
   );
@@ -599,8 +606,13 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
       foot = <><RetryAllMain d={d} />{archive(false, "Archive all")}</>;
       break;
     case "answered":
-      body = <ItemThread item={d.item} e={e} onSendDone={act.sendDone} />;
+      body = <ItemThread item={d.item} thread={d.thread} e={e} onSendDone={act.sendDone} />;
       foot = archive(true);
+      break;
+    case "chat":
+      // Your reply is the answer, so Enter goes to its box and nothing here is the main button.
+      body = <ItemThread item={d.item} thread={d.thread} e={e} onSendDone={act.sendDone} />;
+      foot = archive(false);
       break;
   }
   const brief = !!lead?.card.brief.length;
@@ -612,11 +624,12 @@ function DecisionBody({ d, group, ctx, actions, slot }: { d: Decision<Item>; gro
     : null;
   const previous = prior?.card;
   const notes = prior && previous?.ask.type === "items" ? reviewDraft(prior.run.id, prior.index).notes : undefined;
-  const report = d.type === "answered" || d.type === "proposal" || failures || brief || d.run.summary === why || d.run.summary === title ? null : d.run.summary;
+  const talk = d.type === "answered" || d.type === "chat";
+  const report = talk || d.type === "proposal" || failures || brief || d.run.summary === why || d.run.summary === title ? null : d.run.summary;
   return (
     <>
-      <Title text={d.type === "answered" ? topic(d.thread, employees, people) : title} />
-      {why ? <p className="d-why">{why}</p> : null}
+      <Title text={talk ? topic(d.thread, employees, people) : title} />
+      {d.type === "chat" ? <p className="d-why">{d.question}</p> : why ? <p className="d-why">{why}</p> : null}
       {previous ? <details className="d-history">
         <summary>Compare with the previous decision</summary>
         <p>{previous.message}</p>
@@ -709,9 +722,10 @@ function CardSet({ d, cards, e, act, actions }: { d: CardDecision<Item>; cards: 
                   label={c.card.message} pick={picks[c.index] ?? a.recommended} disabled={working} onPick={(pick) => setPicks((p) => ({ ...p, [c.index]: pick }))}
                   options={[
                     ...choiceOptions(c.card, c.run.id, c.index),
-                    { key: "no", label: resume(c.card) ? "Dismiss" : "No" },
+                    ...(aboutWork(c.card) ? [] : [{ key: "no" as const, label: fromOffice(c.card) ? "Dismiss" : "No" }]),
                   ]}
                 />
+                <OwnWords sending={working} onAnswer={(reply) => act.answer(c.run, c.index, reply)} />
                 {brief ? <CardContext card={unshown(c.card)} /> : null}
               </>) : (
                 <div className="d-card"><CardView card={unshown(c.card)} runId={c.run.id} index={c.index} e={e} working={isLive(c.run)} onAnswer={(reply) => act.answer(c.run, c.index, reply)} /></div>
@@ -875,7 +889,7 @@ function ArchivedBody({ row, ctx, actions }: { row: Extract<Row, { kind: "archiv
     <>
       {/* Named by what it was about; the report under it says what it said, once. */}
       <Title text={team ? "Your team's week" : topic(t, ctx.employees, ctx.people)} />
-      {team ? <FiledWeek week={t} employees={ctx.employees} routines={ctx.routines ?? []} /> : <ItemThread item={row.item} e={e} onSendDone={null} />}
+      {team ? <FiledWeek week={t} employees={ctx.employees} routines={ctx.routines ?? []} /> : <ItemThread item={row.item} thread={t} e={e} onSendDone={null} />}
       {wasArchived(t) ? actions(<Main label="Reopen" icon="undo" title="Bring it back to the Inbox (E)" onClick={() => ctx.reopen(t.root.id)} />) : null}
     </>
   );
@@ -896,14 +910,14 @@ function FiledWeek({ week, employees, routines }: { week: Thread; employees: Emp
 }
 
 /** An open entry's thread, live: the same conversation the conversation screen shows, seen once it is in front of you.
- *  The row's other runs head it. */
-function ItemThread({ item, e, onSendDone }: { item: Item; e: EmployeeView; onSendDone: ItemActions["sendDone"] | null }) {
-  const id = item.thread.root.id;
+ *  The row's other runs head it when it leads the row. */
+function ItemThread({ item, thread, e, onSendDone }: { item: Item; thread: Thread; e: EmployeeView; onSendDone: ItemActions["sendDone"] | null }) {
+  const id = thread.root.id;
   const live = useThread(id);
   useMarkSeen(item.status.state === "done" ? null : id, lastMoved(live.turns?.map((t) => t.run) ?? []));
   return (
     <div className="d-thread">
-      <ThreadView e={e} rootId={id} thread={live} row={item.thread} onSendDone={item.status.state === "done" ? null : onSendDone} autoFocus={false} recent />
+      <ThreadView e={e} rootId={id} thread={live} row={id === item.thread.root.id ? item.thread : null} onSendDone={item.status.state === "done" ? null : onSendDone} autoFocus={false} recent />
     </div>
   );
 }

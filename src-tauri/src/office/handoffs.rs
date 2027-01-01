@@ -69,7 +69,7 @@ impl Office {
                     report.name
                 )));
             }
-            let here = up.first().and_then(|r| r.conversation_root().map(String::from));
+            let here = up.first().map(|r| super::conversation_of(&db, r)).transpose()?.flatten();
             let conversation = here.is_some();
             let (run, joined) = match key.as_deref().map(|k| same_work(&db, &caller.id, &report.id, k, true, into.as_deref())).transpose()?.flatten() {
                 Some(r) => join(&db, r, &caller.name, task.trim(), true, how, into.clone())?,
@@ -150,19 +150,27 @@ impl Office {
                     colleague.name
                 )));
             }
-            let here = up.first().and_then(|r| r.conversation_root().map(String::from));
+            let here = up.first().map(|r| super::conversation_of(&db, r)).transpose()?.flatten();
             // Without the same key, a request of the caller's they have not started yet takes this one too, when both
             // came from the same place, belong to the same piece of work and no two keys tell them apart, so one answer
             // covers both and goes where the first would have.
             let earlier = match key.as_deref().map(|k| same_work(&db, &caller.id, &colleague.id, k, false, into.as_deref())).transpose()?.flatten() {
                 Some(r) => Some(r),
-                None => db.active_runs_of(&colleague.id)?.into_iter().find(|r| {
-                    untouched(r)
-                        && matches!(&r.kind, RunKind::Asked { asked_by, .. } if *asked_by == caller.id)
-                        && (r.key.is_none() || key.is_none())
-                        && same_piece(r, into.as_deref())
-                        && r.parent_run_id().and_then(|p| inbox::run_of(&db, p)).and_then(|p| p.conversation_root().map(String::from)) == here
-                }),
+                None => {
+                    let asked_in = |r: &Run| Ok::<_, AppError>(r.parent_run_id().and_then(|p| inbox::run_of(&db, p)).map(|p| super::conversation_of(&db, &p)).transpose()?.flatten());
+                    let mut earlier = None;
+                    for r in db.active_runs_of(&colleague.id)? {
+                        let fits = untouched(&r)
+                            && matches!(&r.kind, RunKind::Asked { asked_by, .. } if *asked_by == caller.id)
+                            && (r.key.is_none() || key.is_none())
+                            && same_piece(&r, into.as_deref());
+                        if fits && asked_in(&r)? == here {
+                            earlier = Some(r);
+                            break;
+                        }
+                    }
+                    earlier
+                }
             };
             let (run, joined) = match earlier {
                 Some(r) => join(&db, r, &caller.name, question.trim(), task, how, into.clone())?,
@@ -676,7 +684,7 @@ pub(super) fn due_answers(db: &Store, ended: &Run) -> Result<Vec<(Run, String)>>
 }
 
 /// Whether a finished hand-off waits for its asker (`hold`) rather than coming back at once: a direct report's
-/// task, handed over outside any conversation you started. Questions and tasks between colleagues come back at once.
+/// task, handed over outside any conversation you had a hand in (`conversation_of`). Questions and tasks between colleagues come back at once.
 fn held(db: &Store, handed: &Run, parent: &RunRecord) -> Result<bool> {
     Ok(matches!(handed.kind, RunKind::Delegated { .. }) && parent.run.kind.lane() == Lane::Work && super::conversation_of(db, &parent.run)?.is_none())
 }
@@ -875,8 +883,8 @@ fn is_task(handed: &Run) -> bool {
 }
 
 /// The run that brings `handed`'s answer or report (`report`) to whoever handed it over, from
-/// `parent`, and the session it runs in. When the asker handed it over in a conversation you started, it is
-/// that conversation's next turn, in the session the conversation continues in. An older build's chat message
+/// `parent`, and the session it runs in. When the asker handed it over in a conversation you had a hand in, started by
+/// you or not and settled since or not, it is that conversation's next turn, in the session the conversation continues in. An older build's chat message
 /// counts as one, and so does an answer turn of its chat that asked on (`conversation_of`), as `adopt_chat_turns`
 /// makes them, though the message's first answer gets a fresh session rather than the old chat's. Otherwise it
 /// resumes the asking run's session while that is fresh enough (`answer_session`). It quotes where the asker's run
@@ -904,7 +912,7 @@ fn answered_run(db: &Store, ceo: &str, handed: &Run, parent: &RunRecord, report:
     Ok(Some((run, session)))
 }
 
-/// The session an answer to `parent`, a run outside any conversation you started, runs in, and whether it resumes
+/// The session an answer to `parent`, a run outside any conversation of yours, runs in, and whether it resumes
 /// it. The asker's session holds everything it knew, but once it began over a day ago or its context passed
 /// FRESH_TOKENS, the answer starts a fresh one (None) rather than compact it again. A session that never started is
 /// the answer's to start; one the other harness holds (its employee switched since) is left to it.
@@ -1194,6 +1202,67 @@ mod tests {
         let (b, session) = due_answers(&o.db, &again).unwrap().remove(0);
         assert!(matches!(&b.kind, RunKind::Answered { thread: Some(t), .. } if *t == parent.id), "{:?}", b.kind);
         assert_eq!(session, parent.id);
+    }
+
+    #[test]
+    fn an_answer_comes_back_into_a_thread_you_joined_whoever_started_it_and_settled_or_not() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let report = saved_run(&o.db, &ada, RunKind::Manual, "Count the stock.", RunState::Succeeded, 60, None);
+        o.db.mark_inited(&report.id, Harness::Claude).unwrap();
+        let before = saved_run(&o.db, &bo, delegated(&report), "Count the shelves.", RunState::Succeeded, 55, None);
+        assert!(due_answers(&o.db, &before).unwrap().is_empty(), "nobody is in the thread yet, so the report is held for Ada's next run");
+        let held = o.db.active_runs_of(&ada.id).unwrap().remove(0);
+        assert!(matches!(held.kind, RunKind::Answered { thread: None, .. }) && !held.reports.is_empty());
+
+        // You answer the report: with a tap on a card, or in your own words.
+        for (card, settled) in [(true, false), (false, false), (false, true)] {
+            let reply = RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card };
+            let mut turn = saved_run(&o.db, &ada, reply, "Ask Bo for the totals.", RunState::Succeeded, 30, Some(&report.id));
+            turn.omega_wrote = card;
+            o.db.save_run(&turn).unwrap();
+            o.db.save_run(&Run { archived_at: settled.then(now), ..saved(&o.db, &report.id) }).unwrap();
+            let child = saved_run(&o.db, &bo, delegated(&turn), "What are the totals?", RunState::Succeeded, 20, None);
+            let (a, session) = due_answers(&o.db, &child).unwrap().remove(0);
+            assert_eq!(a.reply_to(), Some(report.id.as_str()), "card {card}, settled {settled}");
+            assert_eq!(session, report.id, "the thread's session");
+            o.db.insert_run(&Run { state: RunState::Succeeded, ended_at: Some(now()), ..a.clone() }, &session).unwrap();
+            assert_eq!(Office::thread_in(&o.db, &report.id).unwrap().replies.last().map(|r| &r.id), Some(&a.id));
+        }
+    }
+
+    #[test]
+    fn an_answer_in_a_report_s_thread_stays_in_its_row() {
+        let o = office();
+        let ada = employee(&o.db, "Ada", None);
+        let bo = employee(&o.db, "Bo", Some(&ada.id));
+        let report = saved_run(&o.db, &ada, RunKind::Manual, "Count the stock.", RunState::Succeeded, 60, None);
+        let reply = RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false };
+        let reply = saved_run(&o.db, &ada, reply, "Ask Bo.", RunState::Succeeded, 30, Some(&report.id));
+        let ask = saved_run(&o.db, &bo, asked(&reply, false), "What are the totals?", RunState::Succeeded, 25, None);
+        let came = RunKind::Answered { asked_run_id: ask.id.clone(), from: bo.id.clone(), task: false, chat: false, thread: Some(report.id.clone()) };
+        let mut answer = saved_run(&o.db, &ada, came, "Bo answered.", RunState::Succeeded, 20, Some(&report.id));
+        // The answer asks on, and raises a card.
+        let deeper = saved_run(&o.db, &bo, asked(&answer, false), "Do they include the till?", RunState::Succeeded, 10, None);
+        let choices = CardAsk::Choices { choices: vec!["Order".into(), "Wait".into()], recommended: 0, details: vec![] };
+        answer.cards = vec![Card::new("Order more?", None, Some("stock".into()), choices)];
+        answer.needs_you = vec!["Order more?".into()];
+        o.db.save_run(&answer).unwrap();
+
+        let whole: HashSet<&str> = [&reply, &ask, &answer, &deeper].map(|r| r.id.as_str()).into();
+        for start in [&report, &ask, &answer, &deeper] {
+            let found = o.db.conversation_runs(std::slice::from_ref(start)).unwrap();
+            assert_eq!(found.iter().map(|r| r.id.as_str()).collect::<HashSet<_>>(), whole, "from {:?}", start.kind);
+        }
+        let rows = Office::rows(&o.db, crate::threads::View::Inbox).unwrap();
+        // The report raised nothing itself, so its row comes from the thread its turns are in.
+        let open = Office::conversations_in(&o.db).unwrap();
+        assert!(rows.len() <= 1);
+        let t = open.threads.iter().find(|t| t.root.id == report.id).expect("the thread is listed once, with its turns");
+        assert_eq!(t.replies.iter().map(|r| &r.id).collect::<Vec<_>>(), [&reply.id, &answer.id]);
+        assert!(open.inbox.contains(&report.id), "its card is in the Inbox");
+        assert!(!open.threads.iter().flat_map(Thread::with_related).any(|t| t.root.id == answer.id), "the turn is no thread of its own");
     }
 
     #[test]

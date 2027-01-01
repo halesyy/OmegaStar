@@ -9,8 +9,6 @@ import { workTitle } from "./workTitle.ts";
 /** An open chat, as Active and the Chats page read it. */
 export type OpenChat = Chat & {
   question: string | null;
-  /** A decision in it is paused while you discuss it. */
-  paused: boolean;
   /** Settle can close it now: nothing in it is running or waits on you. */
   settles: boolean;
   /** When it last moved. */
@@ -19,21 +17,18 @@ export type OpenChat = Chat & {
 
 type Chat = { thread: Thread; employee: EmployeeView; title: string; status: Status };
 
-/** A decision in one of `runs` is paused while you discuss it. */
-const discussed = (runs: Run[]): boolean => runs.some((r) => r.cards.some((c) => c.discussing && !c.answer));
-
 /** The open chat `chat`, a thread of the Inbox row `row`. */
 export function chatOf(chat: Chat, row: Thread): OpenChat {
   const { thread, status } = chat;
   const runs = [thread.root, ...thread.replies];
   return {
-    ...chat, question: chatQuestion(runs), paused: discussed(runs),
+    ...chat, question: chatQuestion(runs),
     settles: !threadBusy(thread) && !settleHeld(thread, row) && !status.yours, at: activityAt(thread),
   };
 }
 
-/** Why a conversation is still going: someone is on it, or it waits on you, a decision you are discussing included. */
-export type Going = "needsYou" | "discussing" | "working" | "queued";
+/** Why a conversation is still going: someone is on it, or it waits on you. */
+export type Going = "needsYou" | "working" | "queued";
 
 /** Where a conversation still going stands, or null once it is finished as far as anyone knows. It stands for its whole
  *  Inbox row, so one filed with it that waits on you or is being worked on counts too. Work in one you put away until
@@ -44,7 +39,7 @@ export function goingOn({ thread, status }: Pick<Chat, "thread" | "status">): Go
   const runs = rowThreads(thread).filter((t) => !t.root.archivedAt).flatMap((t) => [t.root, ...t.replies]);
   const live = runs.filter(isLive);
   if (live.length) return live.some((r) => r.state === "running") ? "working" : "queued";
-  return !away && discussed(runs) ? "discussing" : null;
+  return null;
 }
 
 /** How long a finished chat you have read stays current after it last moved: you may still be talking in it. */
@@ -67,17 +62,17 @@ export function withFinished(archived: Thread[], open: Pick<Chat, "thread" | "st
 }
 
 /** Where a line of Active stands. `read`: a finished chat, there while it is recent or on screen. */
-type ActiveState = "yours" | "discussing" | "unread" | "read" | "working" | "queued";
+type ActiveState = "yours" | "unread" | "read" | "working" | "queued";
 
 /** One line of Active. `id` is the conversation's first run, or the run itself when it is in no conversation. */
 export type ActiveRow = { id: string; employee: EmployeeView; title: string; tip: string; state: ActiveState; settles: boolean };
 
 /** Where each state sits in the list: your chats, then what they are doing. A reply keeps its place as you read it. */
-const RANK: Record<ActiveState, number> = { yours: 0, discussing: 0, unread: 0, read: 0, working: 1, queued: 2 };
+const RANK: Record<ActiveState, number> = { yours: 0, unread: 0, read: 0, working: 1, queued: 2 };
 
-function stateOf({ status, paused }: OpenChat): ActiveState {
+function stateOf({ status }: OpenChat): ActiveState {
   if (status.state === "working" || status.state === "queued") return status.state;
-  return status.yours ? "yours" : paused ? "discussing" : status.unread ? "unread" : "read";
+  return status.yours ? "yours" : status.unread ? "unread" : "read";
 }
 
 /** Someone is on it, or will be when a slot frees up. */

@@ -37,7 +37,7 @@ const placed = (item) => {
   return { ...item, status: threadStatus(item.thread, true, ctx) };
 };
 
-test("a read chat keeps its question across a handoff without becoming a decision", () => {
+test("a chat that waits on your reply is listed until you answer, read or not, across a handoff", () => {
   const item = row("plan");
   item.thread.root.kind = { type: "task" };
   item.thread.root.chatPlan = { steps: ["Review"], question: "Which audience?" };
@@ -46,10 +46,14 @@ test("a read chat keeps its question across a handoff without becoming a decisio
   const placedChat = placed(item);
   assert.equal(placedChat.status.unread, false);
   assert.equal(placedChat.status.reason, "Which audience?");
-  assert.equal(placedChat.status.inbox, false);
-  assert.deepEqual(inInbox([placedChat]), []);
-  item.thread.replies.push({ ...row("next").thread.root, kind: { type: "reply" }, summary: "Updated." });
+  assert.equal(placedChat.status.inbox, true);
+  assert.deepEqual(inInbox([placedChat]).map((d) => [d.type, d.question]), [["chat", "Which audience?"]]);
+  const next = { ...row("next").thread.root, kind: { type: "reply" }, state: "running", endedAt: null, summary: null };
+  item.thread.replies.push(next);
+  assert.deepEqual(inInbox([placed(item)]), [], "it is their turn while they work");
+  Object.assign(next, { state: "succeeded", endedAt: next.createdAt, summary: "Updated." });
   assert.equal(chatQuestion([item.thread.root, ...item.thread.replies]), null);
+  assert.deepEqual(inInbox([placed(item)]), []);
 });
 
 test("a decision and a material update on the same run have independent entries", () => {
@@ -61,13 +65,29 @@ test("a decision and a material update on the same run have independent entries"
   assert.equal(entryFor(active, item.thread.root, true), lists.updates[0].id);
   item.thread.root.cards[0].discussing = true;
   assert.equal(isChat(item.thread), true);
-  const paused = inboxLists(inInbox([placed(item)]));
-  assert.equal(paused.decisions.length, 0);
-  assert.equal(paused.updates.length, 1);
+  const discussed = inboxLists(inInbox([placed(item)]));
+  assert.equal(discussed.decisions.length, 1, "talking it over does not take it off the list");
+  assert.equal(discussed.updates.length, 1);
   item.thread.root.cards[1].answer = { how: "tapped" };
-  assert.equal(placed(item).status.inbox, false);
-  item.thread.root.cards[0].discussing = false;
   assert.equal(inInbox([placed(item)])[0].id, lists.decisions[0].id);
+});
+
+test("a card you asked about leaves the list while they answer, and comes back with the answer", () => {
+  for (const [name, over, about] of [["asked", {}, true], ["discussed", { discussing: true }, false]]) {
+    const item = row("release", { ...card("publish", choices("Publish")), ...over });
+    const id = inInbox([placed(item)])[0].id;
+    const reply = { ...row("reply").thread.root, kind: { type: "reply" }, aboutCard: about, state: "running", endedAt: null };
+    item.thread.replies.push(reply);
+    assert.deepEqual(inInbox([placed(item)]), [], name);
+    Object.assign(reply, { state: "succeeded", endedAt: reply.createdAt, summary: "It can wait a week." });
+    assert.deepEqual(inInbox([placed(item)]).map((d) => d.id), [id], name);
+  }
+});
+
+test("a chat that ends on a question is one entry with the card you are talking over in it", () => {
+  const item = row("release", { ...card("publish", choices("Publish")), discussing: true });
+  item.thread.replies.push({ ...row("reply").thread.root, kind: { type: "reply" }, summary: "Two dates work.\nShall I book Monday?" });
+  assert.deepEqual(inInbox([placed(item)]).map((d) => [d.type, d.question]), [["chat", "Shall I book Monday?"]]);
 });
 
 test("a new draft on a working turn stays out of an existing Inbox entry until the turn completes", () => {
@@ -98,8 +118,6 @@ test("discussion can include current comments without sharing ticks or carrying 
   const list = card("release", { type: "items", items: [{ id: "Pilot" }, { id: "Public" }] });
   const run = row("original", list).thread.root;
   saveReview(run.id, 0, { ticks: { Public: true }, notes: { Pilot: " Check the title. ", Removed: "Outdated" } });
-  assert.equal(reviewNotes([run]), "");
-  list.discussing = true;
   assert.equal(reviewNotes([run]), "Pilot · Check the title.");
   assert.deepEqual(reviewDraft(run.id, 0).ticks, { Public: true });
   assert.deepEqual(reviewDraft("revised", 0), {});

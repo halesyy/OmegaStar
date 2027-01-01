@@ -16,6 +16,7 @@ import { kindIcon } from "../RunRow";
 import { Icon, type IconName } from "../Icon";
 import { isCut, Popover, tipWhenCut } from "../ui";
 import { LaterPreset } from "./LaterMenu";
+import { LinkPicker } from "./WorkPanel";
 import { newConversationDraft, TEACH_PREFIX } from "./NewConversation";
 import { reopen, settleChat, WHERE_ARE_WE } from "./ThreadView";
 import { employeeItems, useStatuses, type Item } from "./useStatuses";
@@ -94,7 +95,6 @@ export function QuietState({ s }: { s: ThreadState }) {
 /** A word for where a conversation stands, as the menu lists it, and its colour. */
 const WORD: Record<Going, { word: string; tone: string }> = {
   needsYou: { word: "Needs you", tone: "status-attn" },
-  discussing: { word: "Discussing", tone: "status-attn" },
   working: { word: "Working", tone: "status-live" },
   queued: { word: "Up next", tone: "" },
 };
@@ -163,7 +163,7 @@ type Entry = { label: string; icon: IconName; onSelect: () => void; hint?: strin
 
 /**
  * Everything else you can do with a conversation, in one menu: ask where things stand, teach a new task, attach files,
- * put it away until later (or wake it), settle it with E (or reopen it), and open the employee's own page. A new
+ * link it to another chat about the same thing, put it away until later (or wake it), settle it with E (or reopen it), and open the employee's own page. A new
  * conversation (`rootId` null) has only what fits before its first message.
  */
 export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: string | null; s: ThreadState | null }) {
@@ -174,10 +174,11 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
   const list = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [later, setLater] = useState(false);
+  const [linking, setLinking] = useState(false);
   useEffect(() => {
     if (open) requestAnimationFrame(() => list.current?.querySelector<HTMLButtonElement>("button")?.focus());
   }, [open, later]);
-  const close = () => { setOpen(false); setLater(false); };
+  const close = () => { setOpen(false); setLater(false); setLinking(false); };
   const draft = rootId ? `thread:${rootId}` : newConversationDraft(e.id);
   const busy = !!s?.runs.some(isLive);
   const snoozed = s?.status?.state === "snoozed";
@@ -198,6 +199,7 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
   if (!busy) entries.push({ label: "Teach a new task", icon: "teach", onSelect: () => askComposer(draft, { type: "prefill", text: TEACH_PREFIX }) });
   entries.push({ label: "Attach files", icon: "paperclip", onSelect: () => askComposer(draft, { type: "attach" }) });
   if (rootId && s?.root) {
+    entries.push({ label: "Link to another chat", icon: "link", keep: true, onSelect: () => setLinking(true) });
     entries.push("sep");
     if (s.archived) entries.push({ label: "Reopen", icon: "undo", onSelect: () => void reopen(rootId) });
     else {
@@ -216,8 +218,8 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
       <button ref={anchor} type="button" className="btn btn-ghost btn-icon btn-sm" aria-label="More" data-tip="More" aria-haspopup="menu" aria-expanded={open} onClick={() => (open ? close() : setOpen(true))}>
         <Icon name="more" size={16} />
       </button>
-      <Popover anchor={anchor} open={open} onClose={close} width={248}>
-        <div
+      <Popover anchor={anchor} open={open} onClose={close} width={linking ? 300 : 248}>
+        {linking && rootId ? <LinkPicker rootId={rootId} linked={s?.root?.linked ?? []} onDone={close} /> : <div
           ref={list} className="menu" role="menu" aria-label={later ? "Bring it back" : "Conversation"} data-esc-stop
           onKeyDown={(ev) => {
             if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
@@ -234,7 +236,7 @@ export function ConversationMenu({ e, rootId, s }: { e: EmployeeView; rootId: st
               {it.hint ? <kbd className="kbd">{it.hint}</kbd> : it.keep ? <Icon name="chevronRight" size={13} className="faint" /> : null}
             </button>
           ))}
-        </div>
+        </div>}
       </Popover>
     </>
   );

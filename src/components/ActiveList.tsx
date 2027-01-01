@@ -10,7 +10,6 @@ import { Avatar } from "./ui";
 /** Each state's word, and its dot on the employee's face. */
 const LOOK: Record<ActiveRow["state"], { word: string; dot: "attn" | "live" | "wait" } | null> = {
   yours: { word: "Your turn", dot: "attn" },
-  discussing: { word: "Discussing", dot: "attn" },
   unread: { word: "New reply", dot: "attn" },
   read: null,
   working: { word: "Working", dot: "live" },

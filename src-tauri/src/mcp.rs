@@ -407,7 +407,7 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "notify",
-            "description": "Inbox only. For exploration, missing facts or revisions in a chat, ask in your message and pin the question with chat_plan. When ready, request a specific decision with choices (mark the recommendation) or items (independent finished approvals only), with a short why and a full brief. Attach the actual draft in file, files, or each item's file, or link the page. Use chore or task for an owner-only blocker. Reserve question for autonomous work blocked on a fact. Use news only for material autonomous outcomes requiring no action. Routine results stay in history. Reuse the same key to revise a decision, explaining what changed. A revision during discussion replaces the list and needs a What changed row. Other additions extend the list. Chat and notes never approve pending actions. Wait for explicit card answers before proceeding. Later and No are built in. Never assume permission.",
+            "description": "Put one card in front of the person you work for. It shows in the Inbox and, in a chat, in the chat too, and they can answer it in either at any time. For exploration, missing facts or revisions in a chat, ask in your message and pin the question with chat_plan. When ready, request a specific decision with choices (mark the recommendation) or items (independent finished approvals only), with a short why and a full brief. Attach the actual draft in file, files, or each item's file, or link the page. Use chore or task for an owner-only blocker. Reserve question for autonomous work blocked on a fact. Use news only for material autonomous outcomes requiring no action. Routine results stay in history. Reuse the same key to revise a decision, explaining what changed. A revision during discussion replaces the list and needs a What changed row. Other additions extend the list. Chat and notes never approve pending actions. Wait for explicit card answers before proceeding. Later and No are built in. Never assume permission.",
             "inputSchema": notify,
         },
         {
@@ -427,7 +427,7 @@ pub(crate) fn tools(calls: bool) -> Value {
         },
         {
             "name": "chat_plan",
-            "description": "Update the shared plan in this chat. Send the full current stages in order and how many are complete, with evidence (short facts or markdown source links). Pin the next question here and in your message when waiting on the owner. A question alone preserves the previous plan. This never creates an Inbox item.",
+            "description": "Update the shared plan in this chat. Send the full current stages in order and how many are complete, with evidence (short facts or markdown source links). Pin the next question here and in your message when waiting on the owner. A question alone preserves the previous plan. A plan with steps left starts a tracked piece of work for this chat when it is not in one; completing the last step closes it, and if it stops moving OmegaStar asks the owner whether to carry on. This never creates an Inbox item itself.",
             "inputSchema": obj(json!({
                 "steps": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 120 } },
                 "completed": { "type": "integer", "minimum": 0, "maximum": 8 },

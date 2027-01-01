@@ -11,7 +11,7 @@ import { didNotFinish, flags, isLive, isOpen, isStreak, startedByYou, tidyAsks }
 import { RunCards } from "./CardView";
 import { LaterPreset } from "./LaterMenu";
 import { RowHistory } from "./RowHistory";
-import { ReviewLink } from "./ChatDecision";
+import { ReviewLink } from "./ReviewLink";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { Visual } from "../Visual";
@@ -154,7 +154,7 @@ export function ThreadView({ e, rootId, thread, row, onSendDone, autoFocus = tru
       <ChatSurface
         ref={surface} e={e} live={live} draftKey={`thread:${rootId}`} scrollKey={liveKey}
         itemComments={carded ? reviewNotes(turns.map((t) => t.run)) : ""}
-        placeholder={placeholder} cardNote={carded ? "Chat messages never approve a decision." : null} onSend={send} onSendDone={carded ? undefined : onSendDone ?? undefined} onStop={stop} autoFocus={autoFocus}
+        placeholder={placeholder} cardNote={carded ? "Messages never approve a decision. Answer on its card." : null} onSend={send} onSendDone={carded ? undefined : onSendDone ?? undefined} onStop={stop} autoFocus={autoFocus}
       >
         <div className="chat-inner">
           {row && row.related.length ? <RowHistory t={row} employees={snap?.employees ?? []} people={snap?.people ?? []} retry={streak && retry && tail.id === root.id ? <RetryButton run={root} name={name} /> : null}
@@ -272,7 +272,7 @@ export function ThreadSkeleton() {
 
 /** Files the threads with `rootIds` in the Archive, each with the rest of its row, except what still needs you. They
  *  leave at once, with nothing to confirm. `filed` is every run that went; `ok` is false, having said why and put back
- *  what it could not file, when any failed. `settle` closes the cards you paused in them too. */
+ *  what it could not file, when any failed. `settle` closes the cards you are talking over in them too. */
 async function fileAway(rootIds: string[], settle = false): Promise<{ filed: string[]; ok: boolean }> {
   const filed: string[] = [];
   let ok = true;

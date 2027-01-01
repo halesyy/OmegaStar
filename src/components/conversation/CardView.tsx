@@ -1,16 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { call, errorMessage } from "../../api/client";
 import type { Card, CardAnswer, CardItem, CardReply, EmployeeView, LabelledFile, Proposal, Run } from "../../api/types";
 import { reviewDraft, saveReview } from "../../lib/reviewDrafts";
-import { ChatDecision } from "./ChatDecision";
-import { backDay, onCard, undoAnswer, usePendingAnswers, type PendingAnswer } from "../../lib/cardAnswers";
+import { answerCard, backDay, onCard, undoAnswer, usePendingAnswers, type PendingAnswer } from "../../lib/cardAnswers";
 import { splitFrontmatter } from "../../lib/frontmatter";
 import { registerEditBox, saveBox, saveEdit } from "../../lib/cardEdits";
 import { firstName, MOD } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { openInApp, textFile } from "../../lib/reader";
-import { isOpen } from "../../lib/threads";
+import { aboutWork, asks, fromOffice, isLive, isOpen } from "../../lib/threads";
 import { Diff } from "../Diff";
 import { Icon } from "../Icon";
 import { ID_PATTERN, Markdown } from "../Markdown";
@@ -32,6 +31,8 @@ function answered(c: Card, a: CardAnswer): string {
   // Put off to a day still ahead when you answered: Later, not an answer given once it came back.
   if (c.backAt && Date.parse(c.backAt) > Date.parse(a.at)) return `Later: back on ${backDay(c.backAt)}${tail}`;
   if (c.ask.type === "news" && a.how !== "typed" && a.how !== "replaced") return "Archived";
+  // A piece of work carried on, parked or dropped: OmegaStar did it, and the employee heard it in other words.
+  if (aboutWork(c) && a.how === "tapped") return /^(Parked|Dropped)/.test(a.text) ? a.text : `Carrying on${tail || "."}`;
   switch (a.how) {
     // OmegaStar puts a rewritten page in itself, so nothing was sent.
     case "tapped": return a.held ? `${a.text} Sends when the rest are answered.` : a.text ? `Sent: ${a.text}` : "Used";
@@ -45,19 +46,37 @@ function answered(c: Card, a: CardAnswer): string {
   }
 }
 
-/** The conversation shows outcomes and links to the exact Inbox entry. */
+/** What an open card asks of you, over it in a chat. */
+const ASKS: Partial<Record<Card["ask"]["type"], string>> = { choices: "Your decision", items: "Your OK", task: "For you to do", chore: "For you to do", question: "Your answer" };
+
+/** A run's cards in its conversation: the same cards the Inbox shows, answered in either, and a line for each one
+ *  answered. An update is a line too, with Archive until you have put it away. */
 export function RunCards({ run, e }: { run: Run; e: EmployeeView }) {
+  const going = usePendingAnswers();
   if (!run.cards.length) return null;
+  const name = firstName(e.name);
+  const answer = (index: number, reply: CardReply) => answerCard(run, index, reply, name, { quiet: true }).then(() => {});
   return <>
-    {run.cards.filter((card) => card.answer).map((card, i) => <div className="chat-record" key={i}>
-      <Icon name="checkCircle" size={14} />
-      <span>{card.message} · {answered(card, card.answer!)}</span>
-    </div>)}
-    {run.cards.some((c) => !c.answer) ? <ChatDecision run={run} name={firstName(e.name)} /> : null}
+    {run.cards.map((card, index) => {
+      if (card.answer && !card.parked) {
+        return <div className="chat-record" key={index}><Icon name="checkCircle" size={14} /><span>{card.message} · {answered(card, card.answer)}</span></div>;
+      }
+      if (card.ask.type === "news") {
+        const gone = going.some(onCard(run.id, index));
+        return <div className="chat-record" key={index}>
+          <Icon name="inbox" size={14} /><span>{card.message}{card.why ? <> · {card.why}</> : null}</span>
+          {gone ? null : <button type="button" className="btn btn-ghost btn-sm" onClick={() => void answer(index, { type: "seen" })}>Archive update</button>}
+        </div>;
+      }
+      return <section key={index} className="chat-card" aria-label={ASKS[card.ask.type]}>
+        <p className="chat-card-head"><Icon name="inbox" size={14} />{ASKS[card.ask.type]}{card.parked ? " · parked in Later" : card.discussing ? " · talking it over" : ""}</p>
+        <CardList runId={run.id} cards={[{ card, index }]} e={e} working={isLive(run)} onAnswer={answer} />
+      </section>;
+    })}
   </>;
 }
 
-/** A run's parked cards, each with its work, question and answer controls. */
+/** Some of a run's cards, each with its work, question, context and answer controls. */
 export function CardList({ runId, cards, e, working, onAnswer }: {
   runId: string;
   cards: { card: Card; index: number }[];
@@ -70,12 +89,19 @@ export function CardList({ runId, cards, e, working, onAnswer }: {
       <CardWork card={card} runId={runId} index={index} name={firstName(e.name)} working={working} />
       <div className="card-q">{keepIds(card.message)}</div>
       {card.why ? <div className="card-why">{keepIds(card.why)}</div> : null}
+      {card.brief.length ? (
+        <details className="card-context">
+          <summary>Context</summary>
+          <dl>{card.brief.map((row, i) => <Fragment key={i}><dt>{row.label}</dt><dd><Markdown text={row.text} breaks /></dd></Fragment>)}</dl>
+        </details>
+      ) : null}
       <CardView card={card} runId={runId} index={index} e={e} working={working} onAnswer={(reply) => onAnswer(index, reply)} />
     </div>
   ));
 }
 
-/** Answer controls and the record of a pending or completed answer. The Inbox handles Later. */
+/** Answer controls and the record of a pending or completed answer. Under them, a line for your own words: they answer
+ *  the card, or asked as a question leave it open for the reply. The Inbox handles Later. */
 export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot, compact = false, under, inBar = false }: {
   /** With `actionsSlot`, a choice is answered in the answer row alone: the pick first, the other choices beside it,
    *  and no rows to choose from on the page. */
@@ -148,7 +174,16 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
     </button>
   );
   const toSlot = (node: ReactNode) => (actionsSlot ? createPortal(node, actionsSlot) : node);
-  const resume = card.proposal?.type === "resume";
+  const office = fromOffice(card);
+  // Dropping a piece of work is one of its card's own choices, so it has no No beside them.
+  const no = aboutWork(card) ? null : office ? decline("Dismiss", "Nothing more runs") : decline("No");
+  // What each choice means, read on the card before you press one.
+  const notes = ask.type === "choices" ? ask.choices.flatMap((c, i) => (ask.details[i] ? [{ i, c, detail: ask.details[i] }] : [])) : [];
+  const means = notes.length ? (
+    <dl className="card-choice-notes">
+      {notes.map((n) => <div key={n.i}><dt>{n.c}</dt><dd>{n.detail}</dd></div>)}
+    </dl>
+  ) : null;
   const answer = (): ReactNode => {
     switch (ask.type) {
       case "choices": if (actionsSlot) {
@@ -156,14 +191,9 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
         // The other choices carry no number key, so a key press never answers what you have not read. What each choice
         // means shows on the card above the answer row, so you read it before you press.
         if (inBar) {
-          const notes = ask.choices.flatMap((c, i) => (ask.details[i] ? [{ i, c, detail: ask.details[i] }] : []));
           return (
           <>
-            {notes.length ? (
-              <dl className="card-choice-notes">
-                {notes.map((n) => <div key={n.i}><dt>{n.c}</dt><dd>{n.detail}</dd></div>)}
-              </dl>
-            ) : null}
+            {means}
             {toSlot(<div className="card-choices">
               <button type="button" className="btn btn-primary btn-sm" data-main disabled={busy} onClick={() => void send({ type: "choice", index: ask.recommended })}>
                 {ask.choices[ask.recommended]}{enter}
@@ -171,7 +201,7 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
               {ask.choices.map((c, i) => (i === ask.recommended ? null : (
                 <button key={i} type="button" className="btn btn-sm" disabled={busy} onClick={() => void send({ type: "choice", index: i })}>{c}</button>
               )))}
-              {resume ? decline("Dismiss", "Nothing more runs") : decline("No")}
+              {no}
             </div>)}
           </>
           );
@@ -186,25 +216,26 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
             <button type="button" className="btn btn-primary btn-sm" data-main disabled={busy} onClick={() => void send({ type: "choice", index: chosen })}>
               {ask.choices[chosen]}{enter}
             </button>
-            {resume ? decline("Dismiss", "Nothing more runs") : decline("No")}
+            {no}
           </div>)}
         </>
         );
       }
       // No option looks chosen before you choose: the employee's pick is outlined and labelled, not filled.
-      return (
+      return (<>
+        {means}
         <div className="card-choices">
           {ask.choices.map((c, i) => (
             <button
               key={i} className={`btn btn-sm ${i === ask.recommended ? "card-pick" : ""}`} disabled={busy}
               data-card-choice={i} onClick={() => void send({ type: "choice", index: i })}
             >
-              {c}{i === ask.recommended && !resume ? <span className="card-rec">{name}'s pick</span> : null}
+              {c}{i === ask.recommended && !office ? <span className="card-rec">{name}'s pick</span> : null}
             </button>
           ))}
-          {resume ? decline("Dismiss", "Nothing more runs") : decline("No")}
+          {no}
         </div>
-      );
+      </>);
       case "items": return <ItemsCard key={`${runId}:${index}`} runId={runId} index={index} verb={ask.verb} items={ask.items} name={name} editable={!working && !card.proposal} sending={busy} send={send} decline={<>{decline("No")}</>} slot={actionsSlot} under={under} />;
       case "task": return compact ? <div className="card-choices">{open("Open", false)}{did(`Tells ${name} you did it`, false)}</div> : (
         <>
@@ -216,7 +247,7 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
           </div>)}
         </>
       );
-      case "question": return <CardText text={text} setText={setText} sending={busy} onText={(t) => void send({ type: "text", text: t })} />;
+      case "question": return <CardText text={text} setText={setText} sending={busy} main onText={(t) => void send({ type: "text", text: t })} />;
       case "news": return (
         <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void send({ type: "seen" })}>
           <Icon name="archive" size={14} /> Archive update
@@ -241,6 +272,12 @@ export function CardView({ card, runId, index, e, working, onAnswer, actionsSlot
       <CardProposal proposal={card.proposal} />
       {working ? <p className="card-wait">Waiting for {name} to finish</p> : null}
       {split ? answerEl : toSlot(answerEl)}
+      {ask.type === "question" || ask.type === "news" || working ? null : (
+        <CardText
+          text={text} setText={setText} sending={busy}
+          onText={(t) => void send({ type: "text", text: t })} onAsk={(t) => void send({ type: "ask", text: t }).then((went) => { if (went) setText(""); })}
+        />
+      )}
     </div>
   );
 }
@@ -354,21 +391,34 @@ function Sending({ p, short = false }: { p: PendingAnswer; short?: boolean }) {
  *  enabled ones put it back themselves. */
 const keepFocus = (ev: PointerEvent) => { if (ev.target instanceof Element && ev.target.closest("button:disabled")) ev.preventDefault(); };
 
-/** Existing fact requests still accept a direct answer. Questions and feedback go through Discuss. */
-function CardText({ text, setText, sending, onText }: {
-  text: string; setText: (text: string) => void; sending: boolean; onText: (text: string) => void;
+/** A card's line for your own words. On a card that asks for words it is the answer (`main`). On any other it answers the
+ *  card in place of its buttons; with a question mark in them (`asks`), Enter asks (`onAsk`), which answers nothing and
+ *  keeps the card open, and the answer is a second button. */
+function CardText({ text, setText, sending, onText, onAsk, main = false }: {
+  text: string; setText: (text: string) => void; sending: boolean; main?: boolean; onText: (text: string) => void; onAsk?: (text: string) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const answer = () => {
+  const said = text.trim();
+  const question = !!onAsk && asks(said);
+  const go = (to: (text: string) => void) => {
     input.current?.focus();
-    if (!sending && text.trim()) onText(text.trim());
+    if (!sending && said) to(said);
   };
-  return <div className="card-text" onPointerDown={keepFocus}>
-    <input ref={input} className="input" value={text} readOnly={sending} placeholder="Your answer" aria-label="Your answer" data-card-reply
+  const hint = main ? "Your answer" : "Or answer in your own words, or ask about it";
+  return <div className={`card-text ${main ? "" : "card-text-quiet"}`} onPointerDown={keepFocus}>
+    <input ref={input} className="input" value={text} readOnly={sending} placeholder={hint} aria-label={hint} data-card-reply
       onChange={(ev) => setText(ev.target.value)}
-      onKeyDown={(ev) => { if (ev.key === "Enter" && !ev.nativeEvent.isComposing) { ev.preventDefault(); answer(); } }} />
-    <button className="btn btn-primary btn-sm" disabled={sending || !text.trim()} onClick={answer}>Send answer</button>
+      onKeyDown={(ev) => { if (ev.key === "Enter" && !ev.nativeEvent.isComposing) { ev.preventDefault(); go(question ? onAsk : onText); } }} />
+    {question ? <button type="button" className="btn btn-sm" disabled={sending} title="The card stays open for your answer (Enter)" onClick={() => go(onAsk)}>Ask</button> : null}
+    {main || said ? <button type="button" className={`btn btn-sm ${main ? "btn-primary" : question ? "btn-ghost" : ""}`} disabled={sending || !said} title="Answers the card and closes it" onClick={() => go(onText)}>Send answer</button> : null}
   </div>;
+}
+
+/** The same line under a question whose buttons are somewhere else, as in a set of them. */
+export function OwnWords({ sending, onAnswer }: { sending: boolean; onAnswer: (reply: CardReply) => Promise<void | boolean> }) {
+  const [text, setText] = useState("");
+  return <div className="cv-card"><CardText text={text} setText={setText} sending={sending}
+    onText={(t) => void onAnswer({ type: "text", text: t })} onAsk={(t) => void onAnswer({ type: "ask", text: t }).then(() => setText(""))} /></div>;
 }
 
 /** The work a card is about, above its question, so you review it first: its file (a draft, a video or a recording),
@@ -604,7 +654,7 @@ function ItemsCard({ runId, index, verb, items: asked, name, editable, sending, 
           />
         ))}
       </ul>
-      {noted ? <div className="card-wait">Comments stay private until you send them. Choose Discuss to add them to a chat message.</div> : null}
+      {noted ? <div className="card-wait">Your comments go with your answer. To talk them over first, add them to a message in the chat.</div> : null}
       {(() => {
         const foot = (
           <div className="card-items-foot">

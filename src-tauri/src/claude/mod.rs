@@ -382,6 +382,7 @@ pub(crate) fn test_snapshot(company: Company, employee: Employee, opening: Optio
         proxy_env: vec![],
         resume,
         earlier: vec![],
+        linked: vec![],
         held: resume,
         session: "s1".into(),
         zone: chrono_tz::UTC,

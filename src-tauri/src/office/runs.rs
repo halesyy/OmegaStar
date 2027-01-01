@@ -619,6 +619,7 @@ impl Office {
                 .collect();
             handoffs::catch_up(&db, &employees, run, o)?;
         }
+        let linked = if run.kind.is_conversation() { chat_work::linked_chats(&db, run)? } else { vec![] };
         let chain = match (&run.kind, run.upstream()) {
             (RunKind::Delegated { .. } | RunKind::Asked { .. } | RunKind::Answered { .. }, Some(up)) => Some(handoffs::source_chain(&db, &company.ceo_name, up)?),
             _ => None,
@@ -666,6 +667,7 @@ impl Office {
             resume,
             held,
             earlier,
+            linked,
             session,
             zone: settings.zone(),
         })
@@ -1553,10 +1555,11 @@ struct Ended {
 
 /// What changed in a run while it worked, after the copy its end holds was taken: you wrote into it or replied in
 /// its thread (`reply_to_run`), a repeat hand-off joined it and gave it a key or made its report start a run
-/// (`handoffs::join`), or it joined a piece of work (`track_work`, `my_work`). Kept when its end saves that copy over
+/// (`handoffs::join`), it joined a piece of work (`track_work`, `my_work`), or you linked its chat to another. Kept when its end saves that copy over
 /// `stored`. Pure.
 pub(super) fn keep_yours(run: &mut Run, stored: &Run) {
     run.chat_plan.clone_from(&stored.chat_plan);
+    run.linked.clone_from(&stored.linked);
     run.steered |= stored.steered;
     run.replied_at = run.replied_at.max(stored.replied_at);
     run.quiet &= stored.quiet;

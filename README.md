@@ -42,9 +42,9 @@ Skills are small and composable, so one lesson improves every job that uses that
 
 Every employee starts with a weekly review to help them get better at the job. They measure the number they're responsible for, report what worked and what didn't, and review their schedules.
 
-Employees hand work to each other. Open **Chats** to work through a topic with an employee. Questions stay under **Your turn** until you reply. The work plan keeps the stages and evidence alongside the conversation.
+Employees hand work to each other, and the answer comes back to the chat where you asked. Open **Chats** to work through a topic with an employee. **Work**, beside the chat, shows the plan, what was handed on, what is still to come and your other chats about the same thing. Link two chats and each employee reads what was last said in the other.
 
-The **Inbox** groups ready decisions and owner-only blockers separately from updates. Only decisions count towards the badge. **Discuss** pauses a decision and opens the original chat. Chat messages leave approval pending. You can resume review in the Inbox or ask the employee to revise the proposal.
+The **Inbox** lists everything that needs you: decisions, blockers only you can clear and chats waiting on your reply. Updates are kept apart and don't count towards the badge. You can answer a decision in the Inbox or in its chat, with a button or in your own words. Ask about it or press **Discuss** and it stays open until you answer. When a piece of work stops moving, OmegaStar asks whether to carry on, park it or drop it.
 
 You can put real people you work with on the org chart too, so employees know who to ask about what, without those people having to install anything.
 

@@ -3,7 +3,7 @@ import { call, errorMessage } from "../api/client";
 import type { Card, CardReply, Run } from "../api/types";
 import { whenInline } from "./format";
 import { createStore, useStore } from "./store";
-import { asks, isOpen } from "./threads";
+import { aboutWork, asks, isOpen } from "./threads";
 import { toast } from "./toasts";
 
 /** How long an answer waits, with Undo, before it goes. */
@@ -86,9 +86,11 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
   // OmegaStar puts a rewritten skill page in itself, so neither answer to one reaches them.
   const page = card?.proposal?.type === "skill" ? card.proposal : null;
   const said =
-    page && reply.type === "choice" ? `${name}'s new ${page.skill} page is in.`
+    card && aboutWork(card) && reply.type !== "text" && reply.type !== "ask" && reply.type !== "later" ? onWork(reply, name)
+    : page && reply.type === "choice" ? `${name}'s new ${page.skill} page is in.`
     : page && reply.type === "reject" ? `${name}'s ${page.skill} page stays as it is.`
     : reply.type === "choice" ? `Sent to ${to}: ${ask?.type === "choices" ? ask.choices[reply.index] : ""}.`
+    : reply.type === "ask" ? `Asked ${name}. The answer comes back in the chat, and the card stays open.`
     : asksBack(reply) ? `Sent to ${to}. The answer will appear in Chats.`
     : reply.type === "items" || reply.type === "text" ? `Sent to ${to}.`
     : reply.type === "done" ? (replies.length > 1 ? `Done. ${replies.length} runs carry on.` : `Done. ${name} carries on.`)
@@ -100,6 +102,10 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
   toast(said, "ok");
   return true;
 }
+
+/** What a press on a card that asks about a piece of work does, in a few words. */
+export const onWork = (reply: CardReply, name: string): string =>
+  reply.type === "choice" && reply.index === 0 ? `${name} carries on.` : reply.type === "choice" && reply.index === 1 ? "Parked for a week." : "Dropped.";
 
 /** The day a card you put off comes back, "Mon, 2 Nov". */
 export const backDay = (iso: string) => new Date(iso).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });

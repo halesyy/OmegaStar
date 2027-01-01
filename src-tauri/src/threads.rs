@@ -194,13 +194,13 @@ pub fn reaches_you(r: &Run, quiet_chain: bool, top: bool) -> bool {
     }
 }
 
-/// The run a conversation run continues: the run a reply answers, the ask an answer brings back, and
-/// the run an ask or delegation came from when that run was itself part of a conversation. An ask a
+/// The run a conversation run continues: the run a reply answers, the thread an answer came back into, else the ask it
+/// brings back, and the run an ask or delegation came from when that run was itself part of a conversation. An ask a
 /// report makes starts a row of its own, so one report's unrelated hand-offs don't share a row, and so does
 /// one made in a conversation you started, which is never filed into a row.
 fn continues_from<'a>(r: &'a Run, conversation: &HashMap<String, Run>) -> Option<&'a str> {
     match &r.kind {
-        RunKind::Reply { to_run_id, .. } => Some(to_run_id),
+        RunKind::Reply { to_run_id, .. } | RunKind::Answered { thread: Some(to_run_id), .. } => Some(to_run_id),
         RunKind::Answered { asked_run_id, .. } => Some(asked_run_id),
         RunKind::Asked { parent_run_id, .. } | RunKind::Delegated { parent_run_id } => conversation
             .get(parent_run_id.as_str())
@@ -266,7 +266,7 @@ pub fn file(starts: &[Run], conversation: Vec<Run>, lookup: impl Fn(&str) -> Opt
         if runs.is_empty() {
             runs.push(s.clone());
         }
-        let (replies, mut roots): (Vec<Run>, Vec<Run>) = runs.into_iter().partition(|r| matches!(r.kind, RunKind::Reply { .. }));
+        let (replies, mut roots): (Vec<Run>, Vec<Run>) = runs.into_iter().partition(|r| r.reply_to().is_some());
         roots.sort_by(|x, y| x.created_at.cmp(&y.created_at).then_with(|| x.id.cmp(&y.id)));
         let members = assemble(roots, replies)
             .into_iter()
@@ -433,6 +433,20 @@ fn going_on(t: &Thread) -> bool {
 /// alone do not make one, nor do questions you asked about a card (`Run::about_card`).
 pub fn talking(t: &Thread) -> bool {
     going_on(t) && (matches!(t.root.kind, RunKind::Task { .. } | RunKind::Chat) || t.replies.iter().any(|r| !r.omega_wrote && !r.about_card))
+}
+
+/// You had a hand in this thread, settled since or not: you started it, wrote into it, or answered a card in it. What
+/// its turns asked for (a colleague's answer, a hand-off's report, a check that came due) comes back into it.
+pub fn joined(t: &Thread) -> bool {
+    spoke(t) || t.replies.iter().any(|r| matches!(r.kind, RunKind::Reply { .. }))
+}
+
+/// A thread you talk in, settled since or not: you started it, or typed into it. A card you only tapped an answer to, or
+/// asked about in the Inbox, does not make one.
+pub fn spoke(t: &Thread) -> bool {
+    matches!(t.root.kind, RunKind::Task { .. } | RunKind::Chat)
+        || t.root.steered
+        || t.replies.iter().any(|r| matches!(r.kind, RunKind::Reply { .. }) && !r.omega_wrote && !r.about_card)
 }
 
 /// A row as `view` shows it: the thread it is about, with its other threads in `related`, oldest first.

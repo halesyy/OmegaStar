@@ -6,6 +6,12 @@
 .cv-ask > .card-q { font-size: var(--t-md); font-weight: 650; line-height: 1.4; color: var(--ink); }
 .cv-ask > .card-why { font-size: 13.5px; line-height: 1.5; color: var(--muted); }
 .cv-ask > .cv-card { margin-top: 10px; }
+.card-context { margin-top: 8px; font-size: 13.5px; color: var(--muted); }
+.card-context summary { cursor: pointer; }
+.card-context dl { margin: 10px 0 0; }
+.card-context dt { font-weight: 650; color: var(--ink-2); }
+.card-context dd { margin: 2px 0 10px; }
+.card-context .md { font-size: 13.5px; }
 .cv-ask + .cv-ask { margin-top: 10px; }
 .cv-ask .nowrap { white-space: nowrap; }
 
@@ -33,6 +39,9 @@
 :is(.cv-card, .cv-slot) .card-text { display: flex; align-items: center; gap: 6px; margin: 0; }
 :is(.cv-card, .cv-slot) .card-text .input { flex: 1; min-width: 0; height: 30px; font-size: 13px; }
 :is(.cv-card, .cv-slot) .card-text .btn { flex: none; }
+/* Beside a card's buttons the line waits: a hairline under it, a box once you write in it. */
+.card-text-quiet .input:not(:focus):placeholder-shown { background: none; border-color: transparent transparent var(--line); border-radius: 0; padding-left: 0; }
+.card-text-quiet .input:not(:focus):placeholder-shown:hover { border-bottom-color: var(--accent-line); }
 
 /* What the card is about: a link, up to three pictures, a to-do's steps, a line for the company page, a file. */
 :is(.cv-card, .cv-slot) .card-about { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; }

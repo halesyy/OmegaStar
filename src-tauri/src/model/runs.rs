@@ -330,6 +330,10 @@ pub struct Run {
     /// name its kind gives it.
     #[serde(default)]
     pub title: Option<String>,
+    /// For a thread's first run: the first runs of the chats you linked to it, as about the same thing. Each names the
+    /// other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<String>,
     /// Shared state posted by this turn. Each earlier version stays with its turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_plan: Option<ChatPlan>,
@@ -463,6 +467,7 @@ impl Run {
             cards: vec![],
             archived_at: None,
             title: None,
+            linked: vec![],
             chat_plan: None,
             replied_at: None,
             steered: false,

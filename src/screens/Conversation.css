@@ -40,27 +40,45 @@
 .chat-question strong { flex: none; color: var(--live); font-size: 13px; }
 .chat-question span { overflow-wrap: anywhere; }
 .chat-plan { flex: none; width: clamp(264px, 26%, 340px); padding: 20px 22px; border-left: 1px solid var(--line); background: var(--surface); overflow-y: auto; overflow-wrap: anywhere; }
-.chat-plan-title, .chat-decision-head, .chat-record { display: flex; align-items: center; gap: 8px; }
-.chat-plan-title { justify-content: space-between; }
+.chat-plan-title, .chat-card-head, .chat-record { display: flex; align-items: center; gap: 8px; }
+.chat-plan-title { justify-content: space-between; margin-bottom: 14px; }
 .chat-plan h2, .chat-plan h3 { margin: 0; font-weight: 650; letter-spacing: -0.015em; font-size: 16px; }
 .chat-plan h3 { margin-bottom: 12px; font-size: 14px; }
-.chat-plan section { border-top: 1px solid var(--line); padding: 20px 0; }
-.chat-plan ol { margin: 20px 0; padding: 0; list-style: none; }
-.chat-plan li { display: flex; align-items: flex-start; gap: 10px; color: var(--muted); font-size: 14px; line-height: 1.5; }
-.chat-plan li + li { margin-top: 16px; }
-.chat-plan li > span { flex: none; display: grid; place-items: center; height: 22px; width: 22px; border: 1px solid var(--line-strong); border-radius: 50%; font-size: 12px; }
+.chat-plan section { border-top: 1px solid var(--line); padding: 18px 0; }
+.chat-plan ol { margin: 0; padding: 0; list-style: none; }
+.chat-plan ol li { display: flex; align-items: flex-start; gap: 10px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.chat-plan ol li + li { margin-top: 14px; }
+.chat-plan ol li > span { flex: none; display: grid; place-items: center; height: 22px; width: 22px; border: 1px solid var(--line-strong); border-radius: 50%; font-size: 12px; }
 .chat-plan li[aria-current] { color: var(--ink); font-weight: 600; }
 .chat-plan li[aria-current] > span { background: var(--live); color: var(--canvas); border-color: var(--live); }
-.chat-plan li small { display: block; font-size: 12px; color: var(--live); }
+.chat-plan li small { display: block; font-size: 12px; }
+.chat-plan li[aria-current] small { color: var(--live); }
 .chat-plan .md { font-size: 13px; line-height: 1.55; color: var(--ink-2); }
 .chat-plan .md + .md { margin-top: 12px; }
-.chat-plan > p { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 8px 0 14px; }
-.chat-decision { margin-top: 12px; padding: 4px 0 4px 16px; border-left: 2px solid var(--live); font-size: 15px; line-height: 1.5; }
-.chat-decision > * + * { margin-top: 8px; }
-.chat-decision-head { font-size: 13px; color: var(--live); }
-.chat-decision p, .chat-decision details { color: var(--muted); font-size: 14px; margin: 6px 0; }
-.chat-decision details > div { margin-top: 10px; }
-.chat-decision summary { cursor: pointer; }
+.chat-plan > p { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 0 0 14px; }
+
+/* The piece of work, then who is on it and what comes next, each row opening what it names. */
+.work-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.chat-plan .work-piece h3 { margin-bottom: 4px; }
+.work-piece .md { margin-top: 10px; }
+.work-acts { display: flex; gap: 6px; margin-top: 12px; }
+.work-rows { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; }
+.work-row { display: flex; align-items: baseline; gap: 10px; width: 100%; min-width: 0; text-align: left; font-size: 13.5px; line-height: 1.45; color: var(--ink); }
+button.work-row:hover .work-row-t { text-decoration: underline; text-underline-offset: 2px; }
+.work-row-t { flex: 1; min-width: 0; }
+.work-row-t small { color: var(--muted); }
+.work-row .status { flex: none; font-size: 12px; }
+.work-chat { display: flex; align-items: flex-start; gap: 4px; }
+.work-rows + .btn { margin-top: 14px; }
+.work-over summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.work-over > .work-rows, .work-rows + .work-over { margin-top: 12px; }
+.work-asking + .work-asking { margin-top: 18px; }
+.work-pick { padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.work-pick .work-note { padding: 6px 8px; }
+
+/* A card in the talk, the same one the Inbox shows, and a line for what is answered or only news. */
+.chat-card { margin-top: 14px; padding: 2px 0 4px 16px; border-left: 2px solid var(--live); }
+.chat-card-head { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--live); }
 .chat-record { margin: 8px 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .chat-record svg, .chat-record .btn { flex: none; }
 @container workspace (max-width: 819px) {
