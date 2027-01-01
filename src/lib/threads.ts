@@ -129,15 +129,20 @@ export function chatQuestion(runs: Run[]): string | null {
 const talking = (t: Thread): boolean =>
   !t.root.archivedAt && t.replies.length > 0 && (isTask(t) || t.replies.some((r) => !r.omegaWrote && !r.aboutCard));
 
-/** A card waiting on you holds up Archive on `thread`, a thread of the Inbox row `row`: a card in the thread itself, or
- *  in another member Archive would file with it. Another conversation you are in goes on by itself, so a card
- *  there does not, and news never does. Mirrors Rust `Office::set_archived`. */
-export const doneHeld = (thread: Thread, row: Thread): boolean =>
-  openCards(thread).some((c) => isOpen(c.card))
-  || rowThreads(row).some((x) => x.root.id !== thread.root.id && !talking(x) && openCards(x).some((c) => isOpen(c.card)));
+/** A card that `holds` is in `thread`, a thread of the Inbox row `row`, or in another member Archive would file with it.
+ *  Another conversation you are in goes on by itself, so a card there does not count, and news never does. */
+const heldBy = (thread: Thread, row: Thread, holds: (c: Card) => boolean): boolean =>
+  rowThreads(row).filter((x) => x.root.id !== thread.root.id && !talking(x)).concat(thread)
+    .some((x) => openCards(x).some((c) => isOpen(c.card) && holds(c.card)));
 
-/** Archive can file `thread`, a thread of the Inbox row `row`, now: it is not working and no card holds it up. */
-export const archivable = (thread: Thread, row: Thread): boolean => !threadBusy(thread) && !doneHeld(thread, row);
+/** A card to answer holds up settling `thread`. One you paused to discuss does not: it closes with the chat, neither a
+ *  yes nor a no. Mirrors Rust `Office::settle_chat`. */
+export const settleHeld = (thread: Thread, row: Thread): boolean => heldBy(thread, row, (c) => !c.discussing);
+
+/** Archive in the Inbox can file `thread`, a thread of its row `row`, now: it is not working and no card holds it up. A
+ *  paused card, which the Inbox does not show, holds it too, so only Settle in the chat closes that. Mirrors Rust
+ *  `Office::set_archived`. */
+export const archivable = (thread: Thread, row: Thread): boolean => !threadBusy(thread) && !heldBy(thread, row, () => true);
 
 /** What a card is about, so the same question from anyone is one decision: its key, or for a chore asked
  *  before keys, `chore:<subject>`. Mirrors Rust `Card::topic`. */

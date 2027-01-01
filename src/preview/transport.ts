@@ -246,6 +246,20 @@ export function previewTransport(): Transport {
     const replies = w.runs.filter((r) => r.id !== rootId && rootOf(r) === rootId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return { root, replies, related: related ? (w.related[rootId] ?? []).filter(byId).map((id) => threadOf(id, false)) : [] };
   }
+  /** Files a conversation at `at`, or brings it back when that is null. The cards you paused close with it and come back
+   *  paused, as Rust `Office::settle_chat` does it. */
+  function file(root: Run, at: string | null) {
+    const { replies } = threadOf(root.id, false);
+    const was = root.archivedAt;
+    root.archivedAt = at;
+    for (const r of [root, ...replies]) {
+      for (const c of r.cards) {
+        if (at && isOpen(c) && c.discussing) c.answer = { at, how: "settled", text: "", held: false };
+        else if (!at && c.answer?.how === "settled" && c.answer.at === was) c.answer = null;
+      }
+      emitRun(r);
+    }
+  }
   // Conversations, the replies to reports and the checks on requests run beside the work an employee is given.
   const workLane = (r: Run) => !["task", "reply", "chat", "answered", "replyCheck", "nudge", "unanswered", "waitLook"].includes(r.kind.type);
 
@@ -702,20 +716,13 @@ export function previewTransport(): Transport {
     set_archived: ({ runId, archived }) => {
       const root = rootOf(need(runId));
       const ids = [root, ...(w.related[root] ?? [])];
-      for (const id of ids) {
-        const r = need(id);
-        r.archivedAt = archived ? iso(Date.now()) : null;
-        emitRun(r);
-      }
+      const at = iso(Date.now());
+      for (const id of ids) file(need(id), archived ? at : null);
       if (!archived && !w.open.includes(root)) w.open.unshift(root);
       return ids;
     },
     unarchive_runs: ({ runIds }) => {
-      for (const id of runIds) {
-        const r = need(id);
-        r.archivedAt = null;
-        emitRun(r);
-      }
+      for (const id of runIds) file(need(id), null);
       return null;
     },
     retry_run: ({ runId }) => {
@@ -734,7 +741,7 @@ export function previewTransport(): Transport {
         return latest;
       }
       root.repliedAt = iso(Date.now());
-      if (archive) root.archivedAt = iso(Date.now());
+      if (archive) file(root, iso(Date.now()));
       if (!w.open.includes(root.id)) w.open.unshift(root.id);
       return respond(newRun(root.employeeId, { type: "reply", toRunId: root.id, label: root.title ?? "Report", task: startedByYou(root), card: false }, text, { attachments: attachments.map((a) => a.name) }));
     },

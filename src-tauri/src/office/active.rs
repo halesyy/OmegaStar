@@ -57,15 +57,14 @@ fn has_question(t: &Thread) -> bool {
 /// A chat nobody is working in asks you something. Mirrors `Status.yours` in `lib/status.ts`.
 fn asks_you(t: &Thread) -> bool {
     has_question(t)
-        || t.turns().any(|r| r.cards.iter().any(|c| c.is_open() && !c.discussing))
+        || threads::asks_now(t)
         || threads::needs_review(t)
         || threads::broken(t)
 }
 
-/// A card holds up archiving `t`, a thread of the Inbox row `row`, as `Office::set_archived` has it.
+/// A card holds up settling `t`, a thread of the Inbox row `row`, as `Office::settle_chat` has it.
 fn held(t: &Thread, row: &Thread) -> bool {
-    threads::open_card(t).is_some()
-        || row.with_related().any(|m| m.root.id != t.root.id && !threads::talking(m) && threads::open_card(m).is_some())
+    threads::asks_now(t) || row.with_related().any(|m| m.root.id != t.root.id && !threads::talking(m) && threads::asks_now(m))
 }
 
 impl Office {
@@ -164,7 +163,7 @@ mod tests {
         let lines: Vec<_> = active.iter().map(|r| (r.what.as_str(), r.state, r.settle)).collect();
         assert_eq!(
             lines,
-            [("Talk", Discussing, false), ("Card", Yours, false), ("Asks", Yours, false), ("Inbox sweep", Working, false), ("Busy", Working, false), ("Settled", Working, false), ("Inbox sweep", Queued, false), ("New", Open, true), ("Old", Open, true)]
+            [("Talk", Discussing, true), ("Card", Yours, false), ("Asks", Yours, false), ("Inbox sweep", Working, false), ("Busy", Working, false), ("Settled", Working, false), ("Inbox sweep", Queued, false), ("New", Open, true), ("Old", Open, true)]
         );
         assert_eq!((&active[3].run_id, &active[3].employee_id), (&check.id, &bo.id));
         assert_eq!(active[4].run_id, busy.id);
@@ -191,12 +190,12 @@ mod tests {
         let active = office.inbox().unwrap().active;
         let mut settles: Vec<&str> = active.iter().filter(|r| r.settle).map(|r| r.what.as_str()).collect();
         settles.sort_unstable();
-        assert_eq!(settles, ["Done", "News"]);
+        assert_eq!(settles, ["Done", "News", "Talk"]);
         for r in &active {
-            let held = matches!(r.what.as_str(), "Card" | "Talk" | "Working");
-            assert_eq!(office.set_archived(&r.run_id, true).is_err(), held, "{}", r.what);
+            let held = matches!(r.what.as_str(), "Card" | "Working");
+            assert_eq!(office.settle_chat(&r.run_id).is_err(), held, "{}", r.what);
         }
         let left: Vec<String> = office.inbox().unwrap().active.into_iter().map(|r| r.what).collect();
-        assert_eq!(left, ["Card", "Talk", "Working"]);
+        assert_eq!(left, ["Card", "Working"]);
     }
 }

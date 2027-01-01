@@ -780,7 +780,7 @@ fn follow_up(db: &Store, ceo: &str, ended: &Run, at: Ts) -> Result<Option<(Run, 
         }
         (None, RunKind::Reply { to_run_id, card: true, .. }) => {
             let cards = db.run(to_run_id)?.map(|r| r.run.cards).unwrap_or_default();
-            let answer = cards.iter().rev().find_map(|c| c.answer.as_ref()).map(|a| format!(" ({})", a.text)).unwrap_or_default();
+            let answer = cards.iter().rev().filter_map(|c| c.answer.as_ref()).find(|a| !a.text.is_empty()).map(|a| format!(" ({})", a.text)).unwrap_or_default();
             format!("{ceo} answered {from}'s card{answer}")
         }
         _ => format!("{ceo} replied to {from} on it"),
@@ -1351,7 +1351,10 @@ and Bo carried on.\n\nYour task:\n\nTry the build.\n\nTheir report:\n\nBo did it
         let answer = CardAnswer { at: now(), how: AnswerHow::Tapped, text: "Chose: Not now.".into(), held: false };
         let mut card = Card::new("Boost it?", None, Some("ask:boost".into()), CardAsk::Choices { choices: vec!["Not now".into(), "Go".into()], recommended: 0, details: vec![] });
         card.answer = Some(answer);
-        child.cards = vec![card];
+        // Settling the chat sent that answer, and closed a later card with no words of its own.
+        let mut settled = card.clone();
+        settled.answer = Some(CardAnswer { how: AnswerHow::Settled, text: String::new(), ..card.answer.clone().unwrap() });
+        child.cards = vec![card, settled];
         o.db.save_run(&child).unwrap();
         assert!(due_answers(&o.db, &child).unwrap().is_empty(), "the first report is held for Ada");
         assert!(delivered(&o.db, &child));

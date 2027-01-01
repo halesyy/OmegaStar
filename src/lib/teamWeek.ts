@@ -99,7 +99,7 @@ export function saidLines(week: Thread, employees: EmployeeView[], routines: Car
       const a = c.answer;
       if (!a || a.held || c.ask.type === "news") return [];
       if (a.how === "rejected") return [`You said no to ${who}.`];
-      if (a.how === "dismissed" || a.how === "withdrawn") return [];
+      if (a.how === "dismissed" || a.how === "withdrawn" || a.how === "settled") return [];
       const ask = c.ask;
       const chose = ask.type === "choices" ? ask.choices.findIndex((x) => a.text === x || a.text === `Chose: ${x}.`) : -1;
       if (a.how !== "tapped" || ask.type !== "choices" || chose < 0) return [`You answered ${who}.`];

@@ -1162,7 +1162,7 @@ pub fn as_recommended(card: &Card, ceo: &str) -> Option<bool> {
         _ => return None,
     };
     match answer.how {
-        AnswerHow::Dismissed | AnswerHow::Replaced | AnswerHow::Withdrawn => None,
+        AnswerHow::Dismissed | AnswerHow::Replaced | AnswerHow::Withdrawn | AnswerHow::Settled => None,
         AnswerHow::Typed | AnswerHow::Rejected => Some(false),
         // The fixed text a tap sends is the only trace of which button it was, so the tap is compared by it.
         AnswerHow::Tapped => Some(!card.edited && edited_items(&card.ask).is_empty() && answer_text(&card.ask, &recommended, ceo).ok().flatten().is_some_and(|t| t == answer.text)),
@@ -1548,7 +1548,7 @@ mod tests {
         let mut edited = answered(choices(), AnswerHow::Tapped, "Chose: Order Zoë's 6.");
         edited.edited = true;
         assert_eq!(as_recommended(&edited, "Pat"), Some(false), "Pat changed its file first");
-        for how in [AnswerHow::Dismissed, AnswerHow::Replaced, AnswerHow::Withdrawn] {
+        for how in [AnswerHow::Dismissed, AnswerHow::Replaced, AnswerHow::Withdrawn, AnswerHow::Settled] {
             assert_eq!(as_recommended(&answered(choices(), how, ""), "Pat"), None, "{how:?} is no decision of Pat's");
         }
         assert_eq!(as_recommended(&Card::new("Order more?", None, None, choices()), "Pat"), None, "not answered yet");
@@ -1618,7 +1618,7 @@ mod tests {
         assert_eq!(told(two.clone(), AnswerHow::Typed).unwrap(), format!("Pat edited d1 and d3 {rule}\n\nd1:\nHi Zoë,\n\nIt ships Tuesday.\n\nd3:\nThree"));
         let three = edit(items(), &[("d1", "One"), ("d3", "Three"), ("d4", "Four")]);
         assert_eq!(told(three, AnswerHow::Tapped).unwrap(), format!("Pat edited d1, d3 and d4 {rule}\n\nd1:\nOne\n\nd3:\nThree\n\nd4:\nFour"));
-        for how in [AnswerHow::Rejected, AnswerHow::Dismissed, AnswerHow::Withdrawn, AnswerHow::Replaced] {
+        for how in [AnswerHow::Rejected, AnswerHow::Dismissed, AnswerHow::Withdrawn, AnswerHow::Replaced, AnswerHow::Settled] {
             assert_eq!(told(two.clone(), how), None, "{how:?} sends nothing out");
         }
         assert_eq!(told(items(), AnswerHow::Tapped), None, "nothing edited");

@@ -251,8 +251,8 @@ pub async fn thread(office: O<'_>, run_id: String) -> Result<Thread> {
 }
 
 #[tauri::command]
-pub async fn set_archived(office: O<'_>, run_id: String, archived: bool) -> Result<Vec<String>> {
-    office.set_archived(&run_id, archived)
+pub async fn set_archived(office: O<'_>, run_id: String, archived: bool, settle: Option<bool>) -> Result<Vec<String>> {
+    if archived && settle == Some(true) { office.settle_chat(&run_id) } else { office.set_archived(&run_id, archived) }
 }
 
 #[tauri::command]

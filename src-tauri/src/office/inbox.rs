@@ -19,6 +19,19 @@ pub(super) enum ReplyBy {
     Card,
 }
 
+/// What moves an Inbox row in `Office::archive_row`.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Filing {
+    /// Out of the Archive again.
+    Back,
+    /// Archive, which any open card holds up.
+    Archive,
+    /// Settle in a chat, which closes the cards you paused there instead.
+    Settle,
+    /// A tap on a card, which answers only that card.
+    Tap,
+}
+
 impl Office {
     /// Weekly reviews from the last eight days, oldest first, for the Usage page.
     pub fn week_reviews(&self) -> Result<Vec<Run>> {
@@ -188,11 +201,23 @@ impl Office {
     /// you are in in the row (`threads::talking`), cards and all, and any other thread in it that broke or
     /// still asks you something. `run_id` may be any run in the row. Returns the ids of the runs it moved, for Undo.
     pub fn set_archived(&self, run_id: &str, archived: bool) -> Result<Vec<String>> {
-        Ok(self.archive_row(run_id, archived, false)?.into_iter().map(|r| r.id).collect())
+        let moved = self.archive_row(run_id, if archived { Filing::Archive } else { Filing::Back })?;
+        Ok(moved.into_iter().map(|r| r.id).collect())
+    }
+
+    /// Archives the chat `run_id` is in because you are finished with it. Unlike `set_archived`, it also closes the cards
+    /// you paused to discuss there, neither a yes nor a no (`AnswerHow::Settled`), and sends the answers held back for
+    /// them.
+    pub fn settle_chat(&self, run_id: &str) -> Result<Vec<String>> {
+        let moved = self.archive_row(run_id, Filing::Settle)?;
+        for r in &moved {
+            self.send_held(&r.id)?;
+        }
+        Ok(moved.into_iter().map(|r| r.id).collect())
     }
 
     /// Moves exactly these runs back out of the Archive: Done's Undo, so what you archived before stays there. News that
-    /// archiving counted as seen is unseen again.
+    /// archiving counted as seen is unseen again, and a paused card that settling closed is paused again.
     pub fn unarchive(&self, run_ids: &[String]) -> Result<()> {
         let changed = {
             let db = self.db();
@@ -204,7 +229,7 @@ impl Office {
                         continue;
                     }
                     let turns = Self::thread_in(&db, id)?.replies;
-                    changed.extend(file_news(&db, &mut r, &turns, false, now())?);
+                    changed.extend(file_cards(&db, &mut r, &turns, false, now())?);
                     r.archived_at = None;
                     db.save_run(&r)?;
                     changed.push(r);
@@ -218,27 +243,29 @@ impl Office {
         Ok(())
     }
 
-    /// `set_archived`, but when `spare_own` (a tap on a card) and `run_id`'s thread is a conversation you are in
+    /// Moves `run_id`'s Inbox row as `filing` says. On a tap, when `run_id`'s thread is a conversation you are in
     /// (`yours`), it is left going and only the rest of its row is archived: what a typed reply leaves alone, a tap
     /// there does too. A tap answers only its card, so a thread that still asks you something else stays too, news you
     /// have not seen included. Unseen news never holds up Done: archiving a thread counts as seeing it.
     /// Returns the runs it moved.
-    pub(super) fn archive_row(&self, run_id: &str, archived: bool, spare_own: bool) -> Result<Vec<Run>> {
+    pub(super) fn archive_row(&self, run_id: &str, filing: Filing) -> Result<Vec<Run>> {
+        let (archived, tap) = (filing != Filing::Back, filing == Filing::Tap);
         let (changed, turns) = {
             let db = self.db();
             let t = Self::thread_in(&db, run_id)?;
             if !t.root.state.is_finished() {
                 return Err(AppError::conflict("it is still working, so it cannot be archived yet"));
             }
-            let own = archived && !(spare_own && yours(&t));
+            let own = archived && !(tap && yours(&t));
             // Done ends only this conversation: another one you are in goes on by itself, so neither it
             // nor a card in it is Done's to settle. `t` holds every turn, answers that came back into it too.
             let row: Vec<Thread> = Self::row_of(&db, &t.root)?.into_iter().filter(|m| !archived || (m.root.id != t.root.id && !threads::talking(m))).collect();
-            if archived && ((own && threads::open_card(&t).is_some()) || threads::card_open(&row)) {
+            let held = |m: &Thread| if filing == Filing::Settle { threads::asks_now(m) } else { threads::open_card(m).is_some() };
+            if archived && ((own && held(&t)) || row.iter().any(held)) {
                 return Err(AppError::conflict("Answer the card first, or dismiss it."));
             }
             // A tap answers only its card, so its thread stays while it asks you something else.
-            let own = own && !(spare_own && threads::asks_you(&t));
+            let own = own && !(tap && threads::asks_you(&t));
             // Nor does the rest of the row go while it needs you: a thread that asks you something, or broke, unless it
             // is another of the same routine's failures in a row, which you dealt with as one.
             let routine = |m: &Thread| matches!((&m.root.kind, &t.root.kind), (RunKind::Scheduled { schedule_id: a, .. }, RunKind::Scheduled { schedule_id: b, .. }) if a == b);
@@ -251,7 +278,7 @@ impl Office {
                 if !root.state.is_finished() || root.archived_at.is_some() == archived {
                     continue;
                 }
-                turns.extend(file_news(&db, &mut root, &m.replies, archived, at)?);
+                turns.extend(file_cards(&db, &mut root, &m.replies, archived, at)?);
                 root.archived_at = archived.then_some(at);
                 db.save_run(&root)?;
                 changed.push(root);
@@ -270,6 +297,32 @@ impl Office {
             return Err(AppError::conflict("Answer the card first, or dismiss it."));
         }
         self.reply_with(run_id, text.trim(), archive, vec![], attachments, ReplyBy::Ceo)
+    }
+
+    /// Sends the answers a thread still holds back for a card that settling it closed. The thread stays settled.
+    fn send_held(&self, run_id: &str) -> Result<()> {
+        let sends = {
+            let db = self.db();
+            let ceo = ceo_of(&db)?;
+            let t = Self::thread_in(&db, run_id)?;
+            db.tx(|| {
+                let mut sends = vec![];
+                for r in t.turns().filter(|r| r.state.is_finished()) {
+                    let mut r = r.clone();
+                    if let Some(said) = take_held(&mut r, &ceo) {
+                        db.save_run(&r)?;
+                        sends.push((r.id, said));
+                    }
+                }
+                Ok(sends)
+            })?
+        };
+        for (id, said) in sends {
+            if let Err(e) = self.reply_with(&id, &said, true, vec![], vec![], ReplyBy::Card) {
+                log!("sending the answers run {id} held back failed: {e}");
+            }
+        }
+        Ok(())
     }
 
     /// A run's pending actions are reviewed together. Leave news, deferred and held answers alone.
@@ -648,7 +701,7 @@ impl Office {
                 }
             }
             // A tap in a conversation you are in answers the card, and the conversation goes on.
-            match self.archive_row(&t.id, true, true) {
+            match self.archive_row(&t.id, Filing::Tap) {
                 Err(e) if e.code != crate::error::ErrorCode::Conflict => log!("archiving run {} after its card failed: {e}", t.id),
                 _ => {}
             }
@@ -732,13 +785,15 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             let mut root = t.root.clone();
             let e = db.employee(&root.employee_id)?.ok_or_else(|| AppError::not_found("that employee no longer works here"))?;
             let at_work = speaks_to(&t).clone();
-            // Sending and archiving counts as seeing the thread's news.
+            // Sending and archiving counts as seeing the thread's news. One archived already keeps its time, which Undo
+            // knows what archiving closed by.
             let at = now();
-            let turns = if archive { file_news(&db, &mut root, &t.replies, true, at)? } else { vec![] };
+            let filed = archive.then(|| root.archived_at.unwrap_or(at));
+            let turns = filed.map_or(Ok(vec![]), |at| file_cards(&db, &mut root, &t.replies, true, at))?;
             let sent = if by == ReplyBy::Card { Sent::Answers } else { Sent::Typed };
             if plain && at_work.state == RunState::Running && self.steer(&at_work.id, text, sent) {
                 root.replied_at = Some(at);
-                root.archived_at = archive.then_some(at);
+                root.archived_at = filed;
                 // A report you wrote into as it worked waits for you like a reply, unless you sent it away.
                 root.steered |= !archive && at_work.id == root.id;
                 db.save_run(&root)?;
@@ -779,7 +834,7 @@ Approval covers only what is listed, so if something else is blocked, stop and s
             reply.about_card = by == ReplyBy::Question;
             let session = if session.is_empty() { reply.id.clone() } else { session };
             root.replied_at = Some(at);
-            root.archived_at = archive.then_some(at);
+            root.archived_at = filed;
             db.save_run(&root)?;
             (root, reply, session, turns)
         };
@@ -803,16 +858,17 @@ fn speaks_to(t: &Thread) -> &Run {
     t.replies.iter().rev().find(|r| !added(r)).unwrap_or(&t.root)
 }
 
-/// Archiving a thread (`archived`, at `at`) counts as seeing its news, and moving it back out of the Archive unsees
-/// what archiving it marked (at the root's `archived_at`). Marks `root`, which the caller saves, and the finished
-/// `turns`, saved here. Call before changing the root's `archived_at`. Returns the turns it changed.
-fn file_news(db: &Store, root: &mut Run, turns: &[Run], archived: bool, at: Ts) -> Result<Vec<Run>> {
+/// Archiving a thread (`archived`, at `at`) counts as seeing its news and closes the cards you paused to discuss, and
+/// moving it back out of the Archive undoes what archiving it marked (at the root's `archived_at`). Marks `root`, which
+/// the caller saves, and the finished `turns`, saved here. Call before changing the root's `archived_at`. Returns the
+/// turns it changed.
+fn file_cards(db: &Store, root: &mut Run, turns: &[Run], archived: bool, at: Ts) -> Result<Vec<Run>> {
     let Some(stamp) = (if archived { Some(at) } else { root.archived_at }) else { return Ok(vec![]) };
-    see_news(root, archived, stamp);
+    close_filed(root, archived, stamp);
     let mut changed = vec![];
     for t in turns.iter().filter(|t| t.state.is_finished()) {
         let mut t = t.clone();
-        if see_news(&mut t, archived, stamp) {
+        if close_filed(&mut t, archived, stamp) {
             db.save_run(&t)?;
             changed.push(t);
         }
@@ -820,16 +876,21 @@ fn file_news(db: &Store, root: &mut Run, turns: &[Run], archived: bool, at: Ts) 
     Ok(changed)
 }
 
-/// Marks `r`'s unseen news seen at `at`, or with `seen` false unsees the news marked seen at exactly `at` by archiving.
-/// Returns whether anything changed.
-fn see_news(r: &mut Run, seen: bool, at: Ts) -> bool {
+/// Marks `r`'s unseen news seen and its paused cards settled at `at`, or with `archived` false reopens the ones marked at
+/// exactly `at` by archiving. Returns whether anything changed.
+fn close_filed(r: &mut Run, archived: bool, at: Ts) -> bool {
     let mut changed = false;
-    for c in r.cards.iter_mut().filter(|c| c.ask == CardAsk::News) {
-        let by_archiving = c.answer.as_ref().is_some_and(|a| a.at == at && a.how == AnswerHow::Tapped && a.text.is_empty());
-        if seen && c.answer.is_none() {
-            c.answer = Some(CardAnswer { at, how: AnswerHow::Tapped, text: String::new(), held: false });
+    for c in &mut r.cards {
+        let how = match c.ask {
+            CardAsk::News => AnswerHow::Tapped,
+            _ if c.discussing => AnswerHow::Settled,
+            _ => continue,
+        };
+        let by_archiving = c.answer.as_ref().is_some_and(|a| a.at == at && a.how == how && a.text.is_empty());
+        if archived && c.answer.is_none() {
+            c.answer = Some(CardAnswer { at, how, text: String::new(), held: false });
             changed = true;
-        } else if !seen && by_archiving {
+        } else if !archived && by_archiving {
             c.answer = None;
             changed = true;
         }
@@ -1868,6 +1929,107 @@ mod tests {
         office.set_discussion(&report.id, false).unwrap();
         let replies = office.answer_card(&report.id, 0, CardReply::Choice { index: 1 }).unwrap();
         assert!(replies[0].prompt.contains("Chose: Go.") && replies[0].prompt.contains("Chose: Post."));
+    }
+
+    #[tokio::test]
+    async fn settling_a_chat_closes_its_paused_card_as_neither_yes_nor_no_and_undo_pauses_it_again() {
+        let dir = temp_dir("settle-paused");
+        let e = employee_named("Cy");
+        let report = with_news(&e, true);
+        let turn = Run { kind: RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, ..carded(&e) };
+        let office = held_office(&dir, &e, &[&report, &turn]).await;
+        let stored = |id: &str| office.db().run(id).unwrap().unwrap().run;
+        let heard = || office.db().answered_cards(&e.id, now() - chrono::Duration::days(1), "another").unwrap().iter().filter(|c| c.ask != CardAsk::News).count();
+        office.set_discussion(&report.id, true).unwrap();
+        assert_eq!(office.settle_chat(&report.id).unwrap_err().message, "Answer the card first, or dismiss it.", "the later turn's card is not paused");
+        office.set_discussion(&turn.id, true).unwrap();
+
+        for reopen in [|o: &Office, ids: &[String]| o.unarchive(ids).unwrap(), |o: &Office, ids: &[String]| drop(o.set_archived(&ids[0], false).unwrap())] {
+            let moved = office.settle_chat(&report.id).unwrap();
+            assert_eq!(moved, std::slice::from_ref(&report.id));
+            let at = stored(&report.id).archived_at.unwrap();
+            for id in [&report.id, &turn.id] {
+                let c = stored(id).cards.remove(0);
+                assert_eq!(c.answer.map(|a| (a.at, a.how, a.text)), Some((at, AnswerHow::Settled, String::new())), "never a no");
+            }
+            assert_eq!(office.thread(&report.id).unwrap().replies.len(), 1, "it starts no run");
+            assert_eq!(heard(), 2, "their next run hears it");
+            reopen(&office, &moved);
+            for id in [&report.id, &turn.id] {
+                let r = stored(id);
+                assert!(r.archived_at.is_none() && r.cards[0].is_open() && r.cards[0].discussing, "paused as it was");
+            }
+            assert!(stored(&report.id).has_news() && heard() == 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_settled_chat_comes_back_when_its_employee_asks_about_the_same_thing_again() {
+        let dir = temp_dir("settle-again");
+        let e = employee_named("Cy");
+        let report = carded(&e);
+        let office = held_office(&dir, &e, &[&report]).await;
+        office.set_discussion(&report.id, true).unwrap();
+        office.settle_chat(&report.id).unwrap();
+        let again = Run { kind: RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, ..carded(&e) };
+        office.db().insert_run(&again, &report.id).unwrap();
+        office.surface_thread(&again).unwrap();
+        let t = office.thread(&report.id).unwrap();
+        assert!(t.root.archived_at.is_none() && t.replies[0].cards[0].asks_now());
+        assert_eq!(t.root.cards[0].answer.as_ref().map(|a| a.how), Some(AnswerHow::Settled), "the old one stays closed");
+    }
+
+    #[tokio::test]
+    async fn settling_sends_the_answers_a_paused_card_held_back_and_keeps_the_chat_settled() {
+        let e = employee_named("Cy");
+        let dir = temp_dir("settle-held");
+        let report = two_cards(&e);
+        let office = held_office(&dir, &e, &[&report]).await;
+        let stored = || office.db().run(&report.id).unwrap().unwrap().run;
+        office.answer_card(&report.id, 1, CardReply::Choice { index: 0 }).unwrap();
+        office.set_discussion(&report.id, true).unwrap();
+        office.settle_chat(&report.id).unwrap();
+        let t = office.thread(&report.id).unwrap();
+        assert_eq!(t.replies.len(), 1);
+        assert!(t.replies[0].prompt.ends_with("Your card: \"Post the recap?\"\nChose: Post."));
+        let s = stored();
+        assert!(s.cards[1].answer.as_ref().is_some_and(|a| !a.held));
+        assert_eq!(s.cards[0].answer.as_ref().map(|a| (a.how, Some(a.at))), Some((AnswerHow::Settled, s.archived_at)));
+        office.unarchive(std::slice::from_ref(&report.id)).unwrap();
+        assert!(stored().cards[0].is_open(), "Undo still finds it");
+    }
+
+    #[tokio::test]
+    async fn only_settling_closes_a_paused_card_whatever_else_in_its_chat_needs_you() {
+        let e = employee_named("Cy");
+        for state in [RunState::Succeeded, RunState::Failed] {
+            let dir = temp_dir("settle-only");
+            let report = carded(&e);
+            let turn = Run { kind: RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, state, cards: vec![], needs_you: vec![], ..carded(&e) };
+            let office = held_office(&dir, &e, &[&report, &turn]).await;
+            office.set_discussion(&report.id, true).unwrap();
+            for id in [&report.id, &turn.id] {
+                assert_eq!(office.set_archived(id, true).unwrap_err().message, "Answer the card first, or dismiss it.");
+                assert_eq!(office.reply_to_run(id, "Thanks.", true, vec![]).unwrap_err().message, "Answer the card first, or dismiss it.");
+            }
+            let t = office.thread(&report.id).unwrap();
+            assert!(t.root.archived_at.is_none() && t.replies.len() == 1 && t.root.cards[0].is_open() && t.root.cards[0].discussing);
+            assert_eq!(office.settle_chat(&turn.id).unwrap(), std::slice::from_ref(&report.id));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tap_on_another_card_never_settles_a_paused_one() {
+        let dir = temp_dir("settle-tap");
+        let e = employee_named("Cy");
+        let report = carded(&e);
+        let mut turn = Run { kind: RunKind::Reply { to_run_id: report.id.clone(), label: "Manual run".into(), task: false, card: false }, ..carded(&e) };
+        turn.cards[0].key = Some("ask:turn".into());
+        let office = held_office(&dir, &e, &[&report, &turn]).await;
+        office.set_discussion(&report.id, true).unwrap();
+        office.answer_card(&turn.id, 0, CardReply::Choice { index: 1 }).unwrap();
+        let s = office.db().run(&report.id).unwrap().unwrap().run;
+        assert!(s.archived_at.is_none() && s.cards[0].is_open() && s.cards[0].discussing);
     }
 
     #[tokio::test]

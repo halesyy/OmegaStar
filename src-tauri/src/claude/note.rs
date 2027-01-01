@@ -368,6 +368,7 @@ pub(super) fn opening_note(s: &Snapshot, run: &Run) -> Option<String> {
             let said = match a.how {
                 AnswerHow::Typed => format!("\"{said}\""),
                 AnswerHow::Dismissed => format!("{ceo} pressed Not now without doing it, so it is closed and will not come back. Raise it again only if you still need it."),
+                AnswerHow::Settled => format!("{ceo} settled the chat you were discussing it in, which closed the card. That is neither a yes nor a no: nothing was approved and nothing was turned down. What you agreed there stands, so keep every wait and check you set. Raise it again when something new makes it a decision."),
                 _ => said,
             };
             format!("Your card \"{}\": {said}", clip(&one_line(&c.message), 300))
@@ -547,7 +548,7 @@ mod tests {
             .into();
         let mut chore = Card::new("Sign in to the bank?", None, None, CardAsk::Chore { subject: "sign-in:bank".into(), url: None });
         chore.answer = Some(CardAnswer { at: now - chrono::Duration::minutes(120), how: AnswerHow::Dismissed, text: String::new(), held: false });
-        let answers = vec![answered("Book the bigger room?", AnswerHow::Tapped, "Chose: Book.", 30), answered("Which caterer?", AnswerHow::Typed, "The one on\nMain Street.", 90), chore];
+        let answers = vec![answered("Book the bigger room?", AnswerHow::Tapped, "Chose: Book.", 30), answered("Which caterer?", AnswerHow::Typed, "The one on\nMain Street.", 90), chore, answered("Hire a band?", AnswerHow::Settled, "", 150)];
         s.opening = Some(Opening { now, answers, ..Opening::default() });
         let text = first_message(&s, &run(RunKind::Manual));
         assert!(
@@ -561,7 +562,8 @@ mod tests {
         assert!(
             text.contains(
                 "\n\nPat's answers to your cards in the last 7 days, newest first:\n- Your card \"Book the bigger room?\": Chose: Book.\n- Your card \"Which caterer?\": \"The one on Main Street.\"\n\
-- Your card \"Sign in to the bank?\": Pat pressed Not now without doing it, so it is closed and will not come back. Raise it again only if you still need it."
+- Your card \"Sign in to the bank?\": Pat pressed Not now without doing it, so it is closed and will not come back. Raise it again only if you still need it.\n\
+- Your card \"Hire a band?\": Pat settled the chat you were discussing it in, which closed the card. That is neither a yes nor a no: nothing was approved and nothing was turned down. What you agreed there stands, so keep every wait and check you set. Raise it again when something new makes it a decision."
             ),
             "{text}"
         );

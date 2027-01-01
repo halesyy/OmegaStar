@@ -3,7 +3,7 @@
 import type { EmployeeView, OrgSnapshot, Run, Thread } from "../api/types";
 import { capitalize } from "./format.ts";
 import type { Status } from "./status";
-import { activityAt, archivable, archiveAt, chatQuestion, conversationOf, isLive, rowThreads, threadFocus } from "./threads.ts";
+import { activityAt, archiveAt, chatQuestion, conversationOf, isLive, rowThreads, settleHeld, threadBusy, threadFocus } from "./threads.ts";
 import { workTitle } from "./workTitle.ts";
 
 /** An open chat, as Active and the Chats page read it. */
@@ -28,7 +28,7 @@ export function chatOf(chat: Chat, row: Thread): OpenChat {
   const runs = [thread.root, ...thread.replies];
   return {
     ...chat, question: chatQuestion(runs), paused: discussed(runs),
-    settles: archivable(thread, row) && !status.yours, at: activityAt(thread),
+    settles: !threadBusy(thread) && !settleHeld(thread, row) && !status.yours, at: activityAt(thread),
   };
 }
 

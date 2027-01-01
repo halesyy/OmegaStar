@@ -102,7 +102,8 @@ impl Store {
     /// leaving out the runs of `session`, which heard them already, and answers still held back for their run. Your own
     /// words count only from when this build first opened the office: an older build put one typed reply on every card
     /// open in its thread, so an answer typed before then may not be about its card at all. A chore you pressed Not now
-    /// on is in it too, from any session: that sends the run nothing, so this is the only way the employee learns it.
+    /// on, and a card closed by settling its chat, are in it too, from any session: neither sends the run anything, so
+    /// this is the only way the employee learns it.
     pub fn answered_cards(&self, employee_id: &str, since: Ts, session: &str) -> Result<Vec<Card>> {
         let typed_since = self.meta::<Ts>("typed_answers_since")?.unwrap_or(since);
         // The stored times compare as text: a second's leeway keeps every later one, and the exact test is below.
@@ -110,16 +111,26 @@ impl Store {
         let runs = self.records_where(
             concat!("WHERE employee_id = ? AND json_valid(data)
                AND EXISTS (SELECT 1 FROM ", cards!(), "
-                           WHERE json_extract(c.value, '$.answer.how') IN ('tapped', 'typed', 'rejected', 'dismissed') AND json_extract(c.value, '$.answer.at') > ?)"),
+                           WHERE json_extract(c.value, '$.answer.how') IN ('tapped', 'typed', 'rejected', 'dismissed', 'settled') AND json_extract(c.value, '$.answer.at') > ?)"),
             &[&employee_id, &after.as_str()],
         )?;
+        // A question you answered after settling the chat it was paused in is no longer without an answer.
+        let mut answered: BTreeMap<String, Ts> = BTreeMap::new();
+        for c in runs.iter().flat_map(|r| &r.run.cards) {
+            let Some(a) = c.answer.as_ref().filter(|a| !a.held && !matches!(a.how, AnswerHow::Replaced | AnswerHow::Withdrawn)) else { continue };
+            if let Some(t) = c.topic() {
+                answered.entry(t).and_modify(|at| *at = a.at.max(*at)).or_insert(a.at);
+            }
+        }
         let mut v: Vec<Card> = runs
             .into_iter()
             .flat_map(|r| {
+                let answered = &answered;
                 let heard = r.session == session;
                 r.run.cards.into_iter().filter(move |c| {
                     let Some(a) = c.answer.as_ref().filter(|a| !a.held && a.at > since) else { return false };
                     match (&c.ask, a.how) {
+                        (_, AnswerHow::Settled) => c.topic().and_then(|t| answered.get(&t)).is_none_or(|at| *at <= a.at),
                         (CardAsk::Chore { .. }, how) => how == AnswerHow::Dismissed,
                         (_, AnswerHow::Tapped | AnswerHow::Rejected) => !heard,
                         (_, AnswerHow::Typed) => !heard && a.at > typed_since,

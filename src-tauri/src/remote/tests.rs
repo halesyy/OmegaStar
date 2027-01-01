@@ -578,6 +578,18 @@ async fn a_write_that_worked_shows_in_settings_though_its_answer_was_too_large()
 }
 
 #[tokio::test]
+async fn a_phone_settles_a_chat_with_a_paused_card_by_name_and_never_by_archiving() {
+    let (f, _relay, _remote, mut phone) = linked("remote-settle").await;
+    f.office.set_discussion(&f.carded, true).unwrap();
+    let archive = json!({ "runId": f.carded, "archived": true });
+    assert_eq!(phone.call("set_archived", archive, Some("4b5c6d3e-8f1a-4b2c-9d7e-6a5f4e3d2c1b")).await["ok"], false);
+    assert!(f.office.thread(&f.carded).unwrap().root.cards[0].is_open());
+    let settle = json!({ "runId": f.carded, "archived": true, "settle": true });
+    assert_eq!(phone.call("set_archived", settle, Some("5b5c6d3e-8f1a-4b2c-9d7e-6a5f4e3d2c1b")).await["ok"], true);
+    assert!(!f.office.thread(&f.carded).unwrap().root.cards[0].is_open());
+}
+
+#[tokio::test]
 async fn a_refused_write_is_not_shown_in_settings_though_its_refusal_was_too_large() {
     let (_f, _relay, remote, mut phone) = linked("remote-activity-refused").await;
     let archive = json!({ "runId": "r1", "archived": "\"".repeat(api::MAX_FRAME / 3) });
