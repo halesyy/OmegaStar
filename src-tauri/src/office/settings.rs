@@ -506,6 +506,7 @@ impl Office {
         } else {
             let read = match proxy::usage(&settings.proxy, pool_codex).await {
                 Ok(readings) => {
+                    self.clear_stale_blocks(&settings.proxy, readings.stale).await;
                     if let Some(limits) = readings.codex {
                         self.set_codex_limits(limits);
                     }
@@ -524,6 +525,31 @@ impl Office {
         };
         if let Some(sample) = sample {
             self.observe_usage(sample, true);
+        }
+    }
+
+    /// Makes the proxy use the accounts it benches although they have room, and ends the holds those blocks caused. A
+    /// block that is back with the same end since the last check is the provider's own word, so it stays.
+    async fn clear_stale_blocks(&self, p: &ProxySettings, stale: Vec<proxy::StaleBlock>) {
+        let before = lock(&self.0.cleared_blocks).clone();
+        let (mut kept, mut claude, mut codex) = (vec![], false, false);
+        for block in stale {
+            if !before.iter().any(|b| b.same_as(&block)) {
+                let whose = if block.codex { "Codex" } else { "Claude" };
+                if let Err(e) = proxy::clear_block(p, &block).await {
+                    log!("could not clear the CLI proxy's old block on a {whose} account: {}", e.message);
+                    continue;
+                }
+                log!("cleared the CLI proxy's old block on a {whose} account: a usage check showed room");
+                if block.codex { codex = true } else { claude = true }
+            }
+            kept.push(block);
+        }
+        *lock(&self.0.cleared_blocks) = kept;
+        let ended_codex = codex && self.end_codex_hold(|_| true);
+        let ended_claude = claude && self.end_claude_hold(|_| true);
+        if ended_codex || ended_claude {
+            self.pump();
         }
     }
 
@@ -616,14 +642,15 @@ impl Office {
 
     /// Ends a hold whose reset time has come, Claude's or Codex's. Returns whether there was one.
     pub(super) fn release_hold(&self, now: Ts) -> bool {
-        let codex = self.release_codex_hold(now);
-        self.release_claude_hold(now) || codex
+        let codex = self.end_codex_hold(|h| h.until.is_some_and(|t| t <= now));
+        self.end_claude_hold(|until| until <= now) || codex
     }
 
-    fn release_claude_hold(&self, now: Ts) -> bool {
+    /// Ends Claude's hold when `ends` says so of the time it holds until. Returns whether it did.
+    fn end_claude_hold(&self, ends: impl Fn(Ts) -> bool) -> bool {
         let (next, until, why) = {
             let mut u = lock(&self.0.usage);
-            let Some(until) = u.held_until.filter(|t| *t <= now) else { return false };
+            let Some(until) = u.held_until.filter(|t| ends(*t)) else { return false };
             let why = if u.held_for_rate_limit { Limit::Transient } else { Limit::Usage };
             u.held_until = None;
             u.held_for_rate_limit = false;
@@ -707,10 +734,11 @@ impl Office {
         self.sink().usage_updated(&self.usage_limits());
     }
 
-    fn release_codex_hold(&self, now: Ts) -> bool {
+    /// Ends Codex's hold when `ends` says so of it, keeping its rate limits in a row. Returns whether it did.
+    fn end_codex_hold(&self, ends: impl Fn(&CodexHold) -> bool) -> bool {
         let kept = {
             let mut h = lock(&self.0.codex_hold);
-            let Some(until) = h.until.filter(|t| *t <= now) else { return false };
+            let Some(until) = h.until.filter(|_| ends(&h)) else { return false };
             log!("Codex hold for {} ended (it held work until {})", if h.rate { "rate limit" } else { "usage limit" }, until.with_timezone(&Local).format("%Y-%m-%d %H:%M"));
             (h.until, h.rate) = (None, false);
             h.clone()
@@ -753,13 +781,19 @@ impl Office {
         Some(codex::limits(&program, &settings.proxy.url).await)
     }
 
+    /// Keeps a usage check's reading of Codex, which ends a hold for the usage limit once it shows room, as
+    /// `observe_usage` ends Claude's.
     fn set_codex_limits(&self, limits: CodexLimits) {
+        let room = proxy::codex_has_room(&limits);
         let next = {
             let mut u = lock(&self.0.usage);
             u.codex = Some(limits);
             u.clone()
         };
         self.sink().usage_updated(&next);
+        if room && self.end_codex_hold(|h| !h.rate) {
+            self.pump();
+        }
     }
 
     // ------------------------------------------------------------------ account

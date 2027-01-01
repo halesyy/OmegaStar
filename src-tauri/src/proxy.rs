@@ -65,6 +65,65 @@ async fn management(client: &reqwest::Client, p: &ProxySettings, path: &str, bod
 pub struct Readings {
     pub claude: Result<UsageSample, Failure>,
     pub codex: Option<CodexLimits>,
+    /// The accounts the proxy benches although they have room.
+    pub stale: Vec<StaleBlock>,
+}
+
+/// A block the proxy keeps on an account whose own reading shows room. The proxy waits for the reset time it was first
+/// given, so it misses a provider that gives the usage back early.
+#[derive(Debug, Clone)]
+pub struct StaleBlock {
+    pub codex: bool,
+    auth_index: Value,
+    until: Ts,
+}
+
+impl StaleBlock {
+    /// Whether `other` is this block, or this block set again: the proxy works its end out anew, a moment apart.
+    pub fn same_as(&self, other: &StaleBlock) -> bool {
+        self.auth_index == other.auth_index && (self.until - other.until).abs() < chrono::Duration::minutes(1)
+    }
+}
+
+/// The longest the proxy benches an account when the provider names no reset time, in seconds. Such a block passes by itself.
+const LONGEST_GUESSED_BLOCK: i64 = 30 * 60;
+
+/// The usage block on the whole of an account, when `usage`, its reading taken now, shows room. Pure.
+fn stale_block(file: &Value, usage: &Value) -> Option<StaleBlock> {
+    let block = file["cooldowns"].as_array()?.iter().find(|c| {
+        c["scope"] == "credential" && (c["reason"] == "credential_quota" || c["reason"] == "quota")
+            && c["remaining_seconds"].as_i64().is_some_and(|s| s > LONGEST_GUESSED_BLOCK)
+    })?;
+    let codex = file["provider"] == "codex";
+    let room = if codex {
+        let limits = &usage["rate_limit"];
+        limits["limit_reached"] != true && limits["allowed"] != false && codex_account(file, usage).is_some_and(|(a, _)| has_room(&a))
+    } else {
+        has_room(&account(file, usage))
+    };
+    let until = chrono::DateTime::parse_from_rfc3339(block["retry_at"].as_str()?).ok()?.to_utc();
+    room.then(|| StaleBlock { codex, auth_index: file["auth_index"].clone(), until })
+}
+
+/// Makes the proxy use a benched account again.
+pub async fn clear_block(p: &ProxySettings, block: &StaleBlock) -> Result<(), Failure> {
+    management(&client(), p, "reset-quota", Some(json!({ "auth_index": block.auth_index }))).await.map(|_| ())
+}
+
+/// Whether an account reports its windows and none of them is full. Pure.
+fn has_room(a: &AccountUsage) -> bool {
+    let windows = [&a.five_hour, &a.seven_day].into_iter().flatten();
+    (a.five_hour.is_some() || a.seven_day.is_some()) && windows.chain(a.model_weeks.iter().map(|m| &m.window)).all(|w| w.percent < 100.0)
+}
+
+/// Whether a reading shows that Codex can work: one of the proxy's accounts has room, or, with no proxy, the account
+/// Codex is signed in to. Pure.
+pub fn codex_has_room(limits: &CodexLimits) -> bool {
+    if !limits.accounts.is_empty() {
+        return limits.accounts.iter().any(has_room);
+    }
+    let windows = [&limits.five_hour, &limits.seven_day];
+    windows.iter().any(|w| w.is_some()) && windows.into_iter().flatten().all(|w| w.percent < 100.0)
 }
 
 /// List the accounts once. A refused management key stops both reads until Settings changes.
@@ -75,7 +134,7 @@ pub async fn usage(p: &ProxySettings, include_codex: bool) -> Result<Readings, F
     let client = client();
     let files = management(&client, p, "auth-files", None).await?;
     let files = files["files"].as_array().ok_or_else(|| failure("The CLI proxy did not list its accounts."))?;
-    let (mut claude, mut codex) = (vec![], vec![]);
+    let (mut claude, mut codex, mut stale) = (vec![], vec![], vec![]);
     let mut codex_count = 0;
     for f in files.iter().filter(|f| f["disabled"] != true) {
         // The proxy fills in the account's own token for `$TOKEN$`.
@@ -101,6 +160,7 @@ pub async fn usage(p: &ProxySettings, include_codex: bool) -> Result<Readings, F
             }
             _ => None,
         };
+        stale.extend(body.as_ref().and_then(|u| stale_block(f, u)));
         if f["provider"] == "claude" {
             claude.push((f, body));
         } else if let Some(a) = body.and_then(|u| codex_account(f, &u)) {
@@ -113,7 +173,7 @@ pub async fn usage(p: &ProxySettings, include_codex: bool) -> Result<Readings, F
     } else {
         Ok(pool(claude))
     };
-    Ok(Readings { claude, codex: include_codex.then(|| codex_limits(codex, codex_count)) })
+    Ok(Readings { claude, codex: include_codex.then(|| codex_limits(codex, codex_count)), stale })
 }
 
 fn blocked_by_week(five_hour: &Option<UsageWindow>, seven_day: &Option<UsageWindow>) -> bool {
@@ -714,6 +774,30 @@ mod tests {
         assert!(!away.refused, "a proxy that is down is asked again later");
         let keyless = usage(&proxy(&url, ""), true).await.unwrap_err();
         assert_eq!((keyless.message.as_str(), keyless.refused), (NO_MANAGEMENT_KEY, false), "no key says how to show the limits");
+    }
+
+    #[test]
+    fn a_block_is_stale_only_when_a_live_reading_shows_room_everywhere() {
+        let blocked = |provider: &str, scope: &str| {
+            let cooldowns = json!([{ "scope": scope, "reason": "credential_quota", "retry_at": "2033-05-18T03:33:20Z", "remaining_seconds": 90_000 }]);
+            json!({ "auth_index": "x", "provider": provider, "cooldowns": cooldowns })
+        };
+        let codex = |used: u64, limit_reached: bool| json!({ "rate_limit": {
+            "limit_reached": limit_reached, "primary_window": { "used_percent": used, "limit_window_seconds": 604_800, "reset_at": 2_000_000_000 }
+        } });
+        let claude = |week: f64, model: f64| json!({
+            "five_hour": { "utilization": 0.0 }, "seven_day": { "utilization": week },
+            "limits": [{ "kind": "weekly_scoped", "percent": model, "scope": { "model": { "display_name": "Fable" } } }]
+        });
+        assert!(stale_block(&blocked("codex", "credential"), &codex(3, false)).is_some_and(|b| b.codex));
+        assert!(stale_block(&blocked("codex", "credential"), &codex(3, true)).is_none(), "Codex says the limit is reached");
+        assert!(stale_block(&blocked("codex", "credential"), &codex(100, false)).is_none());
+        assert!(stale_block(&blocked("codex", "credential"), &json!({})).is_none(), "no window is no proof of room");
+        assert!(stale_block(&blocked("codex", "model"), &codex(3, false)).is_none(), "one model's limit is not in the windows");
+        assert!(stale_block(&blocked("claude", "credential"), &claude(40.0, 20.0)).is_some_and(|b| !b.codex));
+        assert!(stale_block(&blocked("claude", "credential"), &claude(100.0, 20.0)).is_none());
+        assert!(stale_block(&blocked("claude", "credential"), &claude(40.0, 100.0)).is_none(), "a model's week is full");
+        assert!(stale_block(&json!({ "auth_index": "x", "provider": "codex" }), &codex(3, false)).is_none(), "an older proxy lists no blocks");
     }
 
     #[test]
