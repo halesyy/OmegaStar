@@ -125,6 +125,15 @@ pub fn close_key(raw: &str) -> Result<String> {
     })
 }
 
+/// Whether `words` stand in `said` as they were written, whatever the case, spacing, punctuation and quote marks. Pure.
+pub fn quotes(words: &str, said: &str) -> bool {
+    let plain = |s: &str| -> Vec<String> {
+        s.to_lowercase().split(|c: char| c.is_whitespace() || c.is_ascii_punctuation() || "‘’“”…–—".contains(c)).filter(|w| !w.is_empty()).map(String::from).collect()
+    };
+    let (words, said) = (plain(words), plain(said));
+    !words.is_empty() && said.windows(words.len()).any(|w| w == words)
+}
+
 /// The card `notify`'s arguments ask for: exactly one of choices, items, chore, task, question and news, a short
 /// question, an optional why, and for anything but a chore a key naming what it is about. Any card may carry a
 /// link and up to three images, and any but a chore the file it is about (text, a video or a recording) or two to four
@@ -1290,6 +1299,17 @@ mod tests {
         assert_eq!(chore_subject("sign-in:app.example-bank.com").unwrap(), sign_in("app.example-bank.com"));
         for bad in ["gmail", "account", "sign-in:", "sign-in:acme/login", &format!("sign-in:{}", "a".repeat(41))] {
             assert_eq!(chore_subject(bad).unwrap_err().message, "chore must be 'chrome' or 'sign-in:<site>', for example 'sign-in:acme'.", "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_what_was_written_counts_as_a_quote() {
+        let said = "On point one, yes — please go ahead.\nOn “point two”, don't.";
+        for words in ["on point one, yes, please go ahead", "On \"point two\", don’t", "yes"] {
+            assert!(quotes(words, said), "{words}");
+        }
+        for words in ["point three", "yes, go ahead", "ye", "", "—"] {
+            assert!(!quotes(words, said), "{words}");
         }
     }
 

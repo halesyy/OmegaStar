@@ -127,11 +127,18 @@ pub fn leaves_question(r: &Run) -> bool {
     r.ended_at.is_some() && (pinned || ends_on_one())
 }
 
+/// The card waits on its employee, not on you: something you wrote in its chat is with them, and may settle it. It waits
+/// on you again once that turn ends, unless they recorded your answer (`Office::answer_ask_tool`). Mirrors `withThem` in
+/// `lib/threads.ts`.
+pub fn with_them(t: &Thread, c: &Card) -> bool {
+    c.is_open() && c.takes_words() && t.turns().any(Run::has_your_words)
+}
+
 /// Only an actionable request, a failure that reached the owner, or a material update belongs in the Inbox.
 /// A paused request still holds its thread open for revision. Ordinary answers are available in Chats.
 pub fn inbox_entry(row: &Thread, filed: bool) -> bool {
     row.with_related().filter(|t| t.root.archived_at.is_none()).any(|t| {
-        t.turns().any(|r| r.state.is_finished() && r.cards.iter().any(|c| c.pending() && !c.discussing))
+        t.turns().any(|r| r.state.is_finished() && r.cards.iter().any(|c| c.pending() && !c.discussing && !with_them(t, c)))
             || needs_review(t)
             || (broken(t) && (filed || !matches!(t.root.kind, RunKind::Scheduled { .. })))
     })

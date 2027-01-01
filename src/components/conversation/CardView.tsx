@@ -9,7 +9,7 @@ import { registerEditBox, saveBox, saveEdit } from "../../lib/cardEdits";
 import { firstName, MOD } from "../../lib/format";
 import { useQuery } from "../../lib/hooks";
 import { openInApp, textFile } from "../../lib/reader";
-import { aboutWork, asks, fromOffice, isLive, isOpen } from "../../lib/threads";
+import { aboutWork, asks, fromOffice, isLive, isOpen, repliedTo } from "../../lib/threads";
 import { Diff } from "../Diff";
 import { Icon } from "../Icon";
 import { ID_PATTERN, Markdown } from "../Markdown";
@@ -50,8 +50,10 @@ function answered(c: Card, a: CardAnswer): string {
 const ASKS: Partial<Record<Card["ask"]["type"], string>> = { choices: "Your decision", items: "Your OK", task: "For you to do", chore: "For you to do", question: "Your answer" };
 
 /** A run's cards in its conversation: the same cards the Inbox shows, answered in either, and a line for each one
- *  answered. An update is a line too, with Archive until you have put it away. */
-export function RunCards({ run, e }: { run: Run; e: EmployeeView }) {
+ *  answered. An update is a line too, with Archive until you have put it away. A decision you replied to in the chat
+ *  folds to a line while they work on your reply (`repliedTo`), and opens to answer here instead. `turns` are the
+ *  conversation's. */
+export function RunCards({ run, e, turns }: { run: Run; e: EmployeeView; turns: Run[] }) {
   const going = usePendingAnswers();
   if (!run.cards.length) return null;
   const name = firstName(e.name);
@@ -68,9 +70,16 @@ export function RunCards({ run, e }: { run: Run; e: EmployeeView }) {
           {gone ? null : <button type="button" className="btn btn-ghost btn-sm" onClick={() => void answer(index, { type: "seen" })}>Archive update</button>}
         </div>;
       }
+      const list = <CardList runId={run.id} cards={[{ card, index }]} e={e} working={isLive(run)} onAnswer={answer} />;
+      if (repliedTo(turns, run, card)) {
+        return <details key={index} className="chat-replied">
+          <summary className="chat-record"><Icon name="inbox" size={14} /><span>{card.message} · {name} has your reply</span><Icon name="chevronRight" size={13} className="chat-replied-chev" /></summary>
+          <div className="chat-card">{list}</div>
+        </details>;
+      }
       return <section key={index} className="chat-card" aria-label={ASKS[card.ask.type]}>
         <p className="chat-card-head"><Icon name="inbox" size={14} />{ASKS[card.ask.type]}{card.parked ? " · parked in Later" : card.discussing ? " · talking it over" : ""}</p>
-        <CardList runId={run.id} cards={[{ card, index }]} e={e} working={isLive(run)} onAnswer={answer} />
+        {list}
       </section>;
     })}
   </>;

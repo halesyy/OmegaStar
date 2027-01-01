@@ -314,7 +314,7 @@ export type Run = {
   title: string | null;        // a thread's first run: the name the employee gave the thread with name_thread
   linked?: string[];           // a thread's first run: the first runs of the chats you linked to it
   repliedAt: string | null;    // when you last replied to this report
-  steered: boolean;            // you wrote into it while it worked, so its report waits for you in the Inbox
+  steered: boolean;            // you wrote into it while it worked; on a thread's first run, its report waits for you in the Inbox
   aboutCard?: boolean;         // a question about a card, which stays open until you answer it
   deliveredAt: string | null;  // asked and delegated runs: when the answer or report reached whoever handed it over
   check: string | null;        // a due check that came back into the conversation it was set in: the check's id

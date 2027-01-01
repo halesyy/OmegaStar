@@ -48,7 +48,7 @@ export const ChatSurface = forwardRef<ChatSurfaceHandle, {
   /** The turn in flight, if any, for the placeholder and the Stop button. */
   live?: LiveRun;
   placeholder: string;
-  /** Said above the composer once you start typing: "Messages never approve a decision." */
+  /** Said above the composer once you start typing: "Reply in your own words, or answer on the card." */
   cardNote?: string | null;
   itemComments?: string;
   draftKey: string;

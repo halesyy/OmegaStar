@@ -83,6 +83,25 @@ pub fn steered(transcript: &str) -> Vec<String> {
         .collect()
 }
 
+/// What you typed into the run while it worked, in order: `steered` without your answers on cards, and only from after the
+/// run's last call of `tool` whose input `asks`.
+pub fn typed_since(transcript: &str, tool: &str, asks: impl Fn(&Value) -> bool) -> Vec<String> {
+    let mut typed = vec![];
+    for v in json_lines(transcript).filter(|v| !is_nested(v)).map(audit_record) {
+        if v["type"] == "assistant" {
+            let mut calls = v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use" && b["name"] == tool);
+            if calls.any(|b| asks(&b["input"])) {
+                typed.clear();
+            }
+        } else if v["type"] == "omega" && v[CARD_ANSWER] != true && v["answered_card"].is_null() {
+            if let Ok(RunEvent::User { text, .. }) = serde_json::from_value(v["event"].clone()) {
+                typed.push(text);
+            }
+        }
+    }
+    typed
+}
+
 /// Prior steering in the order the employee took it, including legacy untagged messages.
 pub fn heard(transcript: &str) -> Vec<String> {
     let mut sent = HashMap::new();

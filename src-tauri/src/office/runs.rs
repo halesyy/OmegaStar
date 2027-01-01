@@ -2308,6 +2308,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_you_write_into_a_later_turn_is_known_to_be_with_it_and_a_question_on_a_card_is_not() {
+        let dir = temp_path("steer-later");
+        let ada = fixtures::employee();
+        let mut root = Run::new(&ada.id, RunKind::Manual, "Count the stock.".into(), now());
+        (root.state, root.ended_at) = (RunState::Succeeded, Some(now()));
+        root.cards.push(Card::new("Order more?", None, Some("ask:order".into()), CardAsk::Question));
+        let mut later = Run::new(&ada.id, RunKind::Reply { to_run_id: root.id.clone(), label: "Stock".into(), task: false, card: true }, "Done.".into(), now());
+        (later.state, later.omega_wrote) = (RunState::Running, true);
+        let office = held_office(&dir, &[&ada], &[&root]).await;
+        assert!(office.db().insert_run(&later, &root.id).unwrap());
+        let _heard = working(&office, &later, true);
+
+        office.answer_card(&root.id, 0, CardReply::Ask { text: "How many?".into() }).unwrap();
+        assert!(!office.run(&later.id).unwrap().has_your_words(), "a question about the card leaves it waiting on you");
+        assert!(office.reply_to_run(&root.id, "Yes, order ten.", false, vec![]).unwrap().steered);
+        assert!(office.run(&later.id).unwrap().has_your_words() && !office.run(&root.id).unwrap().steered);
+    }
+
+    #[tokio::test]
     async fn your_reply_passes_a_turn_omegastar_queued_but_never_your_own_earlier_words() {
         let dir = temp_path("steer-past");
         let ada = fixtures::employee();
