@@ -348,31 +348,54 @@ fn pool(accounts: Vec<AccountUsage>) -> UsageSample {
 /// A proxy on a free port that knows the management key `right-key` and has two enabled Claude
 /// accounts at 90% and 30% of their 5-hour window, and an enabled Codex account. Both providers also have a disabled account.
 pub(crate) async fn fake_proxy() -> String {
-    fake_proxy_with(None, None, 34).await
+    fake_proxy_with(None, None, 34, Blocks::default()).await
+}
+
+#[cfg(test)]
+/// The accounts the fake proxy has benched: each one's `cooldowns`, by its `auth_index`.
+pub(crate) type Blocks = std::sync::Arc<std::sync::Mutex<HashMap<&'static str, Value>>>;
+
+#[cfg(all(test, unix))]
+/// What the proxy lists for an account benched for `reason` for `minutes` more.
+pub(crate) fn block(reason: &str, minutes: i64) -> Value {
+    let retry_at = chrono::Utc::now() + chrono::Duration::minutes(minutes);
+    json!([{ "scope": "credential", "model_key": "", "reason": reason, "retry_at": retry_at.to_rfc3339(), "remaining_seconds": minutes * 60 }])
+}
+
+#[cfg(all(test, unix))]
+/// `fake_proxy` with its Codex account at `codex_used` and `blocks` in force until something clears them. Unix only,
+/// as the tests that ask for it are.
+pub(crate) async fn fake_proxy_blocking(codex_used: u64, blocks: Blocks) -> String {
+    fake_proxy_with(None, None, codex_used, blocks).await
 }
 
 #[cfg(all(test, unix))]
 /// `fake_proxy` with its Codex account's 5-hour window used up. Unix only, as the one test that asks for it is.
 pub(crate) async fn fake_proxy_out_of_codex() -> String {
-    fake_proxy_with(None, None, 100).await
+    fake_proxy_with(None, None, 100, Blocks::default()).await
 }
 
 #[cfg(test)]
-async fn fake_proxy_with(failed_url: Option<&'static str>, failed_account: Option<&'static str>, codex_used: u64) -> String {
+async fn fake_proxy_with(failed_url: Option<&'static str>, failed_account: Option<&'static str>, codex_used: u64, blocks: Blocks) -> String {
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::{get, post};
     use axum::Json;
-    let files = |h: HeaderMap| async move {
+    let listed = blocks.clone();
+    let files = move |h: HeaderMap| async move {
         if h.get("authorization").is_none_or(|v| v != "Bearer right-key") {
             return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid management key" })));
         }
-        let files = json!([
+        let mut files = json!([
             { "auth_index": "a", "provider": "claude", "email": "a@example.com", "label": "a label" },
             { "auth_index": "b", "provider": "claude", "disabled": true },
             { "auth_index": "c", "provider": "codex", "id_token": { "chatgpt_account_id": "seat" } },
             { "auth_index": "e", "provider": "codex", "disabled": true },
             { "auth_index": "d", "provider": "claude", "email": "", "label": "d label" },
         ]);
+        let blocks = listed.lock().unwrap();
+        for f in files.as_array_mut().unwrap() {
+            f["cooldowns"] = blocks.get(f["auth_index"].as_str().unwrap()).cloned().unwrap_or_else(|| json!([]));
+        }
         (StatusCode::OK, Json(json!({ "files": files })))
     };
     let call = move |Json(c): Json<Value>| async move {
@@ -394,7 +417,14 @@ async fn fake_proxy_with(failed_url: Option<&'static str>, failed_account: Optio
         let used = if c["auth_index"] == "a" { 90.0 } else { 30.0 };
         Json(json!({ "status_code": 200, "body": json!({ "five_hour": { "utilization": used, "resets_at": null } }).to_string() }))
     };
-    let app = axum::Router::new().route("/v0/management/auth-files", get(files)).route("/v0/management/api-call", post(call));
+    let reset = move |Json(c): Json<Value>| async move {
+        blocks.lock().unwrap().retain(|id, _| c["auth_index"] != *id);
+        Json(json!({ "status": "ok", "auth_index": c["auth_index"], "models": [] }))
+    };
+    let app = axum::Router::new()
+        .route("/v0/management/auth-files", get(files))
+        .route("/v0/management/api-call", post(call))
+        .route("/v0/management/reset-quota", post(reset));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -636,7 +666,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_claude_readings_keep_their_account_without_diluting_the_average() {
-        let url = fake_proxy_with(None, Some("d"), 34).await;
+        let url = fake_proxy_with(None, Some("d"), 34, Blocks::default()).await;
         let proxy = ProxySettings { url, management_key: "right-key".into(), ..ProxySettings::default() };
         let sample = usage(&proxy, false).await.unwrap().claude.unwrap();
         assert_eq!(sample.five_hour.unwrap().percent, 90.0);
@@ -649,12 +679,12 @@ mod tests {
     #[tokio::test]
     async fn upstream_failures_leave_the_other_provider_readable() {
         let proxy = |url| ProxySettings { url, management_key: "right-key".into(), ..ProxySettings::default() };
-        let url = fake_proxy_with(Some(USAGE_URL), None, 34).await;
+        let url = fake_proxy_with(Some(USAGE_URL), None, 34, Blocks::default()).await;
         let readings = usage(&proxy(url), true).await.unwrap();
         assert!(!readings.claude.unwrap_err().refused);
         assert_eq!(readings.codex.unwrap().five_hour.unwrap().percent, 34.0);
 
-        let url = fake_proxy_with(Some("https://chatgpt.com/backend-api/wham/usage"), None, 34).await;
+        let url = fake_proxy_with(Some("https://chatgpt.com/backend-api/wham/usage"), None, 34, Blocks::default()).await;
         let readings = usage(&proxy(url), true).await.unwrap();
         assert_eq!(readings.claude.unwrap().five_hour.unwrap().percent, 60.0);
         let limits = readings.codex.unwrap();

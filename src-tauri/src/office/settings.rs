@@ -1057,6 +1057,100 @@ echo '{"id":3,"result":{"config":{"model_provider":"router","model_providers":{"
         assert_eq!(office.codex_pool_reset().await, None, "a refused key is not tried again");
     }
 
+    /// An office on Codex through a fake proxy whose Codex account is at `codex_used`, with `blocks` in force.
+    #[cfg(unix)]
+    async fn office_behind(dir: &Path, codex_used: u64, blocks: &proxy::Blocks) -> Office {
+        let office = open_office(dir).await;
+        let url = proxy::fake_proxy_blocking(codex_used, blocks.clone()).await;
+        let program = dir.join("codex");
+        codex_on_provider(&program, &url);
+        run_codex_through(&office, &program, url);
+        office
+    }
+
+    #[cfg(unix)]
+    fn blocked(account: &'static str, reason: &str, minutes: i64) -> proxy::Blocks {
+        let blocks = proxy::Blocks::default();
+        blocks.lock().unwrap().insert(account, proxy::block(reason, minutes));
+        blocks
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_usage_check_with_room_clears_the_proxys_old_block_and_ends_the_codex_hold() {
+        let dir = temp_dir("stale-codex-block");
+        let blocks = blocked("c", "credential_quota", 3 * 24 * 60);
+        let office = office_behind(&dir, 34, &blocks).await;
+        office.hold_codex_for_transient_limit(None);
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty(), "the account has room, so its block is out of date");
+        assert!(!office.codex_held(now()), "and Codex work starts again at once");
+        drop(office);
+        assert!(!open_office(&dir).await.codex_held(now()), "a restart does not bring the hold back");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_usage_check_with_room_ends_a_codex_usage_hold() {
+        let dir = temp_dir("codex-usage-hold");
+        let office = office_behind(&dir, 34, &proxy::Blocks::default()).await;
+        office.hold_codex_until(now() + chrono::Duration::days(3), Limit::Usage);
+        office.refresh_usage().await;
+        assert!(!office.codex_held(now()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_usage_check_with_room_clears_a_claude_accounts_old_block_and_ends_the_hold() {
+        let blocks = blocked("a", "credential_quota", 3 * 24 * 60);
+        let dir = temp_dir("stale-claude-block");
+        let office = office_behind(&dir, 34, &blocks).await;
+        office.hold_until(now() + chrono::Duration::minutes(40), Limit::Transient);
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty());
+        let usage = office.usage_limits();
+        assert_eq!((usage.held_until, usage.held_for_rate_limit), (None, false));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_block_that_may_be_right_stays_with_its_hold() {
+        for (why, reason, minutes, used) in [
+            ("the account is full", "credential_quota", 3 * 24 * 60, 100),
+            ("a passing limit ends by itself", "quota", 20, 34),
+            ("it is not for usage", "unauthorized", 3 * 24 * 60, 34),
+        ] {
+            let blocks = blocked("c", reason, minutes);
+            let dir = temp_dir("right-codex-block");
+            let office = office_behind(&dir, used, &blocks).await;
+            office.hold_codex_for_transient_limit(None);
+            office.refresh_usage().await;
+            assert!(!blocks.lock().unwrap().is_empty(), "{why}");
+            assert!(office.codex_held(now()), "{why}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_block_that_comes_back_with_the_same_end_is_not_cleared_again() {
+        let blocks = blocked("c", "credential_quota", 3 * 24 * 60);
+        let same = blocks.lock().unwrap()["c"].clone();
+        let dir = temp_dir("repeated-codex-block");
+        let office = office_behind(&dir, 34, &blocks).await;
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty());
+        for _ in 0..2 {
+            blocks.lock().unwrap().insert("c", same.clone());
+            office.hold_codex_for_transient_limit(None);
+            office.refresh_usage().await;
+            assert!(!blocks.lock().unwrap().is_empty(), "the provider turned the account away again, whatever its reading says");
+            assert!(office.codex_held(now()), "so the office backs off");
+        }
+        blocks.lock().unwrap().insert("c", proxy::block("credential_quota", 5 * 24 * 60));
+        office.refresh_usage().await;
+        assert!(blocks.lock().unwrap().is_empty(), "a later limit is a new one");
+    }
+
     #[tokio::test]
     async fn turning_on_a_proxy_drops_the_old_hold_and_a_refused_key_stops_the_monitor() {
         let dir = temp_dir("proxy");
