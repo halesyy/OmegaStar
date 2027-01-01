@@ -1002,18 +1002,15 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
     }
 
     /// Records on the caller's card about `key` what you answered in your own words in its chat (`close_ask`), so it stops
-    /// asking while they act on it. `words` must be yours, written in this chat after the card last asked: a
-    /// question about it, a colleague's answer and the employee's own wording settle nothing.
+    /// asking while they act on it. `words` quote what you wrote in this chat after the card last asked, and the card
+    /// shows the whole sentence they came from (`cards::sentences_quoted`). A sentence that asks something, a colleague's answer
+    /// and the employee's own wording settle nothing.
     pub fn answer_ask_tool(&self, caller_run: &str, caller: &Employee, key: &str, words: &str) -> Result<Value> {
         let topic = cards::close_key(key)?;
         let (thread, ceo) = {
             let db = self.db();
             (Self::thread_in(&db, caller_run)?, ceo_of(&db)?)
         };
-        let words = claude::one_line(words);
-        if super::inbox::asks(&words) {
-            return Err(AppError::invalid(format!("That asks you something, so it settles nothing. Answer it in your reply: the card stays with {ceo}. Quote only the words that decide it.")));
-        }
         let turns: Vec<&Run> = thread.turns().collect();
         let asks_it = |r: &&Run| {
             let live = lock(&self.0.active).get(&r.id).map(|a| a.cards.clone());
@@ -1022,28 +1019,34 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         let Some(asked) = turns.iter().rposition(asks_it) else {
             return Err(AppError::invalid(format!("This chat has no open decision under '{key}' that words can settle. One already answered stays answered; a chore, a to-do or a proposal is settled on its card.")));
         };
-        let written = |(i, r): (usize, &&Run)| -> Vec<String> {
-            let wrote = i > 0 && matches!(r.kind, RunKind::Reply { .. }) && !r.omega_wrote && !threads::keeps_question(r);
+        let written = |r: &&Run| -> Vec<String> {
+            let wrote = r.your_reply_to(turns[asked]) && !threads::keeps_question(r);
             let typed = harness::typed_since(&fs::read_to_string(self.transcript_path(&r.id)).unwrap_or_default(), "mcp__omega__notify", |input| {
-                input["key"].as_str().is_some_and(|k| cards::close_key(k).is_ok_and(|k| k == topic))
+                input["news"] != true && input["key"].as_str().is_some_and(|k| cards::close_key(k).is_ok_and(|k| k == topic))
             });
             // A session that could not be resumed has the thread quoted above your words (`reply_with`).
             let own = |p: &str| p.rsplit_once(&format!("{ceo}'s reply:\n\n")).map_or(p, |(_, own)| own).to_string();
             wrote.then(|| own(&r.prompt)).into_iter().chain(typed).collect()
         };
-        let said = turns[asked..].iter().enumerate().flat_map(written);
-        if !said.into_iter().any(|m| !m.starts_with(super::inbox::ABOUT_CARD) && cards::quotes(&words, &m)) {
-            return Err(AppError::invalid(format!("Those are not {ceo}'s words in this chat since the card went up. Quote the part of their message that answers it, as they wrote it. If nothing does, leave the card open.")));
+        let said: Vec<String> = turns[asked..].iter().flat_map(written).filter(|m| !m.starts_with(super::inbox::ABOUT_CARD)).collect();
+        let answers = cards::sentences_quoted(words, &said);
+        if answers.iter().any(|s| super::inbox::asks(s)) {
+            return Err(AppError::invalid(format!("That asks you something, so it settles nothing. Answer it in your reply: the card stays with {ceo}. If another sentence of theirs decides it, quote that one.")));
         }
-        let answered = self.withdraw(caller, &topic, AnswerHow::Typed, &words, None)?;
-        Ok(json!({ "answered": answered, "note": format!("The card shows {ceo}'s words as the answer and has left their Inbox. Do only what those words cover. A further decision is a new card with its own key, once it is ready.") }))
+        let answer = match &answers[..] {
+            [answer] => answer,
+            [] => return Err(AppError::invalid(format!("Those are not {ceo}'s words in this chat since the card went up. Quote the part of their message that answers it, as they wrote it. If nothing does, leave the card open."))),
+            _ => return Err(AppError::invalid(format!("{ceo} wrote that in more than one sentence. Quote the whole sentence that answers this card."))),
+        };
+        let answered = self.withdraw(caller, &topic, AnswerHow::Typed, answer, None)?;
+        Ok(json!({ "answered": answered, "note": format!("The card shows this as {ceo}'s answer and has left their Inbox: \"{answer}\" Do only what it covers, and meet any condition in it first. A further decision is a new card with its own key, once it is ready.") }))
     }
 
     /// Closes the caller's cards about `topic` still waiting on you (`close_ask_tool`) as `how`, with `reason`, but those
-    /// on run `keep`. Returns how many.
+    /// on run `keep`, and as `Typed` only those your words can settle. Returns how many.
     pub(super) fn withdraw(&self, caller: &Employee, topic: &str, how: AnswerHow, reason: &str, keep: Option<&str>) -> Result<usize> {
         let answer = CardAnswer { at: now(), how, text: reason.to_string(), held: false };
-        let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic);
+        let about = |c: &Card| c.waiting() && c.topic().as_deref() == Some(topic) && (how != AnswerHow::Typed || c.takes_words());
         let close = |c: &mut Card| {
             c.answer = Some(answer.clone());
             (c.back_at, c.parked) = (None, false);
@@ -1052,10 +1055,10 @@ yourself. Their answer comes back to you in this conversation. Finish this run n
         let (runs, said) = {
             let db = self.db();
             let ceo = super::ceo_of(&db)?;
-            let mine = |r: &Run| r.employee_id == caller.id && keep != Some(r.id.as_str());
+            let mine = |r: &Run| r.employee_id == caller.id && keep != Some(r.id.as_str()) && r.cards.iter().any(about);
             let mut runs: Vec<Run> = db.open_topic_runs(topic)?.into_iter().filter(mine).collect();
             for r in db.parked_runs()? {
-                if mine(&r) && r.cards.iter().any(about) && !runs.iter().any(|x| x.id == r.id) {
+                if mine(&r) && !runs.iter().any(|x| x.id == r.id) {
                     runs.push(r);
                 }
             }
@@ -1970,17 +1973,24 @@ mod tests {
         };
         turn("About your card \"Scan the maps?\", which stays open until I answer it:\n\nIt needs a big scanner", 20, RunState::Succeeded, |r| r.about_card = true);
         turn("Bo says go ahead with the maps.", 15, RunState::Succeeded, |r| r.omega_wrote = true);
-        let reply = turn("On point one, yes, please go ahead. Photos: is there room? No maps today.", 10, RunState::Running, |_| {});
+        // Sent before the cards went up, and still waiting its turn.
+        turn("Yes to whatever you find.", 31, RunState::Queued, |_| {});
+        let inbox = || threads::inbox_entry(&office.thread(&talk.id).unwrap(), false);
+        assert!(inbox(), "words from before the cards do not hide them");
+        let reply = turn("On point one, yes, please go ahead. Photos: is there room? Don't scan the maps if the big scanner is busy.", 10, RunState::Running, |_| {});
+        assert!(!inbox(), "your reply is with them");
         let answer = |who: &Employee, key: &str, words: &str| office.answer_ask_tool(&reply.id, who, key, words);
         let card_at = |i: usize| office.run(&talk.id).unwrap().cards[i].clone();
 
         // A question, the employee's own wording, someone else's, and words from before the card all settle nothing.
         for (key, words, why) in [
             ("photos", "Photos: is there room?", "settles nothing"),
+            ("photos", "there room", "settles nothing"),
             ("photos", "yes to the photos", "Quote the part"),
             ("maps", "It needs a big scanner", "Quote the part"),
             ("maps", "go ahead with the maps", "Quote the part"),
             ("films", "Yes, tidy the archive", "Quote the part"),
+            ("films", "yes to whatever you find", "Quote the part"),
             ("films", " ", "Quote the part"),
             ("slides", "yes", "no open decision"),
         ] {
@@ -1991,10 +2001,15 @@ mod tests {
         assert!(answer(&bo, "films", "yes, please go ahead").is_err(), "a colleague cannot answer it");
 
         // Each card takes its own words, and the ones you did not settle stay yours.
-        answer(&ada, "films", "on point one, yes, please go ahead").unwrap();
+        // It shows the whole sentence, so a condition or a "don't" left out of the quote is on the card, and a to-do under
+        // the same name in another chat still waits on Done.
+        let other = saved_run(&o.db, &ada, RunKind::Manual, "Empty the shelves.", RunState::Succeeded, 25, None);
+        office.notify_tool(&other.id, &ada, &json!({ "key": "films", "message": "Unplug the film drive", "task": { "steps": "Pull the plug." } })).unwrap();
+        let heard = answer(&ada, "films", "please go ahead").unwrap();
+        assert!(heard["answered"] == 1 && heard["note"].as_str().unwrap().contains("\"On point one, yes, please go ahead.\""), "{heard}");
         let films = card_at(0).answer.unwrap();
-        assert_eq!((films.how, films.text.as_str(), films.held), (AnswerHow::Typed, "on point one, yes, please go ahead", false));
-        assert!(card_at(1).is_open() && card_at(2).is_open());
+        assert_eq!((films.how, films.text.as_str(), films.held), (AnswerHow::Typed, "On point one, yes, please go ahead.", false));
+        assert!(card_at(1).is_open() && card_at(2).is_open() && office.run(&other.id).unwrap().cards[0].is_open());
         assert!(answer(&ada, "films", "yes").is_err(), "answered once");
 
         // Words typed in as they work count too, but not a tap's text or a question asked on the card.
@@ -2002,19 +2017,27 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let said = |text: &str| harness::omega_line(&RunEvent::User { text: text.into(), id: None });
         let asked = said("About your card \"Back up the photos first?\", which stays open until I answer it:\n\nonly the large ones");
-        let call = json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t1", "name": "mcp__omega__notify", "input": { "key": "photos" } }] } }).to_string();
-        fs::write(dir.join(TRANSCRIPT), [said("Use the big drive."), call, asked, said("There is room, back them up.")].join("\n") + "\n").unwrap();
+        let call = |id: &str, input: Value| json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": id, "name": "mcp__omega__notify", "input": input }] } }).to_string();
+        let refused = json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t3", "is_error": true, "content": "Add a brief." }] } }).to_string();
+        // An update under the same name, or a card that was refused, does not make your words too old.
+        let lines = [
+            said("Use the big drive."), call("t1", json!({ "key": "photos" })), asked, said("There is room, back them up."),
+            call("t2", json!({ "key": "photos", "news": true })), call("t3", json!({ "key": "photos" })), refused,
+        ];
+        fs::write(dir.join(TRANSCRIPT), lines.join("\n") + "\n").unwrap();
         assert!(answer(&ada, "photos", "use the big drive").is_err(), "written before the card last asked");
         assert!(answer(&ada, "photos", "only the large ones").is_err());
         answer(&ada, "photos", "back them up").unwrap();
+        answer(&ada, "maps", "scan the maps").unwrap();
+        assert_eq!(card_at(2).answer.unwrap().text, "Don't scan the maps if the big scanner is busy.");
 
         // A later stage asks on a card of its own, which the earlier words do not answer.
         let mut ended = office.run(&reply.id).unwrap();
-        ended.state = RunState::Succeeded;
+        (ended.state, ended.ended_at) = (RunState::Succeeded, Some(now()));
         o.db.save_run(&ended).unwrap();
         office.notify_tool(&reply.id, &ada, &card("empty-bin", "Empty the Bin?")).unwrap();
         assert!(answer(&ada, "empty-bin", "yes, please go ahead").is_err());
-        assert!(office.run(&reply.id).unwrap().cards[0].is_open() && card_at(2).is_open());
+        assert!(office.run(&reply.id).unwrap().cards[0].is_open());
     }
 
     #[tokio::test]

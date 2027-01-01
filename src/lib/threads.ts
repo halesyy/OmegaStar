@@ -96,12 +96,14 @@ export const isOpen = (c: Card): boolean => !c.answer && c.ask.type !== "news";
  *  and a proposal by its button. Mirrors Rust `Card::takes_words`. */
 const takesWords = (c: Card): boolean => !c.proposal && !!c.key?.startsWith("ask:") && ["choices", "items", "question"].includes(c.ask.type);
 
-/** Something you wrote in the thread is with this turn, queued or working. Mirrors Rust `Run::has_your_words`. */
-const hasYourWords = (r: Run): boolean => isLive(r) && !r.aboutCard && (r.steered || (r.kind.type === "reply" && !r.omegaWrote));
+/** Something you wrote in the thread after the turn `asked` ended is with this turn, queued or working. A reply you sent
+ *  while that one worked answers nothing it asked. Mirrors Rust `Run::has_your_words_since`. */
+const hasYourWords = (r: Run, asked: Run): boolean => isLive(r) && (r.steered ||
+  (r.kind.type === "reply" && !r.omegaWrote && !r.aboutCard && !!asked.endedAt && Date.parse(r.createdAt) > Date.parse(asked.endedAt)));
 
 /** You wrote in the chat after `run` asked the open card, and its employee is on it: they record your answer on the card
  *  if you gave one. `turns` are the thread's. Mirrors Rust `threads::with_them`. */
-export const repliedTo = (turns: Run[], run: Run, c: Card): boolean => isOpen(c) && takesWords(c) && !isLive(run) && turns.some(hasYourWords);
+export const repliedTo = (turns: Run[], run: Run, c: Card): boolean => isOpen(c) && takesWords(c) && !isLive(run) && turns.some((r) => hasYourWords(r, run));
 
 /** An open card that waits on its employee for now: you wrote in its chat, asked about it, or are talking it over, and
  *  they are on it. It waits on you again once they have replied. It can be answered all along. */

@@ -448,7 +448,7 @@ pub(crate) fn tools(calls: bool) -> Value {
             "description": "Close your open card about key, so it leaves their Inbox. Pass words when what they wrote in this chat answers it: their own words, quoted, which the card then shows as their answer. A question or an unclear reply answers nothing. Pass reason when it was settled without them (merged, paid, no longer needed). A card they answered or ticked done is closed already. Never use it to edit a card: notify again with the same key instead.",
             "inputSchema": obj(json!({
                 "key": { "type": "string", "description": "The key you gave the card, e.g. 'pr:12', or for a chore 'chore:' and its subject, e.g. 'chore:sign-in:acme'." },
-                "words": { "type": "string", "description": "Only when their message in this chat answers the card: the part that does, exactly as they wrote it." },
+                "words": { "type": "string", "description": "Only when their message in this chat answers the card: the sentence that does, whole and exactly as they wrote it. The card shows that whole sentence, conditions included." },
                 "reason": { "type": "string", "description": "Without words: one line on how it was settled." }
             }), &["key"]),
         },

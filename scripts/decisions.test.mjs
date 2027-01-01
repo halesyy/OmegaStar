@@ -85,8 +85,8 @@ test("a card you asked about leaves the list while they answer, and comes back w
 });
 
 test("a decision you reply to in your own words leaves the list while they work, and comes back if they did not take it as an answer", () => {
-  const typed = { kind: { type: "reply" }, state: "running", endedAt: null };
-  const wrote = { kind: { type: "answered" }, steered: true, state: "running", endedAt: null };
+  const typed = { kind: { type: "reply" }, createdAt: "2026-11-05T01:10:00Z", state: "running", endedAt: null };
+  const wrote = { ...typed, kind: { type: "answered" }, steered: true };
   for (const [name, over] of [["a reply", typed], ["a reply still in the queue", { ...typed, state: "queued" }], ["typed into a turn at work", wrote]]) {
     const item = row("archive", card("films", choices("Bin them")), card("backup", choices("Back it up")));
     const [before] = inInbox([placed(item)]);
@@ -102,11 +102,12 @@ test("a decision you reply to in your own words leaves the list while they work,
 test("a decision stays listed while they work on something you did not write, and so does a chore you reply to", () => {
   const on = (ask, over) => {
     const item = row("archive", card("films", ask));
-    item.thread.replies.push({ ...row("next").thread.root, state: "running", endedAt: null, ...over });
+    item.thread.replies.push({ ...row("next").thread.root, createdAt: "2026-11-05T01:10:00Z", state: "running", endedAt: null, ...over });
     return inInbox([placed(item)]).length;
   };
   assert.equal(on(choices("Bin them"), { kind: { type: "reply" }, omegaWrote: true }), 1, "a check that came due");
   assert.equal(on(choices("Bin them"), { kind: { type: "answered" } }), 1, "a colleague's answer");
+  assert.equal(on(choices("Bin them"), { kind: { type: "reply" }, createdAt: "2026-11-05T01:04:00Z" }), 1, "your reply from before they asked");
   assert.equal(on({ type: "task", steps: "Unplug the drive." }, { kind: { type: "reply" } }), 1, "only you can do it, so only Done settles it");
 });
 
