@@ -432,13 +432,21 @@ impl Office {
         if let Some(report) = told.as_ref().filter(|_| d.enabled && fires_more) {
             self.within_routine_limit(report, before.as_ref().map(|(s, _)| s.id.as_str()), &d.cron)?;
         }
+        // The piece of work it keeps going: the one named, else for a new routine of the caller's own the piece this run is
+        // in. None leaves it as it was.
+        let work = match text("work").map(str::trim).filter(|w| !w.is_empty()) {
+            Some(id) => Some(super::work::named_work(&self.db(), &caller.id, id)?),
+            None if before.is_none() && !managed => Some(self.db().default_work(caller_run)?),
+            None => None,
+        };
         let mut s = self.save_schedule(d)?;
         // A routine set for a report stays its manager's, and one its employee changes is theirs from then on, whoever
         // manages them later. Set or made to fire more with nobody watching, it keeps to the daily limit when it runs
         // (`routine_cap_reached`); any change with you watching is yours to judge.
         let unattended = managed && told.is_some() && (fires_more || s.unattended);
-        if (s.set_by_manager, s.unattended) != (managed, unattended) {
-            (s.set_by_manager, s.unattended) = (managed, unattended);
+        let work = work.unwrap_or_else(|| s.work.clone());
+        if (s.set_by_manager, s.unattended, &s.work) != (managed, unattended, &work) {
+            (s.set_by_manager, s.unattended, s.work) = (managed, unattended, work);
             let last = self.db().schedule(&s.id)?.map_or_else(now, |(_, last)| last);
             self.db().save_schedule(&s, last)?;
         }
@@ -465,6 +473,9 @@ impl Office {
         let mut out = json!({ "schedule": super::schedules::for_agent(&s, &tz)?, "when": when });
         if let Some(tip) = super::schedules::light_model_tip(&s, &tz) {
             out["tip"] = tip.into();
+        }
+        if let Some(belongs) = super::work::belongs_to(&self.db(), s.work.as_deref(), super::work::ROUTINE_BELONGS)? {
+            out["work"] = belongs.into();
         }
         Ok(out)
     }
@@ -3086,7 +3097,7 @@ mod tests {
         let at = now();
         let review = Schedule {
             id: "r1".into(), employee_id: ada.id.clone(), label: "Weekly review".into(), cron: "0 16 * * 5".into(), instruction: String::new(), enabled: true,
-            created_at: None, misfire: Default::default(), quiet: false, model: None, effort: None, review: true, office: false, active_hours: false, condition: None, set_by_manager: false, unattended: false, condition_log: None, next_fire: None,
+            created_at: None, misfire: Default::default(), quiet: false, model: None, effort: None, review: true, office: false, active_hours: false, condition: None, set_by_manager: false, unattended: false, work: None, condition_log: None, next_fire: None,
         };
         o.db.save_schedule(&review, at).unwrap();
         let week = |slot: Ts| RunKind::Scheduled { schedule_id: "r1".into(), slot, label: "Weekly review".into(), quiet: false, model: None, effort: None, review: true, office: false };

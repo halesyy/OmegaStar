@@ -4,7 +4,7 @@ import { call, errorMessage } from "../api/client";
 import type { Alert, BriefRow, Card, CardReply, CardRoutine, EmployeeView, HireProposal, NewAttachment, OrgSnapshot, PersonView, Run, Thread } from "../api/types";
 import { usePendingAnswers } from "../lib/cardAnswers";
 import type { CardDecision, Decision, Group } from "../lib/decisions";
-import { dateLong, firstName, listNames, plural, shortAge, taskLabel, threadTitle, whenInline } from "../lib/format";
+import { dateLong, firstName, listNames, plural, shortAge, taskLabel, threadTitle, whenInline, whenShort } from "../lib/format";
 import { useQuery, useThread } from "../lib/hooks";
 import { lastMoved, useMarkSeen } from "../lib/marks";
 import { navigate, openChat, openMember } from "../lib/router";
@@ -212,12 +212,15 @@ export function rowView(row: Row, { employees, people, routines = [] }: RowConte
   const week = weekCard(d);
   const lead = week ? week.item.employee : e;
   const { title } = week ? { title: "Your team's week" } : ask(d, who, employees, people);
+  // OmegaStar asks what to do with a piece of work that stopped or stands still: the employee did not.
+  const office = !week && d.type === "card" && aboutWork(leadOf(d.cards).card);
   const meta = week ? `${who} ${asksWhat(leadOf(week.cards).card, e.id, routineOf(leadOf(week.cards), routines, employees))}`
     : d.type === "failures" ? names(d.failures.map((f) => f.run.employeeId), employees)
+    : office ? `OmegaStar · ${who}'s work`
     : [who, about(d, title, employees, people)].filter(Boolean).join(" · ");
   const snoozed = d.item.status.snoozedUntil;
   return {
-    title, meta, avatar: <Avatar name={lead.name} hue={lead.hue} image={lead.image} size={28} />, tag: null,
+    title, meta, avatar: office ? <OmegaAvatar size={28} /> : <Avatar name={lead.name} hue={lead.hue} image={lead.image} size={28} />, tag: null,
     side: snoozed ? `Back ${whenInline(snoozed).replace(/^(today|tomorrow) /, "")}` : shortAge(since(d)),
     sideTip: snoozed ? `Comes back ${whenInline(snoozed)}` : dateLong(since(d)), unread: d.item.status.unread,
   };
@@ -358,7 +361,7 @@ function Report({ who, text, run }: { who: string; text: string | null; run: Run
   if (!text?.trim()) return null;
   return (
     <section className="d-sec d-report" aria-label={`${who}'s report`}>
-      <h3 className="d-sec-h">From {who}'s report</h3>
+      <h3 className="d-sec-h">From {who}'s report{run.endedAt ? ` · ${whenShort(run.endedAt)}` : ""}</h3>
       <div className="d-report-body"><Markdown text={text} /></div>
       <WhatIChanged run={run} />
     </section>

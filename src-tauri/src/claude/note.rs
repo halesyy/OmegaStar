@@ -262,6 +262,10 @@ pub fn work_line(v: &WorkView, tz: &chrono_tz::Tz) -> String {
     if !waiting.is_empty() {
         line += &format!(" Colleagues waiting: {}.", waiting.join(", "));
     }
+    let routines: Vec<&str> = v.routines.iter().filter(|r| r.enabled).map(|r| r.label.as_str()).collect();
+    if !routines.is_empty() {
+        line += &format!(" Kept going by routine: {}.", routines.join(", "));
+    }
     let mut waits: Vec<String> = v
         .checks
         .iter()
@@ -304,6 +308,14 @@ pub fn work_state(v: &WorkView, lead: &str, tz: &chrono_tz::Tz) -> String {
         })
         .collect();
     let checks = capped(checks, CHECK_LINES);
+    let routines = v
+        .routines
+        .iter()
+        .map(|r| {
+            let off = if r.enabled { "" } else { ", off" };
+            format!("{}: {} (routine id `{}`{off})", r.label, crate::schedule::description(&r.cron).trim_end_matches('.'), r.id)
+        })
+        .collect();
     let cards = v
         .cards
         .iter()
@@ -330,6 +342,7 @@ pub fn work_state(v: &WorkView, lead: &str, tz: &chrono_tz::Tz) -> String {
     let parts = render(vec![
         ("Hand-offs, newest first:".into(), capped(steps, STEP_LINES)),
         ("Open checks and waits:".into(), checks),
+        ("Routines that keep it going:".into(), routines),
         ("Cards not answered yet:".into(), capped(cards, WORK_CARD_LINES)),
         ("Last reports, newest first:".into(), reports),
         ("Colleagues told when it closes:".into(), capped(waiters, WAITER_LINES)),
@@ -655,7 +668,7 @@ Decides alone: Pay a timesheet up to 40 hours for Zoë.\n\nAsks first: A new pay
         let steps = (0..10).map(|i| Step { who: "Bo".into(), asked: format!("Price dish {i}."), state: StepState::of(RunState::Running) }).collect();
         let cards = (0..9).map(|i| Card::new(&format!("Approve dish {i}?"), None, Some(format!("dish-{i}")), CardAsk::Question)).collect();
         let reports = (0..5).map(|i| ("Bo".to_string(), now, format!("Report {i}."))).collect();
-        let v = WorkView { work, owner: "Ada".into(), mine: false, steps, checks: vec![], cards, reports, waiters: vec![], touched: now };
+        let v = WorkView { work, owner: "Ada".into(), mine: false, steps, checks: vec![], routines: vec![], cards, reports, waiters: vec![], touched: now };
         let tz = chrono_tz::UTC;
         let text = work_state(&v, "This run is part of the work", &tz);
         let head = text.lines().next().unwrap();

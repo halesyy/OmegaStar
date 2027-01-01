@@ -86,7 +86,7 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
   // OmegaStar puts a rewritten skill page in itself, so neither answer to one reaches them.
   const page = card?.proposal?.type === "skill" ? card.proposal : null;
   const said =
-    card && aboutWork(card) && reply.type !== "text" && reply.type !== "ask" && reply.type !== "later" ? onWork(reply, name)
+    card && aboutWork(card) && reply.type !== "text" && reply.type !== "ask" && reply.type !== "later" ? onWork(card, reply, name)
     : page && reply.type === "choice" ? `${name}'s new ${page.skill} page is in.`
     : page && reply.type === "reject" ? `${name}'s ${page.skill} page stays as it is.`
     : reply.type === "choice" ? `Sent to ${to}: ${ask?.type === "choices" ? ask.choices[reply.index] : ""}.`
@@ -103,9 +103,17 @@ export async function answerCard(run: Run, index: number, reply: CardReply, name
   return true;
 }
 
-/** What a press on a card that asks about a piece of work does, in a few words. */
-export const onWork = (reply: CardReply, name: string): string =>
-  reply.type === "choice" && reply.index === 0 ? `${name} carries on.` : reply.type === "choice" && reply.index === 1 ? "Parked for a week." : "Dropped.";
+/** What a press on a card OmegaStar put in a chat about a piece of work does, in a few words, read by the choice's label
+ *  as the backend reads it (`work_lines::decision`), an older card's labels included. A phone's No leaves it as it is. */
+export function onWork(card: Card, reply: CardReply, name: string): string {
+  switch (reply.type === "choice" && card.ask.type === "choices" ? card.ask.choices[reply.index] : "") {
+    case "Pick it up now": case "Carry on": return `${name} picks it up now.`;
+    case "It's done": return "Marked done.";
+    case "Stop it": case "Drop it": return "Stopped.";
+    case "Park it": return "Parked for a week.";
+    default: return "Left as it is.";
+  }
+}
 
 /** The day a card you put off comes back, "Mon, 2 Nov". */
 export const backDay = (iso: string) => new Date(iso).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });

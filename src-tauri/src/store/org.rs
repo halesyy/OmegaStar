@@ -92,6 +92,16 @@ impl Store {
         Ok(self.schedules_where("WHERE id = ?", &[&id])?.into_iter().next())
     }
 
+    /// The routines that keep any of these pieces of work going (`Schedule::work`), on or off.
+    pub fn routines_in_work(&self, ids: &[String]) -> Result<Vec<Schedule>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let p: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        let clause = format!("WHERE json_valid(data) AND json_extract(data, '$.work') IN ({}) ORDER BY rowid", vec!["?"; ids.len()].join(", "));
+        Ok(self.schedules_where(&clause, &p)?.into_iter().map(|(s, _)| s).collect())
+    }
+
     /// Saves `s` without what its condition came to, which lives in its own table (`record_condition`).
     pub fn save_schedule(&self, s: &Schedule, last_slot: Ts) -> Result<()> {
         let row = Schedule { condition_log: None, ..s.clone() };

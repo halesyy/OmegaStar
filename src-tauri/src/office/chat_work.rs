@@ -39,8 +39,21 @@ pub struct Piece {
     pub state: WorkState,
     pub result: Option<String>,
     pub closed_at: Option<Ts>,
-    /// You parked it until then.
+    /// You parked it until then, on an older card.
     pub parked_until: Option<Ts>,
+    /// The routines that keep it going (`Schedule::work`), on or off, each with when it runs.
+    pub routines: Vec<PieceRoutine>,
+}
+
+/// A routine that keeps a piece of work going, as the Work panel shows it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PieceRoutine {
+    pub id: String,
+    pub label: String,
+    /// When it runs, in words: "At 8:30 am, only on Monday".
+    pub when: String,
+    pub enabled: bool,
 }
 
 /// One hand-off, as the Work panel shows it.
@@ -188,6 +201,7 @@ impl Office {
         }
         chats.sort_by_key(|(t, _)| std::cmp::Reverse(threads::activity_at(t)));
 
+        let routines = db.routines_in_work(&ids)?;
         let mut checks = db.open_checks_in_work(&ids)?;
         let have: HashSet<String> = checks.iter().map(|c| c.id.clone()).collect();
         let set_here = |c: &Check| c.run_id.as_ref().is_some_and(|id| turns.contains(id));
@@ -209,6 +223,11 @@ impl Office {
                 .into_iter()
                 .map(|w| Piece {
                     parked_until: w.ask_after.filter(|t| w.parked && *t > at && w.state == WorkState::Open),
+                    routines: routines
+                        .iter()
+                        .filter(|r| r.work.as_deref() == Some(w.id.as_str()))
+                        .map(|r| PieceRoutine { id: r.id.clone(), label: r.label.clone(), when: crate::schedule::description(&r.cron), enabled: r.enabled })
+                        .collect(),
                     id: w.id,
                     title: w.title,
                     owner: w.owner,
@@ -249,8 +268,10 @@ impl Office {
         Ok(())
     }
 
-    /// You close piece of work `id` as done or dropped, or open it again. Dropping it drops the checks still to come in it
-    /// too: nothing more is done on it. Opening it again brings those back. A card that asked about it goes.
+    /// You close piece of work `id` as done or stopped (`WorkState::Dropped`), or open it again. Stopping it drops the
+    /// checks still to come in it and turns off the routines that keep it going, so nothing more is done on it
+    /// (`work_lines::stop_piece`). Opening it again brings those back. Its owner hears either way you close it, and a card
+    /// that asked about it goes.
     pub fn set_work_state(&self, id: &str, state: WorkState) -> Result<()> {
         let changed = {
             let db = self.db();
@@ -267,15 +288,13 @@ impl Office {
                             (c.state, c.closed_at) = (CheckState::Open, None);
                             db.save_check(&c)?;
                         }
+                        work_lines::restart_routines(&db, &mut work, at)?;
                         (work.state, work.closed_at, work.result, work.closed_in) = (state, None, None, None);
                         (work.asked_at, work.ask_after, work.parked) = (None, Some(at + work_lines::STILL_AFTER), false);
                         db.save_work(&work)?;
                     }
-                    WorkState::Done => {
-                        let owner = work.owner.clone();
-                        work::close(&db, &mut work, state, format!("{ceo} marked it done."), &owner, at)?;
-                    }
-                    WorkState::Dropped => work_lines::drop_piece(&db, &mut work, &ceo, at)?,
+                    WorkState::Done => work_lines::done_piece(&db, &mut work, &ceo, at)?,
+                    WorkState::Dropped => work_lines::stop_piece(&db, &mut work, &ceo, at)?,
                 }
                 Ok(work_lines::settle_asks(&db, at)?.0)
             })?
@@ -472,7 +491,16 @@ mod tests {
         assert_eq!(shown.asking.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [routine.id.as_str()]);
         assert_eq!((shown.checks.len(), shown.handoffs.len(), shown.pieces.len()), (1, 1, 1));
 
-        // A check set in the piece goes and comes back with it; one you dropped yourself before stays dropped.
+        // A routine set in the chat keeps the piece going, and shows with it.
+        let routine = office.schedule_tool(&root.id, &ada, &json!({ "label": "Van price watch", "cron": "0 9 * * 1", "instruction": "Look at the van prices." })).unwrap();
+        assert!(routine["work"].as_str().unwrap().contains("\"Book a van\""), "{routine}");
+        let routine_id = routine["schedule"]["id"].as_str().unwrap().to_string();
+        let on = || o.db.schedule(&routine_id).unwrap().unwrap().0.enabled;
+        let shown = office.chat_work(&root.id).unwrap();
+        assert_eq!(shown.pieces[0].routines.iter().map(|r| (r.label.as_str(), r.enabled)).collect::<Vec<_>>(), [("Van price watch", true)]);
+
+        // Stopping it drops the checks still to come and turns its routine off, and opening it again brings both back.
+        // One you dropped yourself before stays dropped.
         for what in ["Is it paid?", "Is it insured?"] {
             office.check_later_tool(&root.id, &ada, &json!({ "what": what, "how": "Open the booking.", "inDays": 3 })).unwrap();
         }
@@ -480,10 +508,13 @@ mod tests {
         let insured = o.db.open_checks_in_work(std::slice::from_ref(&id)).unwrap().into_iter().find(|c| c.what == "Is it insured?").unwrap();
         o.db.save_check(&Check { state: CheckState::Dropped, closed_at: Some(now() - chrono::Duration::hours(1)), ..insured }).unwrap();
         office.set_work_state(&id, WorkState::Dropped).unwrap();
-        assert_eq!(piece(&o.db, &root.id).result.as_deref(), Some("Pat dropped it."));
-        assert!(to_come().is_empty());
+        assert_eq!(piece(&o.db, &root.id).result.as_deref(), Some("Pat stopped it."));
+        assert!(to_come().is_empty() && !on());
+        let told: Vec<String> = o.db.unread_news(&ada.id).unwrap().into_iter().map(|n| n.text).collect();
+        assert_eq!(told, [format!("Pat stopped \"Book a van\" (work id `{id}`). OmegaStar turned off its routine \"Van price watch\". Do no more on it.")]);
         office.set_work_state(&id, WorkState::Open).unwrap();
         assert_eq!(to_come(), ["Is it paid?"]);
+        assert!(on() && piece(&o.db, &root.id).stopped_routines.is_empty());
         office.ask_what_stands_still(now() + chrono::Duration::hours(12)).unwrap();
         let open = piece(&o.db, &root.id);
         assert_eq!((open.state, open.result, open.asked_at), (WorkState::Open, None, None));

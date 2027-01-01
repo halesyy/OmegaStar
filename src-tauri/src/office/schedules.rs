@@ -65,6 +65,8 @@ impl Office {
             let set_by_manager = existing.as_ref().is_some_and(|(o, _)| o.set_by_manager);
             let unattended = existing.as_ref().is_some_and(|(o, _)| o.unattended);
             let office = existing.as_ref().is_some_and(|(o, _)| o.office);
+            // The piece of work it keeps going is never in a draft: only the `schedule` tool sets it.
+            let work = existing.as_ref().and_then(|(o, _)| o.work.clone());
             let s = Schedule {
                 id: d.id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                 employee_id: d.employee_id,
@@ -83,6 +85,7 @@ impl Office {
                 set_by_manager,
                 unattended,
                 office,
+                work,
                 next_fire: None,
                 condition_log: None,
             };
@@ -192,6 +195,7 @@ impl Office {
             set_by_manager: false,
             unattended: false,
             office: false,
+            work: None,
             next_fire: None,
             condition_log: None,
         };
@@ -457,6 +461,9 @@ impl Office {
             note.push_str("On its due date OmegaStar starts a quiet run of yours to do it, or brings it back into this conversation if you set it in one that is still open. ");
         }
         note.push_str("Do not also leave it as a note in a skill or promise it in your report.");
+        if let Some(belongs) = super::work::belongs_to(&self.db(), c.work.as_deref(), super::work::CHECK_BELONGS)? {
+            note = format!("{note} {belongs}");
+        }
         Ok(json!({ "check": c, "note": note }))
     }
 
@@ -535,6 +542,9 @@ impl Office {
             "Colleagues now see this wait at the start of their runs and bring it to you with arrived when it turns up in their work{looks}. If it has not come by {}, it comes back to you then to chase or drop. Either way it comes into this conversation if you set it in one that is still open, or else as a quiet run of yours. So do not also set a check_later for it, and do not look for it yourself in the meantime.",
             c.due_at.with_timezone(&tz).format("%A %-d %B at %-I:%M %P")
         ));
+        if let Some(belongs) = super::work::belongs_to(&self.db(), c.work.as_deref(), super::work::CHECK_BELONGS)? {
+            note = format!("{note} {belongs}");
+        }
         Ok(json!({ "check": c, "note": note }))
     }
 
@@ -1984,6 +1994,7 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
             set_by_manager: false,
             unattended: false,
             office: false,
+            work: None,
             next_fire: None,
             condition_log: None,
         }

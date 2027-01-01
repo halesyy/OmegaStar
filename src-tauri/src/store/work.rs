@@ -162,6 +162,58 @@ impl Store {
         Ok(v)
     }
 
+    /// Once: a piece an older build told you had stood still (`stillTold`) counts as one you were asked about then
+    /// (`Work::asked_at`), so you are not asked about it again until it moves.
+    pub(super) fn carry_still_told(&self) -> Result<()> {
+        if self.meta::<bool>("still_told_carried")?.unwrap_or(false) {
+            return Ok(());
+        }
+        self.tx(|| {
+            let n = self.conn.execute(
+                "UPDATE work SET data = json_set(json_remove(data, '$.stillTold'), '$.askedAt', json_extract(data, '$.stillTold'))
+                 WHERE json_valid(data) AND json_extract(data, '$.stillTold') IS NOT NULL AND json_extract(data, '$.askedAt') IS NULL",
+                [],
+            )?;
+            if n > 0 {
+                log!("{n} pieces of work you were already told had stood still are not asked about again until they move");
+            }
+            self.set_meta("still_told_carried", &true)
+        })
+    }
+
+    /// Once: a routine an older build saved without a piece of work gets the one the run that set it was in. That run is
+    /// the one of its employee's at work when it was saved, and when several were, they must all be in the same open
+    /// piece (`default_work_of`). Older builds never linked them, so a piece a routine kept going read as standing still.
+    pub(super) fn link_routines(&self) -> Result<()> {
+        if self.meta::<bool>("routines_linked")?.unwrap_or(false) {
+            return Ok(());
+        }
+        self.tx(|| {
+            let mut n = 0;
+            for (mut s, last) in self.all_schedules()? {
+                let Some(at) = s.created_at.filter(|_| s.work.is_none() && !s.review && !s.office) else { continue };
+                let (set_at, day_before) = (ms(at), ms(at - chrono::Duration::days(1)));
+                let near = self.runs_where("WHERE employee_id = ?1 AND created_at <= ?2 AND created_at >= ?3", &[&s.employee_id, &set_at, &day_before])?;
+                let at_work: Vec<Run> = near.into_iter().filter(|r| r.started_at.is_some_and(|t| t <= at) && r.ended_at.is_none_or(|t| t >= at)).collect();
+                let mut pieces = vec![];
+                for r in at_work {
+                    pieces.push(self.default_work_of(&[r])?);
+                }
+                pieces.sort();
+                pieces.dedup();
+                if let [Some(work)] = pieces.as_slice() {
+                    s.work = Some(work.clone());
+                    self.save_schedule(&s, last)?;
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                log!("linked {n} routines to the piece of work the run that set them was in");
+            }
+            self.set_meta("routines_linked", &true)
+        })
+    }
+
     /// The checks and waits dropped with piece of work `id` at `at` (`work_lines::drop_piece`), for when it opens again.
     pub fn checks_dropped_with(&self, id: &str, at: Ts) -> Result<Vec<Check>> {
         let mut st = self.conn.prepare("SELECT data FROM checks WHERE state = 'dropped' AND json_valid(data) AND json_extract(data, '$.work') = ? ORDER BY due_at")?;
@@ -239,6 +291,13 @@ impl Store {
         let checked = run.check_id().map(|id| self.check(id)).transpose()?.flatten().and_then(|c| c.work);
         if let Some(w) = checked.map(|id| self.work(&id)).transpose()?.flatten().filter(|w| w.state == WorkState::Open) {
             return Ok(Some(w.id));
+        }
+        // A routine's run joins the piece its routine keeps going (`Schedule::work`), while that piece is open.
+        if let RunKind::Scheduled { schedule_id, .. } = &run.kind {
+            let kept = self.schedule(schedule_id)?.and_then(|(s, _)| s.work);
+            if let Some(w) = kept.map(|id| self.work(&id)).transpose()?.flatten().filter(|w| w.state == WorkState::Open) {
+                return Ok(Some(w.id));
+            }
         }
         if let Some(w) = run.reply_to().map(|root| self.conversation_work(root)).transpose()?.flatten() {
             return Ok(Some(w));

@@ -1052,6 +1052,16 @@ pub fn edited_items(ask: &CardAsk) -> Vec<&CardItem> {
 }
 
 /// `names` as a sentence lists them: "Ada", "Ada and Bo", "Ada, Bo and Cy".
+/// How the answer to a card OmegaStar put in a chat about an employee's work opens, before the person's name
+/// (`card_reply_text`): the employee did not raise it.
+pub const OFFICE_ASKED: &str = "OmegaStar asked ";
+
+/// Whether `prompt` answers a card OmegaStar put in the chat (`OFFICE_ASKED`), at its start or on a line of its own
+/// after a report. Pure.
+pub fn office_asked(prompt: &str) -> bool {
+    prompt.starts_with(OFFICE_ASKED) || prompt.contains(&format!("\n{OFFICE_ASKED}"))
+}
+
 pub fn listed<S: std::borrow::Borrow<str>>(names: &[S]) -> String {
     match names {
         [rest @ .., last] if !rest.is_empty() => format!("{} and {}", rest.join(", "), last.borrow()),
