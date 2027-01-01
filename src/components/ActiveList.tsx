@@ -1,4 +1,4 @@
-// The sidebar's Active list: the chats that wait on you and whatever anyone is working on.
+// The sidebar's Active list: your recent chats, those that wait on you and whatever anyone is working on.
 import type { ActiveRow } from "../lib/active";
 import { firstName } from "../lib/format";
 import { openChat, type Route } from "../lib/router";

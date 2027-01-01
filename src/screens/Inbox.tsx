@@ -135,7 +135,7 @@ export function InboxScreen() {
   // The Archive brings the routines of the cards you answered, so a filed week can name the routine you stopped.
   const shownRoutines = view === "archive" ? archive.data?.routines : routines;
   const rowCtx: RowContext = useMemo(() => ({ employees, people, routines: shownRoutines }), [employees, people, shownRoutines]);
-  const archiveThreads = useMemo(() => archive.data && items && withFinished(archive.data.threads, items), [archive.data, items]);
+  const archiveThreads = useMemo(() => archive.data && items && withFinished(archive.data.threads, items, ctx.now), [archive.data, items, ctx.now]);
   // The Archive can show one employee's conversations only (their earlier conversations open it that way).
   const archiveWho = useArchiveWho();
   const whoEmployee = view === "archive" ? employees.find((e) => e.id === archiveWho) ?? null : null;

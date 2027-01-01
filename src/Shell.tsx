@@ -77,7 +77,7 @@ export function Shell({ arriving = false }: { arriving?: boolean }) {
   const { rail: collapsed, toggle: toggleCollapsed } = useRail();
   const { items, ctx } = useStatuses();
   const chats = snap && items ? openChats(items, snap, ctx) : [];
-  const active = snap && items ? activeRows(chats, snap, route.page === "chat" ? route.focus : null) : [];
+  const active = snap && items ? activeRows(chats, snap, route.page === "chat" ? route.focus : null, ctx.now) : [];
   usePruneMarks();
   // The palette fades where it is when it closes; each opening starts it afresh.
   const paletteShown = usePresence(palette, PALETTE_LEAVE_MS);
