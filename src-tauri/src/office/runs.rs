@@ -346,8 +346,7 @@ impl Office {
             // Employees with anything going, which a tidy waits out, and the routines going.
             let mut busy: HashSet<String> = running.iter().map(|r| r.run.employee_id.clone()).collect();
             let mut routines: HashSet<String> = running.iter().filter_map(|r| routine_of(&r.run.kind)).collect();
-            let urgent: HashSet<String> = db.all_schedules()?.into_iter().filter(|(s, _)| s.urgent).map(|(s, _)| s.id).collect();
-            let mut urgent_going = !urgent.is_disjoint(&routines);
+            let mut urgent_going = running.iter().any(|r| r.run.urgent_at_start);
             let mut capped = running.iter().filter(|r| !r.run.uncapped()).count();
             let mut started = vec![];
             let mut dropped = vec![];
@@ -403,9 +402,15 @@ impl Office {
                 let lane = takes_a_lane(&r.kind);
                 let free = working.get(&r.employee_id).copied().unwrap_or(0) < cap;
                 let routine = routine_of(&r.kind);
-                let is_urgent = routine.as_ref().is_some_and(|s| urgent.contains(s));
-                let jumps = is_urgent && !urgent_going;
-                if (lane && !free && !jumps) || routine.as_ref().is_some_and(|s| routines.contains(s)) {
+                if routine.as_ref().is_some_and(|s| routines.contains(s)) {
+                    continue;
+                }
+                r.urgent_at_start = match &routine {
+                    Some(id) => db.schedule(id)?.is_some_and(|(s, _)| s.urgent),
+                    None => false,
+                };
+                let jumps = r.urgent_at_start && !urgent_going;
+                if lane && !free && !jumps {
                     continue;
                 }
                 let exempt = jumps || r.uncapped() || r.parent_run_id().map(|p| running_ids.contains(p)).unwrap_or(false);
@@ -425,7 +430,7 @@ impl Office {
                 }
                 busy.insert(r.employee_id.clone());
                 routines.extend(routine);
-                urgent_going |= is_urgent;
+                urgent_going |= r.urgent_at_start;
                 if !r.uncapped() {
                     capped += 1;
                 }
@@ -2709,10 +2714,22 @@ mod tests {
         assert!(claim().is_empty(), "a pause holds urgent work too");
         let resumed = AppSettings { paused: false, ..office.settings().unwrap() };
         office.db().set_settings(&resumed).unwrap();
+        lock(&office.0.usage).held_until = Some(now() + chrono::Duration::hours(1));
+        assert!(claim().is_empty(), "a usage limit holds urgent work too");
+        lock(&office.0.usage).held_until = None;
+        *lock(&office.0.account) = None;
+        assert!(claim().is_empty(), "urgent work still waits for an account");
+        *lock(&office.0.account) = Some((now(), None));
         assert_eq!(claim(), [first.id.as_str()], "past the cap and Ada's one lane, ahead of Bo's older sweep, and only one");
         assert!(claim().is_empty(), "the next urgent run waits for the first");
+        let (low, last) = office.db().schedule("low").unwrap().unwrap();
+        office.db().save_schedule(&Schedule { urgent: false, ..low.clone() }, last).unwrap();
+        assert!(claim().is_empty(), "clearing urgency cannot free the extra slot while its run is still going");
+        office.db().save_schedule(&low, last).unwrap();
         end(&first);
         assert_eq!(claim(), [second.id.as_str()]);
+        office.delete_schedule("power").unwrap();
+        assert!(claim().is_empty(), "deleting the routine cannot free its slot either");
         end(&second);
         assert_eq!(claim(), [again.id.as_str()]);
         end(&going);

@@ -2623,6 +2623,24 @@ For each routine not reported to Pat that rarely reaches anyone, say what it doe
     }
 
     #[tokio::test]
+    async fn urgent_alerts_follow_the_routine_to_its_new_piece_of_work() {
+        let (_dir, office, ada) = power_watch(true).await;
+        looks(&office, &ada, 0, "first alert").await;
+        let work = Work::new("Restore power".into(), &ada.id, "root", nine());
+        office.db().save_work(&work).unwrap();
+        let (s, last) = office.db().schedule("s1").unwrap().unwrap();
+        office.db().save_schedule(&Schedule { work: Some(work.id.clone()), ..s }, last).unwrap();
+        looks(&office, &ada, 5, "second alert").await;
+        looks(&office, &ada, 10, "third alert").await;
+
+        let runs = office.db().recent_runs(Some(&ada.id), 10).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert!(runs[1].work.is_none() && runs[1].prompt.contains("first alert") && !runs[1].prompt.contains("second alert"));
+        assert_eq!(runs[0].work.as_ref(), Some(&work.id));
+        assert!(runs[0].prompt.contains("second alert") && runs[0].prompt.contains("third alert"));
+    }
+
+    #[tokio::test]
     async fn an_ordinary_condition_rests_while_its_run_waits() {
         let (_dir, office, ada) = power_watch(false).await;
         looks(&office, &ada, 0, "on battery").await;

@@ -305,6 +305,7 @@ export type Run = {
   chatPlan?: ChatPlan;
   id: string; employeeId: string; kind: RunKind; prompt: string;
   omegaWrote: boolean;         // OmegaStar wrote the prompt (an approval, a returned report), not you
+  urgentAtStart?: boolean;    // the routine was urgent when this attempt started
   state: RunState;
   createdAt: string; startedAt: string | null; endedAt: string | null;
   turns: number | null; durationMs: number | null;

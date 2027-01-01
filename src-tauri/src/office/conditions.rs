@@ -128,7 +128,7 @@ impl Office {
                         return Ok(None);
                     }
                     let mut run = h.run;
-                    let waiting = if s.urgent { db.unstarted_run_of(&h.schedule_id)? } else { None };
+                    let waiting = if s.urgent { db.unstarted_run_of(&run)? } else { None };
                     if let Some(mut waiting) = waiting {
                         let at = now().with_timezone(&db.settings()?.unwrap_or_default().zone()).format("%-I:%M %P on %-d %B").to_string();
                         waiting.prompt = with_later(&waiting.prompt, &waiting.id, &at, &note.replace(&run.id, &waiting.id));
